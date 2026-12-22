@@ -19,6 +19,7 @@ from integrations.vk_oauth import (
     VkOAuthRejected,
     VkOAuthToken,
     VkOAuthTokenLimit,
+    VkOAuthUnavailable,
     request_own_account_token,
 )
 from pydantic import SecretStr
@@ -186,6 +187,7 @@ def test_renewal_failure_keeps_old_token(vk: _Vk) -> None:
 
     async def scenario(session: AsyncSession) -> None:
         view = await _connect(session, hours=0.1)
+        await session.commit()
         token = await resolve_token(session, 1, view.id, settings=CFG)
         assert token.get_secret_value() == "access-first"
 
@@ -216,6 +218,40 @@ def test_existing_common_cabinet_is_updated_and_bound() -> None:
     asyncio.run(_with_db(scenario))
 
 
+def test_bare_token_does_not_erase_the_stored_pair(vk: _Vk) -> None:
+    async def scenario(session: AsyncSession) -> None:
+        view = await _connect(session)
+        await connect_account(
+            session,
+            1,
+            identity=IDENTITY,
+            access_token=SecretStr("bare-token"),
+            client_id=100,
+            settings=CFG,
+        )
+        row = await get_ad_account(session, 1, view.id)
+        assert row is not None
+        assert row.oauth_client_secret_encrypted and row.refresh_encrypted
+        assert row.token_expires_at is not None
+
+    asyncio.run(_with_db(scenario))
+
+
+def test_renewed_token_survives_callers_rollback(vk: _Vk) -> None:
+    """Предпросмотр и отказ в запуске не коммитят — токен всё равно должен сохраниться."""
+
+    async def scenario(session: AsyncSession) -> None:
+        view = await _connect(session, hours=-1)
+        await session.commit()
+        await resolve_token(session, 1, view.id, settings=CFG)
+        await session.rollback()
+        token = await resolve_token(session, 1, view.id, settings=CFG)
+        assert token.get_secret_value() == "access-refreshed"
+        assert len(vk.calls) == 1
+
+    asyncio.run(_with_db(scenario))
+
+
 def test_other_clients_cabinet_is_not_taken_over() -> None:
     async def scenario(session: AsyncSession) -> None:
         view = await _connect(session, client_id=101)
@@ -238,4 +274,14 @@ def test_token_limit_is_not_reported_as_bad_keys() -> None:
             await request_own_account_token("id", "secret", client=client)
 
     with pytest.raises(VkOAuthTokenLimit):
+        asyncio.run(call())
+
+
+def test_rate_limit_is_not_reported_as_bad_keys() -> None:
+    async def call() -> None:
+        transport = httpx.MockTransport(lambda _: httpx.Response(429))
+        async with httpx.AsyncClient(transport=transport) as client:
+            await request_own_account_token("id", "secret", client=client)
+
+    with pytest.raises(VkOAuthUnavailable):
         asyncio.run(call())

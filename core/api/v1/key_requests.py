@@ -84,7 +84,7 @@ class ChatOut(BaseModel):
 
 
 class KeyRequestsOut(BaseModel):
-    """Открытые запросы и состояние чата — всё, что нужно экрану `/keys`."""
+    """Открытые и недавно готовые запросы плюс состояние чата — всё, что нужно экрану `/keys`."""
 
     items: list[KeyRequestOut]
     chat: ChatOut | None

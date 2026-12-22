@@ -175,7 +175,7 @@ def _raise_for_status(response: httpx.Response) -> None:
         raise VkOAuthInvalidCredentials(
             f"VK rejected the client credentials ({code or response.status_code})"
         )
-    if response.status_code >= 500:
+    if response.status_code >= 500 or response.status_code == 429:
         raise VkOAuthUnavailable(f"VK returned HTTP {response.status_code}")
     logger.warning("VK OAuth request rejected: %s", code or response.status_code)
     raise VkOAuthRejected(f"VK refused the request: {code or f'HTTP {response.status_code}'}")

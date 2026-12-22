@@ -141,7 +141,7 @@ def _render_list(items: list[KeyRequestItem], chat: ChatItem | None) -> str:
             for item in items
         ]
     else:
-        lines.append("Открытых запросов нет. Новый — из карточки брифа: /pending.")
+        lines.append("Запросов нет. Новый — из карточки брифа: /pending.")
     lines.append("")
     if chat is None or chat.peer_id is None:
         lines.append("Чат: не подключён — тексты отправляете вы, файлы присылаете сюда.")
@@ -302,7 +302,9 @@ async def got_keys(message: Message, state: FSMContext, bot: Bot) -> None:
             return
         try:
             buffer = await bot.download(document.file_id)
-        except TelegramAPIError:
+        except Exception as exc:  # noqa: BLE001 — сеть aiohttp бросает свои исключения
+            logger.warning("key_requests: file download failed: %s", type(exc).__name__)
+            await _delete_secret(message)
             await message.answer("❌ Не смог скачать файл. Пришлите его ещё раз.")
             return
         data = buffer.read() if buffer is not None else None

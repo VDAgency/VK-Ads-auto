@@ -137,7 +137,7 @@ def test_automatic_chain_ends_with_a_cabinet_ready_to_launch(notices: list[str])
         token = await ad_accounts.resolve_token(session, 1, cabinet["id"], settings=CFG)
         assert token.get_secret_value() == "issued-access-token"
         listing = await client.get(URL)
-        assert listing.json()["items"] == []
+        assert [(i["brief_id"], i["status"]) for i in listing.json()["items"]] == [(7, "done")]
         for response in (chats, sent, polled, cabinets, listing):
             assert SECRET not in response.text
             assert "community-token" not in response.text

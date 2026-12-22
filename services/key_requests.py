@@ -32,6 +32,7 @@ from db.key_requests import (
     create_key_request,
     delete_kotbot_chat,
     get_kotbot_chat,
+    list_completed_key_requests,
     list_open_key_requests,
     lock_key_request,
     replace_kotbot_chat,
@@ -69,7 +70,7 @@ from services.key_file_parser import (
     parse_credentials_text,
     redact_secrets,
 )
-from services.secret_box import NotConfiguredError, SecretBox
+from services.secret_box import InvalidToken, NotConfiguredError, SecretBox
 from services.vk_identity import (
     InvalidTokenError,
     VkIdentity,
@@ -83,8 +84,18 @@ CHANNEL_MANUAL = "manual"
 CHANNEL_CHAT = "vk_chat"
 
 REMIND_EVERY = timedelta(hours=24)
+_SHOW_DONE = timedelta(days=14)
 # Сколько пачек по 100 сообщений разбираем за один опрос.
 _MAX_WINDOWS = 5
+# Сколько раз пробуем разобрать сообщение, пока VK сбоит. Меньше пяти: каждая попытка
+# может выпустить токен, а больше пяти живых VK не даёт.
+_MAX_ATTEMPTS = 4
+# Сколько пар проверяем из одного сообщения или файла.
+_MAX_PAIRS = 5
+_TEMPORARY_ACCESS = (
+    "Прислан готовый токен без пары ключей: обновлять его сам я не смогу. Попросите у kotbot "
+    "client_id и client_secret, иначе доступ скоро перестанет работать."
+)
 _QUOTE_LIMIT = 500
 _CABINET_REF = re.compile(r"[\w@.\-]{3,128}")
 
@@ -281,8 +292,15 @@ async def create_request(
 
 
 async def list_requests(session: AsyncSession, account_id: int) -> list[KeyRequestView]:
-    """Незавершённые запросы."""
-    rows = await list_open_key_requests(session, account_id)
+    """Незавершённые запросы и кабинеты, подключённые за последние две недели.
+
+    Подключённые нужны, чтобы дойти до брифа: `/pending` показывает брифы только за
+    неделю, а kotbot может отвечать дольше.
+    """
+    rows = [
+        *await list_open_key_requests(session, account_id),
+        *await list_completed_key_requests(session, account_id, datetime.now(UTC) - _SHOW_DONE),
+    ]
     return [await _view(session, account_id, row) for row in rows]
 
 
@@ -414,6 +432,8 @@ async def _connect(
     row.found_external_id = access.identity.external_id
     row.found_title = access.identity.title[:255]
     _finish(row, DONE)
+    if not pair:
+        row.last_error = _TEMPORARY_ACCESS
     await session.flush()
     logger.info("key request completed: id=%s ad_account_id=%s", row.id, view.id)
     return view
@@ -467,7 +487,7 @@ async def submit_credentials(
 
     rejected: KeysRejected | None = None
     other: _Access | None = None
-    for credentials in found:
+    for credentials in list(dict.fromkeys(found))[:_MAX_PAIRS]:
         try:
             access = await _open_access(credentials)
         except KeysRejected as exc:
@@ -500,13 +520,12 @@ async def confirm_review(
 
 
 async def reject_review(session: AsyncSession, account_id: int, request_id: int) -> KeyRequestView:
-    """Ключи не те: стираем и продолжаем ждать правильные."""
+    """Ключи не те: стираем и возвращаем запрос в прежнее состояние."""
     row = await _locked(session, account_id, request_id, REVIEW)
     row.credentials_encrypted = None
     row.found_external_id = None
     row.found_title = None
-    row.status = SENT
-    row.sent_at = row.sent_at or datetime.now(UTC)
+    row.status = SENT if row.sent_at is not None else DRAFT
     await session.flush()
     return await _view(session, account_id, row)
 
@@ -625,6 +644,53 @@ def _quote_notice(message: ChatMessage, unread: Sequence[str]) -> str | None:
     return "\n".join(lines)
 
 
+async def _assign_access(
+    session: AsyncSession,
+    account_id: int,
+    rows: Sequence[KeyRequest],
+    access: _Access,
+    reply_cmid: int | None,
+    report: PollReport,
+    settings: Settings,
+) -> KeyRequest | None:
+    """Отдать открытый кабинет запросу. Возвращает запрос, который больше не свободен."""
+    row, exact = _pick_request(rows, access.identity, reply_cmid)
+    label = f"«{access.identity.title}» (№ {access.identity.external_id})"
+    if row is None:
+        report.notices.append(
+            f"⚠️ kotbot прислал ключи от кабинета {label}, но непонятно, к какому запросу "
+            "они относятся. Ничего не подключено. Откройте /keys и пришлите файл в нужный."
+        )
+        return None
+    client = await _client_name(session, account_id, row.client_id) or "без имени"
+    if not exact:
+        await _hold_for_review(session, row, access, settings)
+        report.review += 1
+        report.notices.append(
+            f"❓ kotbot прислал ключи от кабинета {label}. В запросе для клиента «{client}» "
+            f"указан другой номер: {row.cabinet_ref}. Подтвердите или отклоните в /keys."
+        )
+        return row
+    try:
+        view = await _connect(session, account_id, row, access, settings)
+    except KeysRejected as exc:
+        row.last_error = _REJECTED_TEXT[exc.reason]
+        report.notices.append(
+            f"⚠️ Ключи от кабинета {label} для клиента «{client}» получены, но не подключены: "
+            f"{_REJECTED_TEXT[exc.reason]}."
+        )
+        return None
+    report.connected += 1
+    balance = f" Баланс: {view.balance_rub} ₽." if view.balance_rub else ""
+    warning = f"\n⚠️ {row.last_error}" if row.last_error else ""
+    report.notices.append(
+        f"🔑 Кабинет {label} клиента «{client}»: ключи получены, кабинет подключён.{balance}\n"
+        f"Можно запускать: откройте /keys, проверьте бриф №{row.brief_id} и загрузите креатив."
+        f"{warning}"
+    )
+    return row
+
+
 async def _process_message(
     session: AsyncSession,
     account_id: int,
@@ -643,7 +709,10 @@ async def _process_message(
         report.notices = [notice] if notice else []
         return report
 
-    for credentials in found:
+    # Сначала открываем всё, потом раздаём: иначе чужая пара, стоящая в сообщении
+    # первой, заняла бы запрос раньше подходящей. Один кабинет обрабатываем один раз.
+    opened: dict[str, _Access] = {}
+    for credentials in list(dict.fromkeys(found))[:_MAX_PAIRS]:
         try:
             access = await _open_access(credentials)
         except KeysRejected as exc:
@@ -652,40 +721,14 @@ async def _process_message(
                 f"{_REJECTED_TEXT[exc.reason]}."
             )
             continue
-        row, exact = _pick_request(rows, access.identity, message.reply_cmid)
-        label = f"«{access.identity.title}» (№ {access.identity.external_id})"
-        if row is None:
-            report.notices.append(
-                f"⚠️ kotbot прислал ключи от кабинета {label}, но непонятно, к какому запросу "
-                "они относятся. Ничего не подключено. Откройте /keys и пришлите файл в нужный."
-            )
-            continue
-        client = await _client_name(session, account_id, row.client_id) or "без имени"
-        if not exact:
-            await _hold_for_review(session, row, access, settings)
-            report.review += 1
-            report.notices.append(
-                f"❓ kotbot прислал ключи от кабинета {label}. В запросе для клиента «{client}» "
-                f"указан другой номер: {row.cabinet_ref}. Подтвердите или отклоните в /keys."
-            )
-            rows = [item for item in rows if item is not row]
-            continue
-        try:
-            view = await _connect(session, account_id, row, access, settings)
-        except KeysRejected as exc:
-            row.last_error = _REJECTED_TEXT[exc.reason]
-            report.notices.append(
-                f"⚠️ Ключи от кабинета {label} для клиента «{client}» получены, но не подключены: "
-                f"{_REJECTED_TEXT[exc.reason]}."
-            )
-            continue
-        report.connected += 1
-        balance = f" Баланс: {view.balance_rub} ₽." if view.balance_rub else ""
-        report.notices.append(
-            f"🔑 Кабинет {label} клиента «{client}»: ключи получены, кабинет подключён.{balance}\n"
-            f"Можно запускать: проверьте бриф №{row.brief_id} (/pending) и загрузите креатив."
+        opened.setdefault(access.identity.external_id, access)
+    for access in sorted(
+        opened.values(), key=lambda item: not _pick_request(rows, item.identity, None)[1]
+    ):
+        used = await _assign_access(
+            session, account_id, rows, access, message.reply_cmid, report, settings
         )
-        rows = [item for item in rows if item is not row]
+        rows = [row for row in rows if row is not used]
     return report
 
 
@@ -712,7 +755,17 @@ async def _poll_chat(
                     async with session.begin_nested():
                         part = await _process_message(session, account_id, message, settings)
                 except (VkMessagesUnavailable, VkOAuthUnavailable, VkUnreachableError):
-                    raise
+                    chat.stuck_polls += 1
+                    if chat.stuck_polls < _MAX_ATTEMPTS:
+                        raise
+                    logger.warning("chat message %s skipped after retries", message.cmid)
+                    part = PollReport(
+                        messages=1,
+                        notices=[
+                            "⚠️ kotbot прислал сообщение, но VK несколько раз не дал его проверить. "
+                            "Откройте чат и, если там ключи, пришлите их через /keys."
+                        ],
+                    )
                 except Exception:  # noqa: BLE001 — одно сообщение не должно остановить опрос навсегда
                     logger.exception("cannot process chat message %s", message.cmid)
                     part = PollReport(
@@ -724,6 +777,7 @@ async def _poll_chat(
                     )
                 cursor = message.cmid
                 chat.last_seen_cmid = cursor
+                chat.stuck_polls = 0
                 report.messages += part.messages
                 report.connected += part.connected
                 report.review += part.review
@@ -781,7 +835,9 @@ async def poll(
     report = PollReport()
     try:
         await _poll_chat(session, account_id, report, cfg)
-    except NotConfiguredError:
+    except (NotConfiguredError, InvalidToken):
+        # Ключ шифрования не задан или сменился. Напоминания от него не зависят.
+        logger.error("key requests poll: cannot decrypt the community token")
         report.error = "encryption_key_missing"
     await _remind(session, account_id, report, now or datetime.now(UTC))
     return report

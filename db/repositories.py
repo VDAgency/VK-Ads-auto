@@ -855,6 +855,23 @@ async def get_ad_account(
     return (await session.execute(stmt)).scalar_one_or_none()
 
 
+async def lock_ad_account(
+    session: AsyncSession, account_id: int, ad_account_id: int
+) -> AdAccount | None:
+    """Кабинет с блокировкой строки на время обновления токена.
+
+    `FOR NO KEY UPDATE`, а не `FOR UPDATE`: вызывающая транзакция могла уже вставить
+    кампанию со ссылкой на этот кабинет, и полная блокировка ждала бы её вечно.
+    """
+    stmt = (
+        select(AdAccount)
+        .where(AdAccount.account_id == account_id, AdAccount.id == ad_account_id)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
 async def find_active_ad_account_by_external_id(
     session: AsyncSession, account_id: int, external_id: str
 ) -> AdAccount | None:

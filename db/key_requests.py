@@ -8,6 +8,7 @@ SQLite в тестах блокировку игнорирует.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -75,6 +76,22 @@ async def list_open_key_requests(
     return list((await session.execute(stmt)).scalars().all())
 
 
+async def list_completed_key_requests(
+    session: AsyncSession, account_id: int, since: datetime
+) -> Sequence[KeyRequest]:
+    """Запросы, по которым кабинет подключён не раньше `since`, свежие первыми."""
+    stmt = (
+        select(KeyRequest)
+        .where(
+            KeyRequest.account_id == account_id,
+            KeyRequest.status == DONE,
+            KeyRequest.completed_at >= since,
+        )
+        .order_by(KeyRequest.id.desc())
+    )
+    return list((await session.execute(stmt)).scalars().all())
+
+
 async def get_kotbot_chat(
     session: AsyncSession, account_id: int, *, lock: bool = False
 ) -> KotbotChat | None:
@@ -100,6 +117,7 @@ async def replace_kotbot_chat(
         community_id=community_id,
         community_name=community_name,
         last_seen_cmid=0,
+        stuck_polls=0,
     )
     session.add(row)
     await session.flush()

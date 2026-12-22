@@ -39,6 +39,7 @@ def upgrade() -> None:
         sa.Column("peer_id", sa.BigInteger(), nullable=True),
         sa.Column("peer_title", sa.String(length=255), nullable=True),
         sa.Column("last_seen_cmid", sa.Integer(), nullable=False),
+        sa.Column("stuck_polls", sa.Integer(), nullable=False),
         sa.Column("last_error", sa.String(length=255), nullable=True),
         sa.Column(
             "created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False

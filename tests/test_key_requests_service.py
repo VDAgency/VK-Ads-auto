@@ -392,6 +392,85 @@ def test_reply_points_to_the_request_but_needs_confirmation(vk: _Vk) -> None:
     _run(scenario)
 
 
+def test_same_pair_in_text_and_file_is_one_cabinet(vk: _Vk) -> None:
+    """Повтор не должен занять второй, чужой запрос."""
+
+    async def scenario(session: AsyncSession) -> None:
+        await _connect_chat(session)
+        await _sent(session, 100, "111")
+        other = await _sent(session, 101, "222")
+        vk.files["https://vk.com/doc"] = _keys(ID_A).encode()
+        document = ChatDocument("k.txt", "https://vk.com/doc", 10)
+        vk.chat = [_message(51, _keys(ID_A), documents=(document,))]
+        report = await kr.poll(session, 1, settings=CFG)
+        assert (report.connected, report.review, len(report.notices)) == (1, 0, 1)
+        assert await _status(session, other) == "sent"
+
+    _run(scenario)
+
+
+def test_matching_pair_wins_over_a_foreign_one_listed_first(vk: _Vk) -> None:
+    async def scenario(session: AsyncSession) -> None:
+        await _connect_chat(session)
+        request_id = await _sent(session, 100, "111")
+        vk.chat = [_message(51, f"{_keys(ID_X)}\n{_keys(ID_A)}")]
+        assert (await kr.poll(session, 1, settings=CFG)).connected == 1
+        assert await _status(session, request_id) == "done"
+        (cabinet,) = await list_ad_accounts(session, 1)
+        assert cabinet.external_id == "111"
+
+    _run(scenario)
+
+
+def test_endless_vk_failure_is_reported_and_skipped(vk: _Vk) -> None:
+    """Каждая попытка выпускает токен, а лимит VK — пять."""
+
+    async def scenario(session: AsyncSession) -> None:
+        await _connect_chat(session)
+        await _sent(session, 100, "111")
+        vk.chat = [_message(51, _keys(ID_A))]
+        vk.identity_error = VkUnreachableError("timeout")
+        reports = [await kr.poll(session, 1, settings=CFG) for _ in range(5)]
+        assert [len(report.notices) for report in reports] == [0, 0, 0, 1, 0]
+        assert "пришлите их через /keys" in reports[3].notices[0]
+
+    _run(scenario)
+
+
+def test_changed_encryption_key_does_not_stop_reminders() -> None:
+    async def scenario(session: AsyncSession) -> None:
+        await _connect_chat(session)
+        await _sent(session, 100, "111")
+        other = Settings(
+            _env_file=None, vk_ads_secret_key=SecretStr(Fernet.generate_key().decode())
+        )
+        later = datetime.now(UTC) + timedelta(hours=25)
+        report = await kr.poll(session, 1, now=later, settings=other)
+        assert (report.error, report.reminded) == ("encryption_key_missing", 1)
+
+    _run(scenario)
+
+
+def test_rejecting_keys_of_an_unsent_request_keeps_it_unsent() -> None:
+    async def scenario(session: AsyncSession) -> None:
+        request = await kr.create_request(session, 1, 100, "111")
+        await kr.submit_credentials(session, 1, request.id, text=_keys(ID_X), settings=CFG)
+        assert (await kr.reject_review(session, 1, request.id)).status == "draft"
+
+    _run(scenario)
+
+
+def test_token_without_pair_warns_that_access_is_temporary() -> None:
+    async def scenario(session: AsyncSession) -> None:
+        request_id = await _sent(session, 100, "111")
+        text = f'{{"access_token": "{ID_A}"}}'
+        done = await kr.submit_credentials(session, 1, request_id, text=text, settings=CFG)
+        assert done.status == "done"
+        assert done.last_error is not None and "без пары" in done.last_error
+
+    _run(scenario)
+
+
 def test_vk_outage_does_not_lose_the_message(vk: _Vk) -> None:
     async def scenario(session: AsyncSession) -> None:
         await _connect_chat(session)

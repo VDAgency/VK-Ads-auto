@@ -30,6 +30,7 @@ from db.repositories import (
     get_client,
     list_ad_accounts,
     list_ad_accounts_for_client,
+    lock_ad_account,
     set_ad_account_client,
     set_ad_account_health,
     set_ad_account_oauth_pair,
@@ -74,6 +75,8 @@ HEALTH_ERROR = "error"
 
 # За сколько до истечения обновляем токен: запас на сам запуск кампании.
 _RENEW_BEFORE = timedelta(minutes=10)
+# Срок жизни токена VK, если файл его не назвал.
+_TOKEN_LIFETIME = timedelta(hours=24)
 
 
 class AdAccountError(Exception):
@@ -307,7 +310,8 @@ async def connect_account(
 
     В отличие от `add_account`, уже заведённый кабинет — не ошибка: у него
     обновляется доступ, а общий кабинет закрепляется за клиентом. Кабинет другого
-    клиента не трогаем (`AccountBoundToOtherClientError`).
+    клиента не трогаем (`AccountBoundToOtherClientError`). Пришёл готовый токен без
+    пары — сохранённую ранее пару не стираем: ею токен и будет обновляться.
 
     `identity` — ответ VK по этому же токену; вызывающий уже сверил его с запросом.
     """
@@ -345,22 +349,28 @@ async def connect_account(
     else:
         if row.client_id not in (None, client_id):
             raise AccountBoundToOtherClientError(str(row.id))
+        new_pair = bool(oauth_client_id and oauth_client_secret)
+        keeps_old_pair = not new_pair and bool(row.oauth_client_secret_encrypted)
+        if keeps_old_pair and expires_at is None:
+            expires_at = datetime.now(UTC) + _TOKEN_LIFETIME
         await set_ad_account_tokens(
             session,
             account_id,
             row.id,
             token_encrypted=box.encrypt(token),
-            refresh_encrypted=seal(refresh_token),
+            refresh_encrypted=seal(refresh_token)
+            or (row.refresh_encrypted if keeps_old_pair else None),
             token_tail=token_tail(token),
             token_expires_at=expires_at,
         )
-        await set_ad_account_oauth_pair(
-            session,
-            account_id,
-            row.id,
-            oauth_client_id_encrypted=seal(oauth_client_id),
-            oauth_client_secret_encrypted=seal(oauth_client_secret),
-        )
+        if new_pair:
+            await set_ad_account_oauth_pair(
+                session,
+                account_id,
+                row.id,
+                oauth_client_id_encrypted=seal(oauth_client_id),
+                oauth_client_secret_encrypted=seal(oauth_client_secret),
+            )
         await set_ad_account_client(session, account_id, row.id, client_id)
         await set_ad_account_health(
             session, account_id, row.id, HEALTH_HEALTHY, balance_rub=balance
@@ -667,6 +677,30 @@ def _expires_soon(row: AdAccount) -> bool:
     return expires_at - datetime.now(UTC) < _RENEW_BEFORE
 
 
+async def _renew_early(
+    session: AsyncSession, account_id: int, row: AdAccount, settings: Settings
+) -> None:
+    """Обновить истекающий токен и сразу сохранить — отдельной транзакцией.
+
+    Вызывающий может не закоммитить (предпросмотр запуска, отказ по бюджету), и тогда
+    новый токен пропал бы, а каждый следующий вызов выпускал бы ещё один — у VK их
+    не больше пяти. Коммитить чужую сессию нельзя: это сняло бы блокировку брифа.
+    Блокировка строки не даёт двум вызовам обновить токен одновременно.
+    """
+    try:
+        async with AsyncSession(session.bind, expire_on_commit=False) as own:
+            locked = await lock_ad_account(own, account_id, row.id)
+            if locked is not None and _expires_soon(locked):
+                await refresh_account_token(own, account_id, row.id, settings=settings)
+            await own.commit()
+    except (TokenRefreshFailedError, TokenRefreshUnavailableError, TokenUnavailableError) as exc:
+        logger.warning(
+            "early token renewal failed for ad account %s: %s", row.id, type(exc).__name__
+        )
+        return
+    await session.refresh(row)
+
+
 async def resolve_token(
     session: AsyncSession,
     account_id: int,
@@ -693,14 +727,9 @@ async def resolve_token(
     if not box.configured:
         raise NotConfiguredError("VK_ADS_SECRET_KEY is empty")
     if row.status == "active" and _can_renew(row) and _expires_soon(row):
-        try:
-            await refresh_account_token(session, account_id, ad_account_id, settings=cfg)
-        except (TokenRefreshFailedError, TokenUnavailableError) as exc:
-            logger.warning(
-                "early token renewal failed for ad account %s: %s",
-                ad_account_id,
-                type(exc).__name__,
-            )
+        await _renew_early(session, account_id, row, cfg)
+    if not row.token_encrypted:
+        raise TokenUnavailableError(f"ad account {ad_account_id} has no token")
     try:
         return SecretStr(box.decrypt(row.token_encrypted))
     except NotConfiguredError:
