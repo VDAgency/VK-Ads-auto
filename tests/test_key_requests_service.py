@@ -127,7 +127,9 @@ def _run(scenario: Callable[[AsyncSession], Awaitable[T]]) -> T:
             for number, name in ((100, "Клиент А"), (101, "Клиент Б")):
                 session.add(Client(id=number, account_id=1, full_name=name))
                 session.add(
-                    Brief(id=number, account_id=1, client_id=number, variant="individual", payload={})
+                    Brief(
+                        id=number, account_id=1, client_id=number, variant="individual", payload={}
+                    )
                 )
             await session.commit()
             result = await scenario(session)
