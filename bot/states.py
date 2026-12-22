@@ -63,6 +63,18 @@ class AddAdAccount(StatesGroup):
     entering_token = State()  # ввод токена (сообщение сразу удаляется)
 
 
+class KeyRequestFlow(StatesGroup):
+    """Запрос ключей кабинета у kotbot (`/keys`, spec 2026-12-22 §5).
+
+    Сообщения с ключами удаляются сразу после приёма; в состоянии лежат только
+    номера брифа и запроса.
+    """
+
+    entering_cabinet = State()  # номер кабинета из kotbot
+    entering_keys = State()  # файл или текст с ключами (сообщение сразу удаляется)
+    entering_chat_token = State()  # ключ сообщества (сообщение сразу удаляется)
+
+
 class AddCommunityToken(StatesGroup):
     """Сценарий «привязать токен сообщества для проверки Senler» (B2, spec 2026-08-24 §7).
 
