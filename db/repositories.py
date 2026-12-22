@@ -893,6 +893,9 @@ async def create_ad_account(
     client_id: int | None = None,
     health: str = "healthy",
     balance_rub: str | None = None,
+    oauth_client_id_encrypted: str | None = None,
+    oauth_client_secret_encrypted: str | None = None,
+    token_expires_at: datetime | None = None,
 ) -> AdAccount:
     """Завести кабинет. Токен приходит уже зашифрованным — сырой сюда не попадает.
 
@@ -915,6 +918,9 @@ async def create_ad_account(
         health=health,
         health_checked_at=datetime.now(UTC),
         balance_rub=balance_rub,
+        oauth_client_id_encrypted=oauth_client_id_encrypted,
+        oauth_client_secret_encrypted=oauth_client_secret_encrypted,
+        token_expires_at=token_expires_at,
     )
     session.add(row)
     await session.flush()
@@ -949,8 +955,9 @@ async def set_ad_account_tokens(
     ad_account_id: int,
     *,
     token_encrypted: str,
-    refresh_encrypted: str,
+    refresh_encrypted: str | None,
     token_tail: str,
+    token_expires_at: datetime | None = None,
 ) -> AdAccount | None:
     """Заменить токен кабинета после обновления по refresh-токену (B3, план
     2026-08-25-agency-cabinets.md). `None` — нет такого кабинета у тенанта.
@@ -965,6 +972,25 @@ async def set_ad_account_tokens(
     row.token_encrypted = token_encrypted
     row.refresh_encrypted = refresh_encrypted
     row.token_tail = token_tail
+    row.token_expires_at = token_expires_at
+    await session.flush()
+    return row
+
+
+async def set_ad_account_oauth_pair(
+    session: AsyncSession,
+    account_id: int,
+    ad_account_id: int,
+    *,
+    oauth_client_id_encrypted: str | None,
+    oauth_client_secret_encrypted: str | None,
+) -> AdAccount | None:
+    """Сохранить собственную пару ключей кабинета (уже зашифрованную)."""
+    row = await get_ad_account(session, account_id, ad_account_id)
+    if row is None:
+        return None
+    row.oauth_client_id_encrypted = oauth_client_id_encrypted
+    row.oauth_client_secret_encrypted = oauth_client_secret_encrypted
     await session.flush()
     return row
 
@@ -972,7 +998,7 @@ async def set_ad_account_tokens(
 async def archive_ad_account(
     session: AsyncSession, account_id: int, ad_account_id: int
 ) -> AdAccount | None:
-    """Мягкое удаление: убрать из выбора и БЕЗВОЗВРАТНО затереть оба секрета.
+    """Мягкое удаление: убрать из выбора и БЕЗВОЗВРАТНО затереть все секреты.
 
     Строка остаётся, чтобы у прошлых кампаний сохранилась связь «где запускали».
     Повторная архивация безопасна (идемпотентна).
@@ -983,6 +1009,9 @@ async def archive_ad_account(
     row.status = ARCHIVED
     row.token_encrypted = None
     row.refresh_encrypted = None
+    row.oauth_client_id_encrypted = None
+    row.oauth_client_secret_encrypted = None
+    row.token_expires_at = None
     row.health = "unknown"
     row.health_error = None
     if row.archived_at is None:

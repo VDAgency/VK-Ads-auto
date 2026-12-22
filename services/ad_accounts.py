@@ -32,15 +32,24 @@ from db.repositories import (
     list_ad_accounts_for_client,
     set_ad_account_client,
     set_ad_account_health,
+    set_ad_account_oauth_pair,
     set_ad_account_tokens,
 )
-from integrations.vk_oauth import VkOAuthError, VkOAuthUnavailable, refresh_agency_token
+from integrations.vk_oauth import (
+    VkOAuthError,
+    VkOAuthRejected,
+    VkOAuthToken,
+    VkOAuthUnavailable,
+    refresh_agency_token,
+    request_own_account_token,
+)
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.secret_box import NotConfiguredError, SecretBox, token_tail
 from services.vk_identity import (
     InvalidTokenError,
+    VkIdentity,
     VkUnreachableError,
     fetch_balance,
     fetch_identity,
@@ -63,6 +72,9 @@ HEALTH_HEALTHY = "healthy"
 HEALTH_UNAUTHORIZED = "unauthorized"
 HEALTH_ERROR = "error"
 
+# За сколько до истечения обновляем токен: запас на сам запуск кампании.
+_RENEW_BEFORE = timedelta(minutes=10)
+
 
 class AdAccountError(Exception):
     """Базовая ошибка работы с рекламными кабинетами."""
@@ -74,6 +86,10 @@ class DuplicateAccountError(AdAccountError):
     def __init__(self, external_id: str) -> None:
         super().__init__(external_id)
         self.external_id = external_id
+
+
+class AccountBoundToOtherClientError(AdAccountError):
+    """Кабинет уже закреплён за другим клиентом — перехватывать его нельзя."""
 
 
 class AccountNotFoundError(AdAccountError):
@@ -274,6 +290,85 @@ async def add_account(
     return _view(row, client_name=client_name)
 
 
+async def connect_account(
+    session: AsyncSession,
+    account_id: int,
+    *,
+    identity: VkIdentity,
+    access_token: SecretStr,
+    client_id: int,
+    refresh_token: SecretStr | None = None,
+    expires_at: datetime | None = None,
+    oauth_client_id: SecretStr | None = None,
+    oauth_client_secret: SecretStr | None = None,
+    settings: Settings | None = None,
+) -> AdAccountView:
+    """Подключить кабинет клиента по полученным от kotbot ключам (spec 2026-12-22 §6).
+
+    В отличие от `add_account`, уже заведённый кабинет — не ошибка: у него
+    обновляется доступ, а общий кабинет закрепляется за клиентом. Кабинет другого
+    клиента не трогаем (`AccountBoundToOtherClientError`).
+
+    `identity` — ответ VK по этому же токену; вызывающий уже сверил его с запросом.
+    """
+    cfg = settings or get_settings()
+    box = _box(cfg)
+    if not box.configured:
+        raise NotConfiguredError("VK_ADS_SECRET_KEY is empty")
+    client_name = await _resolve_client_name(session, account_id, client_id)
+
+    def seal(value: SecretStr | None) -> str | None:
+        raw = value.get_secret_value() if value is not None else ""
+        return box.encrypt(raw) if raw else None
+
+    token = access_token.get_secret_value()
+    balance = await fetch_balance(token)
+    row = await find_active_ad_account_by_external_id(session, account_id, identity.external_id)
+    if row is None:
+        row = await create_ad_account(
+            session,
+            account_id,
+            title=identity.title,
+            external_id=identity.external_id,
+            username=identity.username,
+            token_encrypted=box.encrypt(token),
+            refresh_encrypted=seal(refresh_token),
+            token_tail=token_tail(token),
+            advertiser_kind=ADVERTISER_OWNER,
+            client_id=client_id,
+            health=HEALTH_HEALTHY,
+            balance_rub=balance,
+            oauth_client_id_encrypted=seal(oauth_client_id),
+            oauth_client_secret_encrypted=seal(oauth_client_secret),
+            token_expires_at=expires_at,
+        )
+    else:
+        if row.client_id not in (None, client_id):
+            raise AccountBoundToOtherClientError(str(row.id))
+        await set_ad_account_tokens(
+            session,
+            account_id,
+            row.id,
+            token_encrypted=box.encrypt(token),
+            refresh_encrypted=seal(refresh_token),
+            token_tail=token_tail(token),
+            token_expires_at=expires_at,
+        )
+        await set_ad_account_oauth_pair(
+            session,
+            account_id,
+            row.id,
+            oauth_client_id_encrypted=seal(oauth_client_id),
+            oauth_client_secret_encrypted=seal(oauth_client_secret),
+        )
+        await set_ad_account_client(session, account_id, row.id, client_id)
+        await set_ad_account_health(
+            session, account_id, row.id, HEALTH_HEALTHY, balance_rub=balance
+        )
+    logger.info("ad account connected: id=%s client_id=%s", row.id, client_id)
+    return _view(row, client_name=client_name)
+
+
 def _is_stale(row: AdAccount, ttl_minutes: int) -> bool:
     """Пора ли перепроверять кабинет (кеш вместо фонового опроса — VK держит 3 rps)."""
     if row.health == HEALTH_UNKNOWN or row.health_checked_at is None:
@@ -433,7 +528,7 @@ async def check_health(
         return await _view_with_client(session, account_id, updated or row)
 
     health, error, balance = await _probe(token)
-    if health == HEALTH_UNAUTHORIZED and row.refresh_encrypted:
+    if health == HEALTH_UNAUTHORIZED and _can_renew(row):
         try:
             await refresh_account_token(session, account_id, ad_account_id, settings=cfg)
         except (
@@ -457,6 +552,36 @@ async def check_health(
     return await _view_with_client(session, account_id, updated or row)
 
 
+def _can_renew(row: AdAccount) -> bool:
+    """Есть ли чем обновить токен: ключ обновления или собственная пара ключей."""
+    return bool(row.refresh_encrypted or row.oauth_client_secret_encrypted)
+
+
+async def _issue_new_token(
+    refresh_token: str, oauth_client_id: str, oauth_client_secret: str, *, own_pair: bool
+) -> VkOAuthToken:
+    """Новый токен: ключом обновления, а при отказе — собственной парой кабинета.
+
+    Порядок важен: выпуск по паре занимает место в лимите живых токенов VK,
+    обновление — нет. Общей паре из окружения запасной путь запрещён: она выпустила
+    бы токен своего аккаунта, а не кабинета клиента.
+    """
+    if refresh_token:
+        try:
+            return await _retry_once(
+                lambda: refresh_agency_token(refresh_token, oauth_client_id, oauth_client_secret),
+                retry_on=VkOAuthUnavailable,
+            )
+        except VkOAuthRejected:
+            if not own_pair:
+                raise
+            logger.info("refresh token rejected, issuing a new token with the cabinet key pair")
+    return await _retry_once(
+        lambda: request_own_account_token(oauth_client_id, oauth_client_secret),
+        retry_on=VkOAuthUnavailable,
+    )
+
+
 async def refresh_account_token(
     session: AsyncSession,
     account_id: int,
@@ -472,8 +597,11 @@ async def refresh_account_token(
     Кабинет помечается снова `healthy` — как и должно быть после успешного
     обновления живого токена.
 
-    Бросает `AccountNotFoundError`, `TokenRefreshUnavailableError` (нет
-    `refresh_encrypted` либо кабинет архивный), `TokenUnavailableError`
+    У кабинета, подключённого через kotbot, пара ключей своя (spec 2026-12-22 §8):
+    обновляем ею, а если ключ обновления отклонён — выпускаем токен заново.
+
+    Бросает `AccountNotFoundError`, `TokenRefreshUnavailableError` (обновить
+    нечем либо кабинет архивный), `TokenUnavailableError`
     (расшифровать `refresh_encrypted` не удалось — сменился ключ),
     `NotConfiguredError` (не задан `VK_ADS_SECRET_KEY`) и
     `TokenRefreshFailedError` (VK отказал — причина в `__cause__`). Успех и
@@ -484,25 +612,28 @@ async def refresh_account_token(
     row = await get_ad_account(session, account_id, ad_account_id)
     if row is None:
         raise AccountNotFoundError(str(ad_account_id))
-    if row.status != "active" or not row.refresh_encrypted:
+    if row.status != "active" or not _can_renew(row):
         raise TokenRefreshUnavailableError(f"ad account {ad_account_id} has no refresh token")
 
     box = _box(cfg)
     if not box.configured:
         raise NotConfiguredError("VK_ADS_SECRET_KEY is empty")
+    own_pair = bool(row.oauth_client_id_encrypted and row.oauth_client_secret_encrypted)
+    oauth_client_id = cfg.vk_ads_client_id.get_secret_value()
+    oauth_client_secret = cfg.vk_ads_client_secret.get_secret_value()
     try:
-        refresh_token = box.decrypt(row.refresh_encrypted)
+        refresh_token = box.decrypt(row.refresh_encrypted) if row.refresh_encrypted else ""
+        if row.oauth_client_id_encrypted and row.oauth_client_secret_encrypted:
+            oauth_client_id = box.decrypt(row.oauth_client_id_encrypted)
+            oauth_client_secret = box.decrypt(row.oauth_client_secret_encrypted)
     except Exception as exc:  # noqa: BLE001 — сменился ключ шифрования
         raise TokenUnavailableError(
             f"cannot decrypt refresh token of ad account {ad_account_id}"
         ) from exc
 
-    oauth_client_id = cfg.vk_ads_client_id.get_secret_value()
-    oauth_client_secret = cfg.vk_ads_client_secret.get_secret_value()
     try:
-        new_token = await _retry_once(
-            lambda: refresh_agency_token(refresh_token, oauth_client_id, oauth_client_secret),
-            retry_on=VkOAuthUnavailable,
+        new_token = await _issue_new_token(
+            refresh_token, oauth_client_id, oauth_client_secret, own_pair=own_pair
         )
     except VkOAuthError as exc:
         raise TokenRefreshFailedError(
@@ -517,12 +648,23 @@ async def refresh_account_token(
         token_encrypted=box.encrypt(access_value),
         refresh_encrypted=box.encrypt(new_token.refresh_token.get_secret_value()),
         token_tail=token_tail(access_value),
+        token_expires_at=new_token.expires_at,
     )
     if updated is None:
         raise AccountNotFoundError(str(ad_account_id))
     healthy = await set_ad_account_health(session, account_id, ad_account_id, HEALTH_HEALTHY)
     logger.info("ad account token refreshed: id=%s", ad_account_id)
     return await _view_with_client(session, account_id, healthy or updated)
+
+
+def _expires_soon(row: AdAccount) -> bool:
+    """Истекает ли токен вот-вот. Неизвестный срок — нет: о нём скажет health-check."""
+    expires_at = row.token_expires_at
+    if expires_at is None:
+        return False
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
+    return expires_at - datetime.now(UTC) < _RENEW_BEFORE
 
 
 async def resolve_token(
@@ -536,6 +678,10 @@ async def resolve_token(
 
     Результат сразу заворачивается в `SecretStr`, чтобы он не всплыл в repr,
     логах и трейсбеках.
+
+    Токен с известным сроком обновляется заранее: иначе запуск и статистика на
+    второй день упёрлись бы в просроченный. Обновить не вышло — отдаём прежний:
+    откажет ли ему VK, решит боевой вызов.
     """
     cfg = settings or get_settings()
     row = await get_ad_account(session, account_id, ad_account_id)
@@ -546,6 +692,15 @@ async def resolve_token(
     box = _box(cfg)
     if not box.configured:
         raise NotConfiguredError("VK_ADS_SECRET_KEY is empty")
+    if row.status == "active" and _can_renew(row) and _expires_soon(row):
+        try:
+            await refresh_account_token(session, account_id, ad_account_id, settings=cfg)
+        except (TokenRefreshFailedError, TokenUnavailableError) as exc:
+            logger.warning(
+                "early token renewal failed for ad account %s: %s",
+                ad_account_id,
+                type(exc).__name__,
+            )
     try:
         return SecretStr(box.decrypt(row.token_encrypted))
     except NotConfiguredError:
@@ -637,6 +792,7 @@ __all__ = [
     "HEALTH_HEALTHY",
     "HEALTH_UNAUTHORIZED",
     "HEALTH_UNKNOWN",
+    "AccountBoundToOtherClientError",
     "AccountNotFoundError",
     "AdAccountError",
     "AdAccountView",
@@ -649,6 +805,7 @@ __all__ = [
     "TokenUnavailableError",
     "add_account",
     "check_health",
+    "connect_account",
     "delete_account",
     "get_account",
     "list_accounts",
