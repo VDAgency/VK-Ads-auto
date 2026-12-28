@@ -3,7 +3,7 @@ from collections.abc import Iterator
 
 import pytest
 from config.settings import Settings, get_settings
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 
 @pytest.fixture(autouse=True)
@@ -20,8 +20,32 @@ def test_default_app_env_is_local() -> None:
 
 def test_app_env_read_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("SECRET_KEY", "k" * 32)
     settings = Settings(_env_file=None)
     assert settings.app_env == "production"
+
+
+@pytest.mark.parametrize("secret_key", [None, "", "dev-insecure-change-me", "k" * 31])
+def test_production_refuses_weak_secret_key(
+    monkeypatch: pytest.MonkeyPatch, secret_key: str | None
+) -> None:
+    # Значение по умолчанию лежит в публичном репозитории: с ним любой подпишет себе
+    # вход оператора. Поэтому прод без своего ключа не должен запускаться вовсе.
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("BOT_TOKEN", "must-not-leak")
+    if secret_key is None:
+        monkeypatch.delenv("SECRET_KEY", raising=False)
+    else:
+        monkeypatch.setenv("SECRET_KEY", secret_key)
+    with pytest.raises(ValidationError, match="SECRET_KEY") as error:
+        Settings(_env_file=None)
+    # Ошибка старта попадает в логи контейнера — остальных секретов в ней быть не должно.
+    assert "must-not-leak" not in str(error.value)
+
+
+def test_local_starts_without_secret_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SECRET_KEY", raising=False)
+    assert Settings(_env_file=None).app_env == "local"
 
 
 def test_get_settings_is_cached() -> None:

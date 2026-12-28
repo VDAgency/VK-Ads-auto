@@ -6,10 +6,13 @@
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import Annotated
+from typing import Annotated, Self
 
-from pydantic import SecretStr, field_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+# Короче — подбираемо; дефолт ниже (22 символа) под этот порог тоже не проходит.
+_MIN_SECRET_KEY_LENGTH = 32
 
 
 class Settings(BaseSettings):
@@ -23,6 +26,8 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        # Ошибка валидации печатает входные значения, а среди них токены и пароли.
+        hide_input_in_errors=True,
     )
 
     # Окружение приложения: local / staging / production.
@@ -31,7 +36,8 @@ class Settings(BaseSettings):
     # Публичный базовый URL (для ссылок на брифы из бота).
     public_base_url: str = "https://vk-ads-auto.ru"
 
-    # Секрет для подписи magic-link токенов клиентского кабинета (в проде — из env).
+    # Секрет для подписи входа в кабинет клиента и админку оператора. Дефолт — только
+    # для локального запуска: на проде без своего ключа приложение не стартует.
     secret_key: SecretStr = SecretStr("dev-insecure-change-me")
 
     # Строки подключения к инфраструктуре (значения — только из env).
@@ -124,6 +130,17 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return [int(part) for part in value.split(",") if part.strip()]
         return value
+
+    @model_validator(mode="after")
+    def _require_secret_key_in_production(self) -> Self:
+        """Не дать проду подняться с ключом подписи, известным из репозитория."""
+        too_short = len(self.secret_key.get_secret_value()) < _MIN_SECRET_KEY_LENGTH
+        if self.app_env == "production" and too_short:
+            raise ValueError(
+                f"SECRET_KEY обязателен при APP_ENV=production: не короче "
+                f"{_MIN_SECRET_KEY_LENGTH} символов"
+            )
+        return self
 
     def is_operator(self, telegram_id: int) -> bool:
         """True, если данный Telegram ID входит в список операторов."""
