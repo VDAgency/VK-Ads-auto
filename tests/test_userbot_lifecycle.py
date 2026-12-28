@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 from telethon import errors
 from userbot.endpoints import EndpointResolver
+from userbot.keepalive import keepalive_once
 from userbot.state import SessionState
 from userbot.telethon_client import AuthError
 
@@ -172,7 +173,65 @@ def test_two_factor_keeps_pending_client(tmp_path: Path) -> None:
     asyncio.run(client.auth_start(SENDER, "+79990001122"))
     assert asyncio.run(client.auth_code(SENDER, "+79990001122", "12345", "hash")) is True
     asyncio.run(client.auth_password(SENDER, "пароль"))
-    assert client.health_for(SENDER)["state"] in {"unknown", "ready"}
+    health = client.health_for(SENDER)
+    assert health["state"] == "ready"
+    assert health["phone"] == "+79990001122"
+
+
+# --- состояние после входа и проверки --------------------------------------------
+
+
+def test_successful_login_is_ready_at_once(tmp_path: Path) -> None:
+    """Инцидент 2026-12-28: сессия ждала фоновой проверки, и бот объявлял разлогин."""
+    client, _ = make_client(FakeTelethon(), tmp_path=str(tmp_path), resolver=_resolver())
+    asyncio.run(client.auth_start(SENDER, "+79990001122"))
+    asyncio.run(client.auth_code(SENDER, "+79990001122", "12345", "hash"))
+    health = client.health_for(SENDER)
+    assert health["state"] == "ready"
+    assert health["phone"] == "+79990001122"
+
+
+def test_relinking_revives_expired_session(tmp_path: Path) -> None:
+    """`expired` фоновая проверка пропускает — снять его обязан сам вход."""
+    fake = FakeTelethon(authorized=False)
+    client, _ = make_client(fake, tmp_path=str(tmp_path), saved_for=(SENDER,), resolver=_resolver())
+    assert asyncio.run(client.probe(SENDER))["state"] == "expired"
+
+    asyncio.run(client.auth_start(SENDER, "+79990001122"))
+    asyncio.run(client.auth_code(SENDER, "+79990001122", "12345", "hash"))
+
+    assert client.health_for(SENDER)["state"] == "ready"
+    assert asyncio.run(keepalive_once(client)) == [SENDER], "сессию снова проверяем в фоне"
+
+
+def test_undecryptable_session_is_expired(tmp_path: Path) -> None:
+    """Сменился ключ шифрования: поможет только перепривязка, ждать нечего."""
+    make_client(tmp_path=str(tmp_path), saved_for=(SENDER,))
+    client, _ = make_client(tmp_path=str(tmp_path), resolver=_resolver())  # другой ключ
+    assert asyncio.run(client.probe(SENDER))["state"] == "expired"
+
+
+def test_revoked_session_with_live_client_is_expired(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Оператор завершил сеанс в Telegram: `get_me()` не бросает, а возвращает None."""
+    fake = FakeTelethon(authorized=True)
+    client, _ = make_client(fake, tmp_path=str(tmp_path), saved_for=(SENDER,), resolver=_resolver())
+    assert asyncio.run(client.probe(SENDER))["state"] == "ready"
+
+    async def revoked() -> None:
+        return None
+
+    monkeypatch.setattr(fake, "get_me", revoked)
+    assert asyncio.run(client.probe(SENDER))["state"] == "expired"
+    assert fake.connected is False, "мёртвого клиента не держим"
+
+
+def test_unexpected_connect_error_does_not_stay_unknown(tmp_path: Path) -> None:
+    """После проверки «ещё не проверяли» остаться не может — иначе сбой не виден."""
+    fake = FakeTelethon(authorized=True, connect_errors=[RuntimeError("неожиданное")])
+    client, _ = make_client(fake, tmp_path=str(tmp_path), saved_for=(SENDER,), resolver=_resolver())
+    assert asyncio.run(client.probe(SENDER))["state"] == "unreachable"
 
 
 # --- закрытие --------------------------------------------------------------------

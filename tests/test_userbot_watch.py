@@ -8,12 +8,17 @@
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 from typing import Any, cast
 
 import pytest
 from aiogram import Bot
 from bot import userbot_watch
-from bot.api_client import UserbotHealth, UserbotUnavailable
+from bot.api_client import UserbotHealth, UserbotUnavailable, _to_health
+from userbot.endpoints import EndpointResolver
+from userbot.keepalive import keepalive_once
+
+from tests._userbot_fakes import SENDER, make_client
 
 _DAY = 24 * 3600.0
 
@@ -40,15 +45,24 @@ def _health(**by_sender: UserbotHealth) -> Any:
 
 
 def _ready(phone: str | None = "79990001122") -> UserbotHealth:
-    return UserbotHealth(authorized=True, phone=phone)
+    return UserbotHealth(authorized=True, phone=phone, state="ready")
 
 
 def _dead() -> UserbotHealth:
-    return UserbotHealth(authorized=False)
+    return UserbotHealth(authorized=False, state="expired", error="session_expired")
 
 
 def _unreachable() -> UserbotHealth:
-    return UserbotHealth(authorized=False, error="unreachable")
+    # Ровно то, что отдаёт сервис: код ошибки и состояние — разные строки.
+    return UserbotHealth(authorized=False, state="unreachable", error="userbot_unreachable")
+
+
+def _unknown() -> UserbotHealth:
+    return UserbotHealth(authorized=False, state="unknown")
+
+
+def _absent() -> UserbotHealth:
+    return UserbotHealth(authorized=False, state="absent")
 
 
 def _set(monkeypatch: pytest.MonkeyPatch, fake: Any) -> None:
@@ -273,3 +287,99 @@ def test_failed_notification_does_not_break_the_poller(
     asyncio.run(userbot_watch.check_once(cast(Bot, bot), now=60.0))
 
     assert [chat_id for chat_id, _ in bot.sent] == [222]
+
+
+# --- «ещё не проверено» и «не привязан» — не разлогин -----------------------------
+
+
+def _poll_sequence(monkeypatch: pytest.MonkeyPatch, *states: UserbotHealth | None) -> _FakeBot:
+    """Опросить раз в минуту; `None` — сессии в списке ещё нет."""
+    bot = _FakeBot()
+    for minute, state in enumerate(states):
+        _set(monkeypatch, _health(**({} if state is None else {"111": state})))
+        asyncio.run(userbot_watch.check_once(cast(Bot, bot), now=60.0 * minute))
+    return bot
+
+
+def test_service_restart_is_silent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """После рестарта сервиса сессия ещё не проверена — это не разлогин."""
+    assert _poll_sequence(monkeypatch, _ready(), _unknown(), _ready()).sent == []
+
+
+def test_new_session_is_silent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Только что привязанная сессия не «снова на связи»: она и не ломалась."""
+    assert _poll_sequence(monkeypatch, None, _ready()).sent == []
+
+
+def test_dead_session_found_after_restart_notifies(monkeypatch: pytest.MonkeyPatch) -> None:
+    bot = _poll_sequence(monkeypatch, _ready(), _unknown(), _dead())
+    assert bot.sent == [(111, userbot_watch.EXPIRED_MESSAGE)]
+
+
+def test_dead_session_after_network_outage_notifies_at_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Последним советом не должно остаться «перепривязка не поможет»."""
+    bot = _poll_sequence(monkeypatch, _ready(), _unreachable(), _dead(), _dead())
+    assert bot.sent == [
+        (111, userbot_watch.UNREACHABLE_MESSAGE),
+        (111, userbot_watch.EXPIRED_MESSAGE),
+    ]
+
+
+def test_recovery_through_unknown_is_announced_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    bot = _poll_sequence(monkeypatch, _ready(), _dead(), _unknown(), _ready(), _ready())
+    assert bot.sent == [
+        (111, userbot_watch.EXPIRED_MESSAGE),
+        (111, userbot_watch.RECOVERED_MESSAGE),
+    ]
+
+
+def test_relink_after_bot_restart_is_silent(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Рестарт бота стирает память об уведомлениях: «снова на связи» не придёт.
+
+    Осознанная потеря: об успехе оператору уже ответил сам `/link_userbot`.
+    """
+    before = _poll_sequence(monkeypatch, _ready(), _dead())
+    assert before.sent == [(111, userbot_watch.EXPIRED_MESSAGE)]
+
+    userbot_watch.reset()
+    assert _poll_sequence(monkeypatch, _dead(), _ready()).sent == []
+
+
+def test_absent_session_keeps_banner_without_alarm(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _poll_sequence(monkeypatch, None, _absent()).sent == []
+    assert userbot_watch.banner_for(111) == userbot_watch.NOT_LINKED_BANNER
+
+
+def test_unknown_session_has_no_verdict(monkeypatch: pytest.MonkeyPatch) -> None:
+    _set(monkeypatch, _health(**{"111": _unknown()}))
+    asyncio.run(userbot_watch.refresh_once())
+    assert userbot_watch.is_authorized(111) is None
+    assert userbot_watch.banner_for(111) is None
+
+
+def test_linking_end_to_end_is_silent(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Инцидент 2026-12-28 целиком: вход → опрос бота → фоновая проверка → опрос."""
+    client, _ = make_client(
+        tmp_path=str(tmp_path), resolver=EndpointResolver(ports=(443,), auth_dc_order=(1,))
+    )
+
+    async def from_service() -> dict[int, UserbotHealth]:
+        sessions = cast(list[dict[str, Any]], client.health()["sessions"])
+        return {int(item["sender_id"]): _to_health(item) for item in sessions}
+
+    _set(monkeypatch, from_service)
+    bot = _FakeBot()
+
+    async def scenario() -> None:
+        await userbot_watch.check_once(cast(Bot, bot), now=0.0)
+        await client.auth_start(SENDER, "+79990001122")
+        await client.auth_code(SENDER, "+79990001122", "12345", "hash")
+        await userbot_watch.check_once(cast(Bot, bot), now=60.0)
+        await keepalive_once(client)
+        await userbot_watch.check_once(cast(Bot, bot), now=120.0)
+
+    asyncio.run(scenario())
+    assert bot.sent == []
+    assert userbot_watch.is_authorized(SENDER) is True
