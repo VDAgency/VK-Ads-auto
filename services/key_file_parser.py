@@ -80,16 +80,20 @@ def _scan(text: str) -> list[Credentials]:
     """Соотнести подписи со значениями по порядку: первое значение — первой подписи.
 
     Так одинаково читаются «client_id: XXX» и таблица, где сначала идёт строка
-    заголовков, а под ней строка значений.
+    заголовков, а под ней строка значений. Новая подпись после значения отменяет
+    подписи, оставшиеся без пары: они были словами фразы, а не заголовками.
     """
     found: list[dict[str, str]] = [{}]
     pending: list[str] = []
-    labelled = False
+    labelled = after_value = False
     loose: list[str] = []
     for match in _SCAN.finditer(_URL.sub(" ", text)):
         kind = match.lastgroup or ""
         if kind != "value":
             labelled = True
+            if after_value:
+                pending.clear()
+                after_value = False
             if kind not in pending:
                 pending.append(kind)
             continue
@@ -103,6 +107,7 @@ def _scan(text: str) -> list[Credentials]:
         if name in found[-1]:
             found.append({})
         found[-1][name] = value
+        after_value = True
 
     result = [item for item in (Credentials(**fields) for fields in found) if item.usable]
     if result or labelled:

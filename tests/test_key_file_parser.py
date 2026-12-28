@@ -44,6 +44,8 @@ def _run(text: str) -> str:
         f"Кабинет a1b2c3d4e5@agency_client\nclient id — {ID}\nСекретный ключ: {SECRET}.",
         f"Инструкция https://ads.vk.com/doc/api12345678 client_id: {ID} secret: {SECRET}",
         f"{ID}\n{SECRET}",
+        f"client_id и client_secret к 12345678901:\nclient_id: {ID}\nclient_secret: {SECRET}",
+        f"client_id и client_secret:\nclient_id: {ID}\nclient_secret: {SECRET}",
     ],
 )
 def test_pair_found_in_any_layout(text: str) -> None:
