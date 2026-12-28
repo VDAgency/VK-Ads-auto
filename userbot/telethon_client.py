@@ -400,13 +400,18 @@ class UserbotClient:
             return self.health_for(sender_id)
         try:
             client = await self._get_client(sender_id)
-        except UnreachableError as exc:
+        except Exception as exc:  # noqa: BLE001 — сбой обязан отразиться в состоянии
+            if not isinstance(exc, UnreachableError):
+                logger.warning("проверка сессии %s сорвалась", sender_id, exc_info=True)
             await self._note_failure(sender_id, exc)
             return self.health_for(sender_id)
         if client is None:
             return self.health_for(sender_id)
         try:
             me = await client.get_me()
+            if me is None:
+                # Так Telethon сообщает об отозванном сеансе: сам он ошибку глотает.
+                raise errors.AuthKeyUnregisteredError(request=None)
         except Exception as exc:  # noqa: BLE001 — классификация решает, что это было
             await self._note_failure(sender_id, exc)
             return self.health_for(sender_id)
@@ -464,25 +469,25 @@ class UserbotClient:
         """Шаг 2: ввод кода. Возвращает `needs_password` (True при включённой 2FA)."""
         client = self._require_pending(sender_id)
         try:
-            await client.sign_in(phone, code, phone_code_hash=phone_code_hash)
+            user = await client.sign_in(phone, code, phone_code_hash=phone_code_hash)
         except errors.SessionPasswordNeededError:
             # Флоу продолжается: клиент нужен для шага с паролем, не закрываем.
             return True
         except (errors.PhoneCodeInvalidError, errors.PhoneCodeExpiredError) as exc:
             await self._drop_pending(sender_id)
             raise AuthError("phone_code_invalid") from exc
-        self._finalize(sender_id, client)
+        self._finalize(sender_id, client, user)
         return False
 
     async def auth_password(self, sender_id: int, password: str) -> None:
         """Шаг 3 (2FA): ввод облачного пароля, завершение логина."""
         client = self._require_pending(sender_id)
         try:
-            await client.sign_in(password=password)
+            user = await client.sign_in(password=password)
         except errors.PasswordHashInvalidError as exc:
             await self._drop_pending(sender_id)
             raise AuthError("password_invalid") from exc
-        self._finalize(sender_id, client)
+        self._finalize(sender_id, client, user)
 
     async def send(self, sender_id: int, username: str, text: str) -> tuple[str | None, str | None]:
         """Отправить сообщение от имени оператора → `(error, display_name)`.
@@ -518,9 +523,18 @@ class UserbotClient:
             raise AuthError("no_pending_auth", "Сначала вызовите /auth/start")
         return pending.client
 
-    def _finalize(self, sender_id: int, client: TelethonProtocol) -> None:
-        """Сохранить сессию оператора и сделать его клиент активным."""
+    def _finalize(self, sender_id: int, client: TelethonProtocol, user: object) -> None:
+        """Сохранить сессию оператора и сделать его клиент активным.
+
+        Успешный вход сам доказывает, что сессия жива, поэтому состояние ставим сразу.
+        Ждать фоновую проверку нельзя: новая сессия висела бы «не проверенной», а
+        `expired` после перепривязки не снялся бы вовсе — такие сессии она пропускает.
+        """
         session_str = client.session.save()
         self._store.save(sender_id, session_str)
         self._clients[sender_id] = client
         self._pending.pop(sender_id, None)
+        # Точку не указываем: при входе Telethon мог переехать в другой дата-центр.
+        self.states.mark_ok(
+            sender_id, phone=getattr(user, "phone", None), endpoint=None, now=self._clock()
+        )

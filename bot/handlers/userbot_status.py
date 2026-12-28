@@ -45,6 +45,7 @@ async def _render_screen() -> str:
             unreachable=state.unreachable,
             phone=state.phone,
             is_operator=sender_id in settings.operator_telegram_ids,
+            checking=state.state == "unknown",
         )
         for sender_id, state in sorted(sessions.items())
     ]
