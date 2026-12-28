@@ -13,12 +13,13 @@ from pathlib import Path
 
 from config.settings import get_settings
 from db.session import get_sessionmaker
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from services.ad_accounts import seed_from_env
 from services.notifier_telegram import register_telegram_notifier
-from starlette.responses import Response
+from starlette.responses import JSONResponse, Response
 from starlette.types import Scope
 
 from core.api import health
@@ -97,6 +98,27 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     yield
 
 
+# Текст этих ошибок пишут наши валидаторы, и в него может попасть само значение.
+_OWN_VALIDATOR_ERRORS = ("value_error", "assertion_error")
+
+
+async def _validation_error(_request: Request, exc: Exception) -> JSONResponse:
+    """422 без введённых значений: в телах запросов бывают токены, ключи и пароли.
+
+    Стандартный обработчик FastAPI возвращает их в `input` и `ctx`.
+    """
+    assert isinstance(exc, RequestValidationError)
+    detail = [
+        {
+            "type": error["type"],
+            "loc": error["loc"],
+            "msg": "Invalid value" if error["type"] in _OWN_VALIDATOR_ERRORS else error["msg"],
+        }
+        for error in exc.errors()
+    ]
+    return JSONResponse({"detail": detail}, status_code=422)
+
+
 def create_app() -> FastAPI:
     """Собрать и вернуть экземпляр FastAPI-приложения."""
     # Интерактивная документация и схема OpenAPI — только вне продакшена.
@@ -114,6 +136,7 @@ def create_app() -> FastAPI:
         redoc_url=None if in_production else "/redoc",
         openapi_url=None if in_production else "/openapi.json",
     )
+    app.add_exception_handler(RequestValidationError, _validation_error)
     # Сжатие текстовых ответов. StaticFiles ничего не сжимает сам, а фронт
     # Блока 2 — сотни килобайт JS и CSS: замер прод-сборки дал 421 КБ лишнего
     # трафика на один визит лендинга (по всей сборке 736.7 → 208.0 КБ).
