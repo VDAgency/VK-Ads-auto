@@ -203,11 +203,15 @@ def normalize_cabinet_ref(raw: str) -> str:
 
 
 def matches_cabinet(cabinet_ref: str, identity: VkIdentity) -> bool:
-    """Тот ли это кабинет: сверяем номер VK или логин с указанным в запросе."""
+    """Тот ли это кабинет: сверяем номер VK или логин с указанным в запросе.
+
+    В `vkads_<номер>@vk@<id>` номер кабинета — только первый: второй принадлежит
+    владельцу, и его ключи не должны сойти за ключи кабинета.
+    """
     ref = cabinet_ref.lower()
-    parts = {part for part in re.split(r"[@_]", ref) if part}
+    number = ref.partition("@")[0].removeprefix("vkads_")
     username = (identity.username or "").lower()
-    return identity.external_id in parts or bool(
+    return identity.external_id == number or bool(
         username and (username == ref or username.partition("@")[0] == ref)
     )
 
