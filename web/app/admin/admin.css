@@ -732,6 +732,35 @@
 .adm-auth__card form {
   text-align: left;
 }
+.adm-auth__label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: var(--space-2);
+}
+.adm-auth__label label {
+  margin-bottom: 0;
+}
+/* Значок 22px, но область нажатия 44px: отрицательные поля не дают ей
+   раздвинуть строку подписи. */
+.adm-auth__help {
+  display: grid;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  margin: calc(var(--space-3) * -1);
+  border: none;
+  background: none;
+  border-radius: var(--radius-pill);
+  color: var(--accent);
+  cursor: pointer;
+}
+@media (hover: hover) and (pointer: fine) {
+  .adm-auth__help:hover {
+    color: var(--accent-strong);
+    background: var(--accent-soft);
+  }
+}
 .adm-auth__error {
   margin: 0 0 var(--space-3);
   padding: var(--space-3) var(--space-4);
@@ -771,6 +800,8 @@
   z-index: 1;
   width: 100%;
   max-width: 26rem;
+  max-height: calc(100dvh - 2 * var(--space-4));
+  overflow-y: auto;
   padding: var(--space-8) var(--space-6) var(--space-6);
   background: var(--surface);
   border-radius: var(--radius-xl);
@@ -807,6 +838,32 @@
   margin: 0 0 var(--space-2);
   color: var(--muted);
   font-size: var(--fs-sm);
+}
+/* Подсказка у формы входа */
+.adm-help {
+  font-size: var(--fs-sm);
+}
+.adm-help p {
+  margin: 0 0 var(--space-4);
+}
+.adm-help__title {
+  margin: var(--space-5) 0 var(--space-2);
+  font-size: var(--fs-base);
+}
+.adm-help__steps {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-4);
+  padding-left: var(--space-5);
+}
+.adm-help__mono {
+  font-family: var(--font-mono);
+}
+.adm-help .adm-help__client {
+  margin: 0;
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
+  color: var(--muted);
 }
 .adm-dialog__submit {
   width: 100%;

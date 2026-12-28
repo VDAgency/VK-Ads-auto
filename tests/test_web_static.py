@@ -183,10 +183,21 @@ def test_admin_page_served_with_login_screen() -> None:
     # В статике лежит только экран входа: разделы кабинета и их данные рисуются
     # после авторизации, уже в браузере. Поэтому проверяем вход, а поведение
     # разделов — прогоном в браузере (§7).
-    assert "Ваш номер в Telegram" in body  # вход по паролю
+    assert "Ваш user ID в Telegram" in body  # вход по паролю
+    assert "номер в Telegram" not in body  # подпись читали как «номер телефона»
+    assert "Как узнать user ID и пароль" in body  # знак вопроса с подсказкой
     assert "Пароль" in body
     assert "/set_password" in body  # подсказка, где взять пароль
     assert "панель оператора" in body.lower()  # операторский режим шапки
+
+
+def test_landing_footer_links_to_operator_login() -> None:
+    """Вход оператора — в подвале: в шапке и модалке остаётся только вход клиента."""
+    client = TestClient(create_app())
+    body = client.get("/").text
+    head, footer = body.split("<footer", 1)
+    assert 'href="/admin.html"' in footer
+    assert 'href="/admin.html"' not in head
 
 
 def test_admin_page_never_ships_a_token_field_value() -> None:

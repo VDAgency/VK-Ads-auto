@@ -159,7 +159,7 @@ async def login(
         session, DEFAULT_ACCOUNT_ID, data.telegram_id, data.password
     )
     if not ok:
-        raise HTTPException(status_code=401, detail="Не подходит номер или пароль")
+        raise HTTPException(status_code=401, detail="Не подходит user ID или пароль")
     _set_admin_cookie(response, data.telegram_id)
     return OkResponse()
 
