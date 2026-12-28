@@ -266,10 +266,10 @@ export function BriefForm({ variant, rows, footer }: BriefFormProps) {
       // Авто-переброс в личный кабинет по magic-link из ответа. Ссылки нет —
       // показываем подтверждение (обратная совместимость).
       if (data?.cabinet_url) {
-        showResult("ok", "Бриф отправлен. Открываем ваш личный кабинет…");
+        showResult("ok", "Анкета отправлена. Открываем ваш личный кабинет…");
         location.href = data.cabinet_url;
       } else {
-        showResult("ok", "Бриф отправлен. Спасибо — мы свяжемся с вами.");
+        showResult("ok", "Анкета отправлена. Спасибо — мы свяжемся с вами.");
       }
     } catch (error) {
       if (error instanceof ApiError && error.status === 422) {
@@ -308,7 +308,7 @@ export function BriefForm({ variant, rows, footer }: BriefFormProps) {
 
         <div className="bf-submit">
           <button type="submit" className="bf-btn" disabled={submitting}>
-            {submitting ? "Отправляем…" : "Отправить бриф"}
+            {submitting ? "Отправляем…" : "Отправить анкету"}
           </button>
           {footer ? <div className="bf-foot">{footer}</div> : null}
         </div>
