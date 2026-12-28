@@ -4,7 +4,13 @@
 
 services:
   api:
-    build: .
+    # Якорь: бот собирается из того же Dockerfile, и с другими аргументами кеш бы
+    # не совпал — фронт собирался бы на каждом деплое дважды.
+    build: &app-build
+      context: .
+      args:
+        LEGAL_ENTITY_NAME: ${LEGAL_ENTITY_NAME:-}
+        LEGAL_ENTITY_INN: ${LEGAL_ENTITY_INN:-}
     restart: unless-stopped
     env_file:
       - path: .env
@@ -38,7 +44,7 @@ services:
       retries: 3
 
   bot:
-    build: .
+    build: *app-build
     restart: unless-stopped
     # --no-sync: это переопределение command имеет приоритет над CMD в Dockerfile,
     # где флаг уже стоит; без него под непривилегированным app `uv run`

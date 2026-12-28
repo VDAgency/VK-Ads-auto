@@ -137,8 +137,17 @@
 .backlink {
   display: inline-block;
   margin-top: var(--space-8);
+  min-height: 2.75rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
   font-size: var(--fs-sm);
   font-weight: 600;
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
 }
 
 @media (max-width: 40rem) {

@@ -1,5 +1,11 @@
+import json
+import os
 import re
+import shutil
+import subprocess
+from pathlib import Path
 
+import pytest
 from core.app import create_app
 from fastapi.testclient import TestClient
 
@@ -30,7 +36,7 @@ def test_landing_served() -> None:
     client = TestClient(create_app())
     response = client.get("/")
     assert response.status_code == 200
-    assert "VK" in response.text
+    assert "ВКонтакте" in response.text
 
 
 def test_landing_has_brand_and_hero_headline() -> None:
@@ -38,7 +44,116 @@ def test_landing_has_brand_and_hero_headline() -> None:
     body = client.get("/").text
     # Бренд лендинга и заголовок героя.
     assert 'Ads<span class="lp-brand__dot">·</span>auto' in body
-    assert "Бриф вместо технического задания" in body
+    assert "Реклама ВКонтакте для новых подписчиков" in body
+
+
+_CLIENT_PAGES = [
+    "/",
+    "/brief-individual.html",
+    "/brief-community.html",
+    "/cabinet.html",
+    "/instrukciya-vk-cabinet.html",
+]
+
+
+def visible_text(body: str) -> str:
+    """Текст, который видит человек: без скриптов, стилей и разметки."""
+    body = re.sub(r"<(script|style)\b[^>]*>.*?</\1>", " ", body, flags=re.DOTALL)
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", body))
+
+
+@pytest.mark.parametrize("page", _CLIENT_PAGES)
+def test_client_pages_speak_plain_language(page: str) -> None:
+    """Клиенту говорим «анкета», а не «бриф»: слово незнакомо обычному человеку.
+
+    Адреса форм остаются прежними (`/brief-*.html`) — по ним ходят ссылки из бота
+    и писем, поэтому проверяем видимый текст и заголовок, а не разметку целиком.
+    """
+    client = TestClient(create_app())
+    text = visible_text(client.get(page).text)
+    assert len(text) > 50, "страница пустая — проверять нечего"
+    assert "бриф" not in text.lower()
+
+
+def test_client_sources_speak_plain_language() -> None:
+    """То же для экранов, которых нет в статике: кабинет после входа, сообщения формы.
+
+    Проверяем исходники без комментариев. Админка не в счёт: «бриф» — слово оператора.
+    """
+    web = Path(__file__).parent.parent / "web"
+    sources = [
+        path
+        for folder in ("app", "components")
+        for path in (web / folder).rglob("*.tsx")
+        if "admin" not in path.relative_to(web).parts
+    ]
+    assert sources
+    for path in sources:
+        code = re.sub(r"/\*.*?\*/", "", path.read_text(encoding="utf-8"), flags=re.DOTALL)
+        code = re.sub(r"(?<!:)//.*", "", code)
+        assert "бриф" not in code.lower(), path.name
+
+
+def test_landing_mentions_payment_step() -> None:
+    """Реклама запускается после оплаты — шаг оплаты обязан быть на странице."""
+    client = TestClient(create_app())
+    text = visible_text(client.get("/").text)
+    assert "Четыре простых шага" in text
+    assert "Оплачиваете" in text
+
+
+def test_landing_does_not_promise_what_the_service_lacks() -> None:
+    """Обещания, которых сервис не выполняет, уже попадали на сайт — не возвращаем.
+
+    Сроки заполнения никто не замерял, номера полей видит только оператор, цели
+    «скоро» давно открыты в анкете, а срок рекламы в кампанию не передаётся.
+    """
+    client = TestClient(create_app())
+    text = visible_text(client.get("/").text).lower()
+    for phrase in ("минут", "под номером", "недоступны", "на каком этапе", "как долго"):
+        assert phrase not in text, phrase
+
+
+def test_landing_labels_reviews_as_course_reviews() -> None:
+    """Канал отзывов ведут об учениках курса: выдавать их за клиентские нельзя."""
+    client = TestClient(create_app())
+    assert "Отзывы учеников её курса" in client.get("/").text
+
+
+def test_landing_footer_omits_provider_when_not_configured() -> None:
+    """Без переменных сборки в подвале нет ни ИНН, ни пустой строки."""
+    if os.environ.get("LEGAL_ENTITY_NAME") and os.environ.get("LEGAL_ENTITY_INN"):
+        pytest.skip("фронт собран с реквизитами исполнителя")
+    client = TestClient(create_app())
+    footer = client.get("/").text.split("<footer", 1)[1].split("</footer>", 1)[0]
+    assert "Независимый сервис" in footer
+    assert "lp-footer__entity" not in footer
+    assert "ИНН" not in footer
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="нужен Node")
+def test_legal_entity_needs_both_name_and_inn() -> None:
+    """Реквизиты показываем только целиком. Данные вымышленные: репозиторий публичный."""
+    name, inn = "ИП Иванова Мария Петровна", "000000000000"
+    cases = [
+        {"LEGAL_ENTITY_NAME": f" {name} ", "LEGAL_ENTITY_INN": f"{inn} "},
+        {"LEGAL_ENTITY_NAME": name},
+        {"LEGAL_ENTITY_INN": inn},
+        {"LEGAL_ENTITY_NAME": name, "LEGAL_ENTITY_INN": "  "},
+        {},
+    ]
+    module = (Path(__file__).parent.parent / "web/lib/legal.ts").as_uri()
+    script = (
+        f"const {{ legalEntity }} = await import({json.dumps(module)});"
+        f"console.log(JSON.stringify({json.dumps(cases)}.map((env) => legalEntity(env))));"
+    )
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        capture_output=True,
+        check=True,
+        timeout=30,
+    )
+    assert json.loads(result.stdout) == [{"name": name, "inn": inn}, None, None, None, None]
 
 
 def test_landing_links_both_brief_forms() -> None:
