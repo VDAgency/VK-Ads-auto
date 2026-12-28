@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import pytest
+from cryptography.fernet import InvalidToken
 from telethon import errors
 from userbot.errors import ErrorClass, classify, map_send_error, state_for
 from userbot.state import SessionState
@@ -50,6 +51,7 @@ def test_unknown_error_falls_back_to_unreachable() -> None:
         (errors.PeerFloodError(request=None), ErrorClass.RECIPIENT, "peer_flood"),
         (errors.AuthKeyUnregisteredError(request=None), ErrorClass.AUTH_DEAD, "session_expired"),
         (errors.UserDeactivatedBanError(request=None), ErrorClass.ACCOUNT, "account_banned"),
+        (InvalidToken(), ErrorClass.AUTH_DEAD, "session_expired"),
         (ConnectionError("нет связи"), ErrorClass.NETWORK, "userbot_unreachable"),
         (TimeoutError(), ErrorClass.NETWORK, "userbot_unreachable"),
         (OSError("сеть"), ErrorClass.NETWORK, "userbot_unreachable"),

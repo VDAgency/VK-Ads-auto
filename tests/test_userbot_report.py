@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
+from bot.api_client import UserbotHealth
+from bot.handlers.userbot_status import _render_screen
 from services.userbot_report import SessionReport, mask_phone, render_status
 
 _READY = SessionReport(sender_id=111, authorized=True, unreachable=False, phone="79871658054")
@@ -46,6 +50,18 @@ def test_unreachable_session_does_not_advise_relinking() -> None:
 def test_dead_session_advises_relinking() -> None:
     text = render_status(service_up=True, proxy_configured=False, sessions=[_DEAD])
     assert "/link_userbot" in text
+
+
+def test_unchecked_session_is_not_reported_as_unlinked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Сразу после рестарта сервиса сессия ещё не проверена — звать к привязке рано."""
+
+    async def fake_all() -> dict[int, UserbotHealth]:
+        return {111: UserbotHealth(authorized=False, state="unknown")}
+
+    monkeypatch.setattr("bot.api_client.userbot_health_all", fake_all)
+    text = asyncio.run(_render_screen())
+    assert "проверяется" in text
+    assert "/link_userbot" not in text
 
 
 def test_service_down_hides_session_details() -> None:

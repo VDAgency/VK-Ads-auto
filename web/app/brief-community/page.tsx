@@ -6,7 +6,7 @@ import { BriefForm, type BriefRow } from "@/components/BriefForm";
 import "../brief.css";
 
 export const metadata: Metadata = {
-  title: "Бриф для бизнеса — VK-Ads-auto",
+  title: "Анкета: реклама для бизнеса — Ads·auto",
 };
 
 const BUDGET_OPTIONS = [
@@ -330,11 +330,11 @@ export default function BriefCommunity() {
 
       <main id="bf-main">
         <div className="bf-hero">
-          <div className="bf-hero__badge">Бриф для бизнеса</div>
+          <div className="bf-hero__badge">Анкета для бизнеса</div>
           <h1 className="bf-hero__title">Реклама ВКонтакте для вашего бизнеса</h1>
           <p className="bf-hero__sub">
-            Расскажите о продукте и о том, кого хотите привлечь — по этим ответам мы соберём
-            кампанию. Поля со звёздочкой обязательны, остальное можно пропустить.
+            Расскажите о продукте и о том, кого хотите привлечь — по этим ответам мы настроим
+            рекламу. Поля со звёздочкой обязательны, остальное можно пропустить.
           </p>
         </div>
 
@@ -344,8 +344,8 @@ export default function BriefCommunity() {
             rows={ROWS}
             footer={
               <>
-                После отправки откроется ваш <strong>личный кабинет</strong> — там будет статус
-                брифа и запуск кампании
+                После отправки откроется ваш <strong>личный кабинет</strong> — там будет видно, как
+                идёт реклама
               </>
             }
           />

@@ -21,6 +21,8 @@ class SessionReport:
     unreachable: bool
     phone: str | None = None
     is_operator: bool = True
+    # Сервис только что запустился и сессию ещё не проверил.
+    checking: bool = False
 
 
 def mask_phone(phone: str | None) -> str:
@@ -43,6 +45,8 @@ def _session_lines(report: SessionReport) -> list[str]:
     elif report.unreachable:
         lines.append("   ⚠️ Telegram недоступен с сервера")
         lines.append("   Перепривязка не поможет — бот продолжает пробовать сам")
+    elif report.checking:
+        lines.append("   … проверяется, обычно до минуты")
     else:
         lines.append("   ⛔ не подключена")
         lines.append("   Подключить: /link_userbot")

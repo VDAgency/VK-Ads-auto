@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 
+from cryptography.fernet import InvalidToken
 from telethon import errors
 
 from userbot.state import SessionState
@@ -45,6 +46,8 @@ _RULES: tuple[tuple[type[BaseException], ErrorClass, str], ...] = (
     (errors.SessionExpiredError, ErrorClass.AUTH_DEAD, "session_expired"),
     (errors.SessionRevokedError, ErrorClass.AUTH_DEAD, "session_expired"),
     (errors.UnauthorizedError, ErrorClass.AUTH_DEAD, "session_expired"),
+    # Файл сессии не расшифровать (сменился ключ): поможет только перепривязка.
+    (InvalidToken, ErrorClass.AUTH_DEAD, "session_expired"),
     (errors.ServerError, ErrorClass.NETWORK, "userbot_unreachable"),
     (errors.TimedOutError, ErrorClass.NETWORK, "userbot_unreachable"),
     (ConnectionError, ErrorClass.NETWORK, "userbot_unreachable"),

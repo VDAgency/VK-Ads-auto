@@ -219,9 +219,7 @@ export function LoginModal() {
           <h2 className="lp-modal__title" id="lm-title">
             Вход в кабинет
           </h2>
-          <p className="lp-modal__sub">
-            Статус ваших брифов и запущенных кампаний — в одном месте.
-          </p>
+          <p className="lp-modal__sub">Как идёт ваша реклама — в одном месте.</p>
         </div>
 
         {/* Два реальных способа входа: по паролю или по ссылке на почту. */}
@@ -345,7 +343,7 @@ export function LoginModal() {
         </form>
 
         <p className="lp-modal__foot">
-          Ещё не отправляли бриф? <a href="/brief-individual.html">Заполнить бриф&nbsp;→</a>
+          Ещё не заполняли анкету? <a href="/brief-individual.html">Заполнить анкету&nbsp;→</a>
         </p>
       </div>
     </div>

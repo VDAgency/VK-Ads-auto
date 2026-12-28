@@ -10,6 +10,10 @@
   тут НЕ поможет: новая сессия приземлится на тот же дата-центр;
 - сессия мертва — вот здесь нужна перепривязка оператором.
 
+Отдельно — «ещё не проверяли» (`unknown`, сразу после старта сервиса) и «не привязан»
+(`absent`). Это не поломки, и уведомлений о них нет: принятое за разлогин `unknown`
+давало ложную тревогу после каждой привязки (инцидент 2026-12-28).
+
 Уведомляем владельца сессии адресно: `sender_id` и есть Telegram ID оператора.
 Веерная рассылка — только про недоступность сервиса целиком.
 """
@@ -24,13 +28,16 @@ from aiogram import Bot
 from config.settings import get_settings
 
 from bot import api_client
-from bot.api_client import UserbotUnavailable
+from bot.api_client import UserbotHealth, UserbotUnavailable
 
 logger = logging.getLogger(__name__)
 
 # Пока состояние плохое, напоминаем раз в сутки: одно сообщение забывается, поток
 # сообщений раздражает и его перестают читать.
 REMINDER_INTERVAL = 24 * 3600.0
+
+# Состояния сессии, которые поломкой не являются: «ещё не проверяли» и «не привязан».
+_NOT_A_FAILURE = frozenset({"unknown", "absent"})
 
 SERVICE_DOWN_MESSAGE = (
     "⚠️ Сервис юзербота не отвечает — отправка брифов в Telegram сейчас не работает. "
@@ -54,21 +61,22 @@ NOT_LINKED_BANNER = (
 
 # Состояние сервиса: True/False — знаем, None — ещё не опрашивали.
 _service_up: bool | None = None
-# Сессии операторов: sender_id → авторизована ли.
-_status: dict[int, bool] = {}
-# Кого не видно из-за сети (а не из-за разлогина).
-_unreachable: set[int] = set()
-# Когда последний раз уведомляли. Ключ 0 — сообщение уровня сервиса.
+# Сессии операторов по последнему опросу: sender_id → состояние.
+_sessions: dict[int, UserbotHealth] = {}
+# Когда последний раз уведомляли о поломке; починилось — запись убираем.
+# Ключ 0 — сообщение уровня сервиса.
 _notified_at: dict[int, float] = {}
+# Кому последним сообщали про сеть, то есть советовали НЕ перепривязывать.
+_told_unreachable: set[int] = set()
 
 
 def reset() -> None:
     """Сбросить кеш (тесты и перезапуск поллера)."""
     global _service_up
     _service_up = None
-    _status.clear()
-    _unreachable.clear()
+    _sessions.clear()
     _notified_at.clear()
+    _told_unreachable.clear()
 
 
 async def refresh_once() -> None:
@@ -78,42 +86,41 @@ async def refresh_once() -> None:
         sessions = await api_client.userbot_health_all()
     except UserbotUnavailable:
         _service_up = False
-        _status.clear()
-        _unreachable.clear()
+        _sessions.clear()
         logger.warning("userbot health poll failed: service unavailable")
         return
     _service_up = True
-    _status.clear()
-    _unreachable.clear()
-    for sender_id, state in sessions.items():
-        _status[sender_id] = state.authorized
-        if state.error == "unreachable":
-            _unreachable.add(sender_id)
+    _sessions.clear()
+    _sessions.update(sessions)
 
 
 def is_authorized(sender_id: int) -> bool | None:
     """Авторизована ли сессия оператора; `None` — состояние неизвестно."""
     if _service_up is not True:
         return None
-    return _status.get(sender_id, False)
+    session = _sessions.get(sender_id)
+    if session is None:
+        return False
+    if session.state == "unknown":
+        return None
+    return session.authorized
 
 
 def is_unreachable(sender_id: int) -> bool:
     """Сессию не видно из-за сети, а не потому, что она разлогинена."""
-    return sender_id in _unreachable
+    session = _sessions.get(sender_id)
+    return session is not None and session.unreachable
 
 
 def banner_for(sender_id: int) -> str | None:
     """Предупреждение для `/send_brief`; `None` — предупреждать не о чем."""
     if _service_up is False:
         return SERVICE_DOWN_MESSAGE
-    if _service_up is None:
-        return None
     if is_unreachable(sender_id):
         return UNREACHABLE_MESSAGE
-    if _status.get(sender_id, False):
-        return None
-    return NOT_LINKED_BANNER
+    if is_authorized(sender_id) is False:
+        return NOT_LINKED_BANNER
+    return None
 
 
 async def _notify(bot: Bot, chat_id: int, text: str) -> None:
@@ -139,8 +146,6 @@ async def check_once(bot: Bot, *, now: float | None = None) -> None:
     """Опрос + уведомления на переходах и напоминания раз в сутки."""
     moment = time.time() if now is None else now
     previous_service = _service_up
-    previous_status = dict(_status)
-    previous_unreachable = set(_unreachable)
     await refresh_once()
 
     if _service_up is False:
@@ -158,24 +163,32 @@ async def check_once(bot: Bot, *, now: float | None = None) -> None:
     if previous_service is None:
         return
 
-    for sender_id, authorized in _status.items():
-        was_ok = previous_status.get(sender_id, False) and sender_id not in previous_unreachable
-        if authorized and sender_id not in _unreachable:
-            # После восстановления сервиса про рабочие сессии молчим: сообщение
-            # уровня сервиса уже ушло, второе про то же самое — шум.
-            if not was_ok and not service_recovered:
-                _notified_at.pop(sender_id, None)
+    for sender_id, session in _sessions.items():
+        if session.authorized:
+            # «Снова на связи» — только если раньше сообщали о поломке, иначе его
+            # получила бы и новая привязка. После восстановления сервиса молчим:
+            # сообщение уровня сервиса уже ушло, второе про то же самое — шум.
+            _told_unreachable.discard(sender_id)
+            was_reported = _notified_at.pop(sender_id, None) is not None
+            if was_reported and not service_recovered:
                 await _notify(bot, sender_id, RECOVERED_MESSAGE)
-            if service_recovered:
-                _notified_at.pop(sender_id, None)
             continue
-        if not _due(sender_id, moment):
+        if session.state in _NOT_A_FAILURE:
+            continue
+        # Сеть вернулась, а сессия мертва — совет меняется на противоположный,
+        # суточной паузы не ждём.
+        advice_changed = sender_id in _told_unreachable and not session.unreachable
+        if not advice_changed and not _due(sender_id, moment):
             continue
         _notified_at[sender_id] = moment
+        if session.unreachable:
+            _told_unreachable.add(sender_id)
+        else:
+            _told_unreachable.discard(sender_id)
         await _notify(
             bot,
             sender_id,
-            UNREACHABLE_MESSAGE if sender_id in _unreachable else EXPIRED_MESSAGE,
+            UNREACHABLE_MESSAGE if session.unreachable else EXPIRED_MESSAGE,
         )
 
 

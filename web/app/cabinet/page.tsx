@@ -19,14 +19,18 @@ import "./cabinet.css";
  * Подписи человеческие — клиент не обязан знать внутренние названия.
  */
 const STAGES = [
-  { key: "received", title: "Бриф получен", desc: "Мы приняли ваши ответы." },
-  { key: "parsed", title: "Собираем кампанию", desc: "Из ответов готовятся настройки." },
+  { key: "received", title: "Анкета получена", desc: "Мы приняли ваши ответы." },
+  {
+    key: "parsed",
+    title: "Настраиваем рекламу",
+    desc: "Переносим ваши ответы в настройки.",
+  },
   {
     key: "prepared",
     title: "Готово к запуску",
-    desc: "Таргетолог проверяет настройки и подтверждает старт.",
+    desc: "Специалист проверяет рекламу и подтверждает запуск.",
   },
-  { key: "launched", title: "Реклама запущена", desc: "Кампания работает." },
+  { key: "launched", title: "Реклама идёт", desc: "Реклама показывается людям." },
 ] as const;
 
 const VARIANT_RU: Record<string, string> = {
@@ -149,7 +153,7 @@ function ReportBlock({ report }: { report: ClientReportView }) {
         ))
       ) : (
         <p className="cab-card__sub">
-          Кампания ещё не запущена — здесь появятся показы и результаты.
+          Реклама ещё не запущена — здесь появятся показы и результаты.
         </p>
       )}
     </section>
@@ -174,7 +178,7 @@ function ReferralBlock({ url }: { url: string }) {
     <section className="cab-card" aria-labelledby="ref-title">
       <h2 id="ref-title">Пригласите клиента — получите скидку</h2>
       <p className="cab-card__sub">
-        Отправьте эту ссылку знакомому. Когда он заполнит бриф, мы это увидим и учтём скидку.
+        Отправьте эту ссылку знакомому. Когда он заполнит анкету, мы это увидим и учтём скидку.
       </p>
       <div className="cab-copy">
         <input
@@ -311,7 +315,7 @@ function BankDetailsBlock({ token }: { token: string | null }) {
 
       {status === "ready" ? (
         <>
-          {!hasSaved && hint ? <p className="cab-bank-hint">В брифе вы указали: {hint}</p> : null}
+          {!hasSaved && hint ? <p className="cab-bank-hint">В анкете вы указали: {hint}</p> : null}
 
           {BANK_DETAILS_FIELDS.map((field) => (
             <div className="form-field" key={field.key}>
@@ -566,8 +570,7 @@ export default function CabinetPage() {
             <span className="eyebrow">Личный кабинет</span>
             <h1>{name ? `Здравствуйте, ${name}` : "Здравствуйте"}</h1>
             <p className="lead">
-              Здесь виден путь вашего брифа и состояние рекламы. Расход не показываем — только
-              результат.
+              Здесь ваши анкеты и то, как идёт реклама. Расход не показываем — только результат.
             </p>
 
             {view.briefs.length > 0 ? (
@@ -575,7 +578,7 @@ export default function CabinetPage() {
                 <section className="cab-card" key={brief.id} aria-labelledby={`brief-${brief.id}`}>
                   <div className="cab-card__head">
                     <h2 id={`brief-${brief.id}`}>
-                      Бриф <span className="cab-mono">№{brief.id}</span>
+                      Анкета <span className="cab-mono">№{brief.id}</span>
                     </h2>
                     <span className="badge">{VARIANT_RU[brief.variant] ?? brief.variant}</span>
                   </div>
@@ -584,10 +587,10 @@ export default function CabinetPage() {
               ))
             ) : (
               <section className="cab-card cab-empty">
-                <h2>Брифов пока нет</h2>
-                <p>Как только вы заполните бриф, здесь появится его статус и состояние кампании.</p>
+                <h2>Анкет пока нет</h2>
+                <p>Как только вы заполните анкету, она появится здесь.</p>
                 <a className="btn btn--primary" href="/brief-individual.html">
-                  Заполнить бриф
+                  Заполнить анкету
                 </a>
               </section>
             )}

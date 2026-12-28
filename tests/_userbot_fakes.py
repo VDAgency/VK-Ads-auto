@@ -92,10 +92,10 @@ class FakeTelethon:
             if self._needs_2fa:
                 raise errors.SessionPasswordNeededError(request=None)
             self._authorized = True
-            return object()
-        # Ввод пароля 2FA — успех.
+            return await self.get_me()
+        # Ввод пароля 2FA — успех. Как и Telethon, возвращаем вошедшего пользователя.
         self._authorized = True
-        return object()
+        return await self.get_me()
 
     async def sign_in_password(self, password: str) -> object:  # pragma: no cover
         self._authorized = True
