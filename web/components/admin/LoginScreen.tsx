@@ -1,14 +1,15 @@
 "use client";
 
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 
 import { ApiError } from "@/lib/api";
 import { adminFetch } from "@/lib/adminApi";
 
+import { LoginHelp } from "./LoginHelp";
 import { PasswordField } from "./ui/PasswordField";
 
 /**
- * Вход в панель оператора: номер в Telegram + пароль (spec 2026-08-31 §3).
+ * Вход в панель оператора: user ID в Telegram + пароль (spec 2026-08-31 §3).
  *
  * Пластика — эталон `LoginModal.tsx` (карточка, бейдж, кикер, заголовок,
  * подзаголовок, кнопка во всю ширину), но не сама модалка: здесь это не
@@ -31,15 +32,37 @@ export function LoginScreen({
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [showHelp, setShowHelp] = useState(false);
+
+  // Бот после `/set_password` присылает ссылку `/admin.html#user_id=…`. Именно
+  // hash, а не query: он не уходит на сервер и не оседает в журналах. Прочитать
+  // его можно только после монтирования (страница пререндерится статически),
+  // поэтому одноразовый setState на старте; из адреса ID сразу убираем.
+  useEffect(() => {
+    const linkedId = /^#user_id=(\d+)$/.exec(location.hash)?.[1];
+    if (!linkedId) return;
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setTelegramId(linkedId);
+    history.replaceState(null, "", location.pathname + location.search);
+  }, []);
 
   async function handleSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setError("");
 
     const idValue = telegramId.trim();
-    const idNumber = Number(idValue);
-    if (!idValue || !Number.isFinite(idNumber) || !password) {
-      setError("Введите номер в Telegram и пароль.");
+    if (!idValue || !password) {
+      setError("Введите user ID и пароль.");
+      return;
+    }
+    if (/^(\+|[78]\d{10}$)/.test(idValue.replace(/[\s()-]/g, ""))) {
+      setError(
+        "Похоже на номер телефона, а нужен user ID. Его пришлёт бот по команде /set_password.",
+      );
+      return;
+    }
+    if (!/^\d+$/.test(idValue)) {
+      setError("User ID состоит только из цифр. Его пришлёт бот по команде /set_password.");
       return;
     }
 
@@ -47,7 +70,7 @@ export function LoginScreen({
     try {
       await adminFetch("/login", {
         method: "POST",
-        body: JSON.stringify({ telegram_id: idNumber, password }),
+        body: JSON.stringify({ telegram_id: Number(idValue), password }),
       });
       onLoggedIn();
       return;
@@ -56,7 +79,7 @@ export function LoginScreen({
         setError(
           err.status === 429
             ? "Слишком много попыток. Подождите минуту."
-            : "Не подходит номер или пароль.",
+            : "Не подходит user ID или пароль.",
         );
       } else {
         setError("Не получилось связаться с сервером. Проверьте связь и попробуйте снова.");
@@ -81,7 +104,28 @@ export function LoginScreen({
 
         <form noValidate onSubmit={(event) => void handleSubmit(event)}>
           <div className="form-field">
-            <label htmlFor="op-telegram-id">Ваш номер в Telegram</label>
+            <div className="adm-auth__label">
+              <label htmlFor="op-telegram-id">Ваш user ID в Telegram</label>
+              <button
+                className="adm-auth__help"
+                type="button"
+                aria-label="Как узнать user ID и пароль"
+                title="Как узнать user ID и пароль"
+                aria-haspopup="dialog"
+                onClick={() => setShowHelp(true)}
+              >
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                  <circle cx="12" cy="12" r="9.5" stroke="currentColor" strokeWidth="1.8" />
+                  <path
+                    d="M9.4 9.3a2.7 2.7 0 1 1 4 2.4c-.9.5-1.4 1-1.4 1.9"
+                    stroke="currentColor"
+                    strokeWidth="1.8"
+                    strokeLinecap="round"
+                  />
+                  <circle cx="12" cy="16.7" r="1.1" fill="currentColor" />
+                </svg>
+              </button>
+            </div>
             <input
               id="op-telegram-id"
               name="telegram_id"
@@ -114,8 +158,12 @@ export function LoginScreen({
           </button>
         </form>
 
-        <p className="adm-auth__hint">Пароль задаётся командой /set_password в боте.</p>
+        <p className="adm-auth__hint">
+          Задать пароль и узнать user ID: команда /set_password в боте.
+        </p>
       </div>
+
+      {showHelp ? <LoginHelp onClose={() => setShowHelp(false)} /> : null}
     </main>
   );
 }

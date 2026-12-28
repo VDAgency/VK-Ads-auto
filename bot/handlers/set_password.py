@@ -84,8 +84,12 @@ async def got_password(message: Message, state: FSMContext) -> None:
         await message.answer(_UNAVAILABLE)
         return
 
-    url = f"{get_settings().public_base_url}/admin.html"
+    # ID — в hash: он не уходит на сервер и не попадает в журналы запросов.
+    url = f"{get_settings().public_base_url}/admin.html#user_id={user.id}"
     await message.answer(
-        "✅ Пароль сохранён. Теперь можно входить в веб-кабинет по номеру в "
-        f"Telegram и паролю:\n{url}"
+        "✅ Пароль сохранён.\n\n"
+        f"Ваш user ID: <code>{user.id}</code>\n\n"
+        "Для входа в веб-кабинет нужны user ID и пароль. Откройте ссылку — user ID "
+        f"подставится сам, останется ввести пароль:\n{url}",
+        parse_mode="HTML",
     )
