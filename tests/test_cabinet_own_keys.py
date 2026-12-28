@@ -28,12 +28,13 @@ from services.ad_accounts import (
     AdAccountView,
     TokenRefreshFailedError,
     add_account,
+    check_health,
     connect_account,
     delete_account,
     refresh_account_token,
     resolve_token,
 )
-from services.vk_identity import VkIdentity
+from services.vk_identity import InvalidTokenError, VkIdentity
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
@@ -285,3 +286,25 @@ def test_rate_limit_is_not_reported_as_bad_keys() -> None:
 
     with pytest.raises(VkOAuthUnavailable):
         asyncio.run(call())
+
+
+def test_health_check_renews_once_even_if_the_new_token_is_short_lived(
+    vk: _Vk, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Второе продление шло бы отдельной транзакцией и на PostgreSQL ждало бы первую вечно."""
+    vk.refresh = _token("short", hours=0.05)
+
+    async def identity(token: str) -> VkIdentity:
+        if token == "access-first":
+            raise InvalidTokenError("expired")
+        return IDENTITY
+
+    monkeypatch.setattr(ad_accounts, "fetch_identity", identity)
+
+    async def scenario(session: AsyncSession) -> None:
+        cabinet = await _connect(session)
+        view = await check_health(session, 1, cabinet.id, settings=CFG)
+        assert view.health == "healthy"
+        assert vk.calls == [("refresh", "own-id")]
+
+    asyncio.run(_with_db(scenario))

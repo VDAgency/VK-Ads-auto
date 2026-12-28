@@ -553,8 +553,9 @@ async def check_health(
                 type(exc).__name__,
             )
         else:
-            new_token = await resolve_token(session, account_id, ad_account_id, settings=cfg)
-            health, error, balance = await _probe(new_token.get_secret_value())
+            # Не `resolve_token`: он открыл бы вторую транзакцию и ждал бы строку,
+            # которую держит эта.
+            health, error, balance = await _probe(box.decrypt(row.token_encrypted))
 
     updated = await set_ad_account_health(
         session, account_id, ad_account_id, health, error=error, balance_rub=balance
