@@ -33,7 +33,7 @@ _UNAVAILABLE = "Сервис временно недоступен, попроб
 _ASK_CABINET = (
     "🔑 Запрос ключей у kotbot\n\n"
     "Пришлите номер кабинета клиента — так, как он показан в kotbot. Например:\n"
-    "<code>a1b2c3d4e5@agency_client</code> или <code>21811694</code>\n\n"
+    "<code>a1b2c3d4e5@agency_client</code> или <code>12345678</code>\n\n"
     "Если кабинета ещё нет, сначала создайте его в kotbot."
 )
 _ASK_KEYS = (

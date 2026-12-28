@@ -64,6 +64,8 @@ _SCAN = re.compile(
 _URL = re.compile(r"https?://\S+", re.IGNORECASE)
 _SECRET_LIKE = re.compile(r"(?<![\w@])[A-Za-z0-9_.\-]{16,}(?![\w@])")
 _LONG_ENOUGH = 16
+# Ключ уходит в заголовок запроса: пробелы, переводы строк и кириллица там недопустимы.
+_KEY_VALUE = re.compile(r"[\x21-\x7e]{1,1024}")
 
 
 def _looks_like_key(value: str) -> bool:
@@ -119,9 +121,11 @@ def _from_json(node: Any) -> list[Credentials]:
     if not isinstance(node, dict):
         return []
     fields = {
-        name: str(node[name]).strip()
+        name: value
         for name in _LABELS
-        if isinstance(node.get(name), str | int) and not isinstance(node.get(name), bool)
+        if isinstance(node.get(name), str | int)
+        and not isinstance(node.get(name), bool)
+        and _KEY_VALUE.fullmatch(value := str(node[name]).strip())
     }
     own = Credentials(**fields)
     nested = [item for child in node.values() for item in _from_json(child)]

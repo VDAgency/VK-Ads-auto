@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, TypeVar
+from urllib.parse import urlsplit
 
+import httpx
 import pytest
 import services.ad_accounts as ad_accounts
 import services.key_requests as kr
@@ -16,13 +20,15 @@ from core.api.v1 import key_requests as endpoint
 from core.app import create_app
 from cryptography.fernet import Fernet
 from db.base import Base
-from db.models import Account, Brief, Client
+from db.models import Account, Brief, Client, KeyRequest, KotbotChat
 from db.session import get_session
 from httpx import ASGITransport, AsyncClient
+from integrations import vk_messages
 from integrations.vk_community import CommunityIdentity, VkCommunityUnreachable
 from integrations.vk_messages import ChatMessage, Conversation, VkMessagesUnavailable
 from integrations.vk_oauth import VkOAuthInvalidCredentials, VkOAuthToken
 from pydantic import SecretStr
+from services.secret_box import SecretBox
 from services.vk_identity import VkIdentity
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
@@ -213,3 +219,65 @@ def test_error_codes(monkeypatch: pytest.MonkeyPatch) -> None:
         assert (await client.delete(f"{URL}/chat")).status_code == 204
 
     _run(scenario)
+
+
+@pytest.mark.parametrize("token_saved", [False, True], ids=["no-chat", "chat-not-chosen"])
+def test_nothing_leaves_the_server_until_the_chat_is_chosen(
+    token_saved: bool, notices: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Пока оператор не выбрал беседу, ни кнопка, ни воркфлоу n8n во ВКонтакте не ходят."""
+    outside: list[str] = []
+
+    async def trap(self: object, request: httpx.Request) -> httpx.Response:
+        outside.append(str(request.url))
+        raise httpx.ConnectError("network is closed in this test")
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", trap)
+    # Настоящие функции вместо подделок фикстуры: иначе вызов в сеть не был бы виден.
+    monkeypatch.setattr(kr, "send_message", vk_messages.send_message)
+    monkeypatch.setattr(kr, "fetch_messages_after", vk_messages.fetch_messages_after)
+    monkeypatch.setattr(kr, "list_conversations", vk_messages.list_conversations)
+
+    workflow = json.loads(
+        (Path(__file__).parent.parent / "n8n/workflows/key_requests_poll.json").read_text("utf-8")
+    )
+    (call,) = [
+        node["parameters"]
+        for node in workflow["nodes"]
+        if node["type"] == "n8n-nodes-base.httpRequest"
+    ]
+    target = urlsplit(call["url"])
+    assert target.netloc == "api:8000"
+
+    async def scenario(client: AsyncClient, session: AsyncSession) -> None:
+        if token_saved:
+            box = SecretBox(CFG.vk_ads_secret_key.get_secret_value())
+            session.add(
+                KotbotChat(
+                    account_id=1,
+                    token_encrypted=box.encrypt("community-token"),
+                    community_id="5",
+                    community_name="Сообщество",
+                )
+            )
+            await session.commit()
+        request_id = await _create(client)
+        refused = await client.post(f"{URL}/{request_id}/send")
+        assert (refused.status_code, refused.json()["detail"]) == (409, "chat_not_connected")
+        await client.post(f"{URL}/{request_id}/sent")
+        row = await session.get_one(KeyRequest, request_id)
+        row.sent_at = datetime.now(UTC) - timedelta(hours=30)
+        await session.commit()
+
+        polled = await client.request(call["method"], target.path)
+        assert polled.json() == {
+            "messages": 0,
+            "connected": 0,
+            "review": 0,
+            "reminded": 1,
+            "error": None,
+        }
+
+    _run(scenario)
+    assert outside == []
+    assert len(notices) == 1 and "больше суток" in notices[0]

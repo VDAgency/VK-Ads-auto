@@ -17,7 +17,7 @@ _REASONS = {
     "not_found": "Запрос не найден — откройте список заново: /keys.",
     "invalid_cabinet_ref": (
         "Не похоже на номер кабинета. Скопируйте его из kotbot целиком, "
-        "например a1b2c3d4e5@agency_client или 21811694."
+        "например a1b2c3d4e5@agency_client или 12345678."
     ),
     "keys_not_found": "Ключей здесь нет. Нужны client_id и client_secret — файлом или текстом.",
     "unsupported_file": (

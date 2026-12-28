@@ -81,6 +81,16 @@ def test_json_with_ready_token() -> None:
 
 
 @pytest.mark.parametrize(
+    "token",
+    ["ключ-доступа-1", "abc\ndefghijk1", "abc defghijk1", "a" * 5000],
+    ids=["cyrillic", "newline", "space", "too-long"],
+)
+def test_json_value_that_cannot_be_a_key_is_ignored(token: str) -> None:
+    """Такое значение не уместить в заголовок запроса — это «ключей нет», а не сбой VK."""
+    assert parse_credentials_text(json.dumps({"access_token": token})) == []
+
+
+@pytest.mark.parametrize(
     "text", ["Здравствуйте! Какой именно кабинет?", "client_id пришлём завтра", "", "[]", "123"]
 )
 def test_no_keys(text: str) -> None:
@@ -107,6 +117,6 @@ def test_unreadable_file_is_refused(data: bytes, name: str) -> None:
 
 def test_secrets_do_not_leak_to_repr_or_notice() -> None:
     assert SECRET not in repr(Credentials(client_id=ID, client_secret=SECRET))
-    redacted = redact_secrets(f"вот ключ {SECRET}, номер 21811694")
+    redacted = redact_secrets(f"вот ключ {SECRET}, номер 12345678")
     assert SECRET not in redacted
-    assert "21811694" in redacted
+    assert "12345678" in redacted
