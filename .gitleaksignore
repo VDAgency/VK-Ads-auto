@@ -1,0 +1,5 @@
+# Ложные срабатывания: вымышленные ключи и адрес в тестах запроса ключей kotbot.
+# Формат: коммит:файл:правило:строка. Новые находки сюда добавлять только после ручной проверки.
+00ea81b6efc16b7b4677259f25095f767b0237bb:tests/test_vk_messages.py:generic-api-key:133
+9633a66b94aef9d8b23770ba6866f8c253fbcd03:tests/test_key_requests_endpoints.py:generic-api-key:32
+00ea81b6efc16b7b4677259f25095f767b0237bb:tests/test_key_requests_service.py:generic-api-key:37
