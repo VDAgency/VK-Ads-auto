@@ -57,8 +57,8 @@ def test_bot_card_offers_launch_instead_of_creative() -> None:
             for button in row
         }
 
-    assert actions(with_creative) == {"edit", "creative"}
-    assert actions(without) == {"edit", "launch"}
+    assert actions(with_creative) == {"edit", "creative", "keys"}
+    assert actions(without) == {"edit", "launch", "keys"}
 
 
 def test_surfaces_help_groups_by_goal_and_flags_creative() -> None:

@@ -64,6 +64,8 @@ _TIMEOUT = 30.0
 # (см. живую документацию: «An 'invalid_client' error can occur due to an
 # incorrect client_id or client_secret, or if the OAuth2 client is blocked»).
 _INVALID_CLIENT_CODE = "invalid_client"
+# Лимит живых токенов на пару ключей; приходит со статусом 403.
+_TOKEN_LIMIT_CODE = "token_limit_exceeded"
 
 
 class VkOAuthError(Exception):
@@ -90,6 +92,14 @@ class VkOAuthRejected(VkOAuthError):
     """VK отверг запрос по существу (например `invalid_grant`): неверная ссылка
     на клиента агентства, просроченный/отозванный `refresh_token`, превышен лимит
     токенов и т.п. Учётные данные приложения при этом верны.
+    """
+
+
+class VkOAuthTokenLimit(VkOAuthRejected):
+    """У пары ключей уже пять живых токенов — новый VK не выдаст, пока старые не истекут.
+
+    VK отвечает на это тем же 403, что и на неверные ключи; без отдельного типа
+    исправная пара выглядела бы неверной.
     """
 
 
@@ -157,12 +167,15 @@ def _raise_for_status(response: httpx.Response) -> None:
     if response.status_code < 400:
         return
     code = _error_code(response)
+    if code == _TOKEN_LIMIT_CODE:
+        logger.warning("VK OAuth token limit reached")
+        raise VkOAuthTokenLimit("VK refused the request: too many live tokens")
     if code == _INVALID_CLIENT_CODE or response.status_code in (401, 403):
         logger.warning("VK OAuth rejected client credentials: %s", code or response.status_code)
         raise VkOAuthInvalidCredentials(
             f"VK rejected the client credentials ({code or response.status_code})"
         )
-    if response.status_code >= 500:
+    if response.status_code >= 500 or response.status_code == 429:
         raise VkOAuthUnavailable(f"VK returned HTTP {response.status_code}")
     logger.warning("VK OAuth request rejected: %s", code or response.status_code)
     raise VkOAuthRejected(f"VK refused the request: {code or f'HTTP {response.status_code}'}")

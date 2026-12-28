@@ -17,6 +17,7 @@ from bot.handlers import (
     admin,
     brief_card,
     creative,
+    key_requests,
     link_kotbot,
     link_userbot,
     pending,
@@ -62,6 +63,9 @@ def routers() -> list[Router]:
         senler.router,
         surfaces.router,
         userbot_status.router,
+        # После командных роутеров: его шаги ждут любой текст, а команда, набранная
+        # посреди сценария, должна сработать, а не уйти в ядро как «ключ».
+        key_requests.router,
         # Визитка для чужих — последней: ловит только не-операторские апдейты.
         stranger.router,
     ]

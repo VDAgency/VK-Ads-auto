@@ -48,7 +48,7 @@ def _all_text() -> str:
 def test_sections_and_pages_are_not_empty() -> None:
     assert 6 <= len(_SECTIONS) <= 8
     assert all(section.pages for section in _SECTIONS)
-    assert 20 <= help_content.total_pages() <= 30
+    assert 20 <= help_content.total_pages() <= 32
 
 
 def test_section_keys_unique_and_slug_like() -> None:

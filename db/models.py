@@ -16,6 +16,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -97,6 +98,10 @@ class AdAccount(TenantMixin, Base):
     list_ad_accounts_for_client`, `services/ad_accounts.py::
     list_accounts_for_client`). Уникальность `(account_id, external_id)` не
     трогаем: у одного клиента может быть несколько кабинетов.
+
+    `oauth_client_*_encrypted` — собственная пара ключей кабинета, полученная от
+    kotbot (spec 2026-12-22 §8). Пусто — токен обновляется общей парой из окружения.
+    `token_expires_at` — когда истечёт токен; пусто — срок неизвестен.
     """
 
     __tablename__ = "ad_account"
@@ -120,6 +125,9 @@ class AdAccount(TenantMixin, Base):
     username: Mapped[str | None] = mapped_column(String(128), default=None)
     token_encrypted: Mapped[str | None] = mapped_column(Text, default=None)
     refresh_encrypted: Mapped[str | None] = mapped_column(Text, default=None)
+    oauth_client_id_encrypted: Mapped[str | None] = mapped_column(Text, default=None)
+    oauth_client_secret_encrypted: Mapped[str | None] = mapped_column(Text, default=None)
+    token_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     token_tail: Mapped[str] = mapped_column(String(8), default="")
     advertiser_kind: Mapped[str] = mapped_column(String(16), default="owner")
     advertiser_name: Mapped[str | None] = mapped_column(String(255), default=None)
@@ -432,3 +440,61 @@ class ClientBankDetails(TenantMixin, Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class KotbotChat(TenantMixin, Base):
+    """Чат с kotbot во ВКонтакте, куда пишет бот сообщества оператора (spec 2026-12-22 §7).
+
+    Одна строка на тенанта. Ключ — именно сообщества: личному аккаунту VK право
+    `messages` не выдаёт. `peer_id` пуст, пока оператор не выбрал чат из списка.
+    `last_seen_cmid` — последнее разобранное сообщение чата.
+    """
+
+    __tablename__ = "kotbot_chat"
+    __table_args__ = (Index("uq_kotbot_chat_account", "account_id", unique=True),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    token_encrypted: Mapped[str] = mapped_column(Text)
+    community_id: Mapped[str] = mapped_column(String(64))
+    community_name: Mapped[str] = mapped_column(String(255), default="")
+    peer_id: Mapped[int | None] = mapped_column(BigInteger, default=None)
+    peer_title: Mapped[str | None] = mapped_column(String(255), default=None)
+    last_seen_cmid: Mapped[int] = mapped_column(Integer, default=0)
+    # Сколько опросов подряд не удалось разобрать следующее сообщение.
+    stuck_polls: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str | None] = mapped_column(String(255), default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class KeyRequest(TenantMixin, Base):
+    """Запрос пары ключей кабинета у kotbot (spec 2026-12-22 §7).
+
+    `status`: `draft` (текст готов, не отправлен) → `sent` (ждём ответ) → `done`;
+    `review` — ключи пришли, но номер кабинета не совпал с `cabinet_ref`, решает
+    оператор; `cancelled` — снят.
+
+    `credentials_encrypted` заполнено только в `review` и стирается при любом исходе.
+    `random_id` фиксирован на запрос: повторная отправка не создаёт второе сообщение.
+    """
+
+    __tablename__ = "key_request"
+    __table_args__ = (Index("ix_key_request_tenant", "account_id", "status"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("client.id"), index=True)
+    brief_id: Mapped[int] = mapped_column(ForeignKey("brief.id"), index=True)
+    cabinet_ref: Mapped[str] = mapped_column(String(128))
+    status: Mapped[str] = mapped_column(String(16), default="draft")
+    channel: Mapped[str] = mapped_column(String(16), default="manual")
+    message_text: Mapped[str] = mapped_column(Text)
+    random_id: Mapped[int] = mapped_column(Integer)
+    sent_cmid: Mapped[int | None] = mapped_column(Integer, default=None)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    last_reminded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    found_external_id: Mapped[str | None] = mapped_column(String(64), default=None)
+    found_title: Mapped[str | None] = mapped_column(String(255), default=None)
+    credentials_encrypted: Mapped[str | None] = mapped_column(Text, default=None)
+    ad_account_id: Mapped[int | None] = mapped_column(ForeignKey("ad_account.id"), default=None)
+    last_error: Mapped[str | None] = mapped_column(String(255), default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)

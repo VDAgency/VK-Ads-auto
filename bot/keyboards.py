@@ -89,6 +89,13 @@ def brief_card_keyboard(brief_id: int, *, needs_creative: bool = True) -> Inline
                 )
             ]
         )
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text="🔑 Запросить ключи у kotbot", callback_data=f"keys:new:{brief_id}"
+            )
+        ]
+    )
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
