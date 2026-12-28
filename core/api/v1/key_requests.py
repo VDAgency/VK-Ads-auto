@@ -47,6 +47,12 @@ class CredentialsIn(BaseModel):
     filename: str = Field(default="", max_length=255)
 
 
+class ConfirmIn(BaseModel):
+    """Какой кабинет подтверждает оператор: номер, показанный ему на экране."""
+
+    external_id: str = Field(min_length=1, max_length=64)
+
+
 class ChatTokenIn(BaseModel):
     token: str = Field(min_length=8, max_length=512, repr=False)
 
@@ -253,10 +259,14 @@ async def submit_key_request_credentials(
 
 
 @router.post("/{request_id}/confirm")
-async def confirm_key_request(request_id: int, session: Session) -> KeyRequestOut:
+async def confirm_key_request(
+    request_id: int, payload: ConfirmIn, session: Session
+) -> KeyRequestOut:
     """Подтвердить кабинет, номер которого не совпал с запросом."""
     with _http_errors():
-        view = await service.confirm_review(session, DEFAULT_ACCOUNT_ID, request_id)
+        view = await service.confirm_review(
+            session, DEFAULT_ACCOUNT_ID, request_id, payload.external_id
+        )
     await session.commit()
     return KeyRequestOut.model_validate(view)
 

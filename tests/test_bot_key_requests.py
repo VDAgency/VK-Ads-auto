@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import logging
+from dataclasses import asdict
 from types import SimpleNamespace
 from typing import Any
 
@@ -125,7 +127,24 @@ def test_review_shows_found_cabinet() -> None:
     item = _item("review", found_title="Чужой", found_external_id="999")
     asyncio.run(handler._show_request(message, item))  # type: ignore[arg-type]
     assert "Чужой" in message.answers[0] and "999" in message.answers[0]
-    assert {"keys:confirm:3", "keys:reject:3"} <= set(message.buttons)
+    assert {"keys:confirm:3:999", "keys:reject:3"} <= set(message.buttons)
+
+
+def test_confirmation_names_the_cabinet_shown(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[httpx.Request] = []
+    item = {**asdict(_item("done", found_title="Чужой"))}
+
+    def reply(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200, json=item)
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **_: real(transport=httpx.MockTransport(reply))
+    )
+    asyncio.run(handler.act(_callback("keys:confirm:3:999", _Message())))
+    assert sent[0].url.path.endswith("/key-requests/3/confirm")
+    assert json.loads(sent[0].content) == {"external_id": "999"}
 
 
 def test_wrong_cabinet_number_can_be_sent_again(monkeypatch: pytest.MonkeyPatch) -> None:

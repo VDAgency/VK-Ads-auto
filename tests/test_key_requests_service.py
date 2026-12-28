@@ -285,7 +285,7 @@ def test_foreign_cabinet_waits_for_confirmation() -> None:
         assert row is not None and row.credentials_encrypted
         assert SECRET not in row.credentials_encrypted
 
-        done = await kr.confirm_review(session, 1, request_id, settings=CFG)
+        done = await kr.confirm_review(session, 1, request_id, "999", settings=CFG)
         assert done.status == "done"
         assert row.credentials_encrypted is None
         assert len(await list_ad_accounts(session, 1)) == 1
@@ -301,7 +301,23 @@ def test_rejected_review_erases_keys_and_keeps_waiting() -> None:
         row = await lock_key_request(session, 1, request_id)
         assert row is not None and row.credentials_encrypted is None
         with pytest.raises(kr.WrongStatus):
-            await kr.confirm_review(session, 1, request_id, settings=CFG)
+            await kr.confirm_review(session, 1, request_id, "999", settings=CFG)
+
+    _run(scenario)
+
+
+def test_confirmation_applies_only_to_the_cabinet_shown() -> None:
+    """Кнопка под старым сообщением не должна подключить кабинет, пришедший позже."""
+
+    async def scenario(session: AsyncSession) -> None:
+        request_id = await _sent(session, 100, "333")
+        await kr.submit_credentials(session, 1, request_id, text=_keys(ID_X), settings=CFG)
+        held = await kr.submit_credentials(session, 1, request_id, text=_keys(ID_B), settings=CFG)
+        assert held.found_external_id == "222"
+        with pytest.raises(kr.WrongStatus):
+            await kr.confirm_review(session, 1, request_id, "999", settings=CFG)
+        assert await list_ad_accounts(session, 1) == []
+        assert await _status(session, request_id) == "review"
 
     _run(scenario)
 

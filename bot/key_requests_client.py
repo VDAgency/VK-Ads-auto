@@ -129,8 +129,15 @@ async def create(brief_id: int, cabinet_ref: str) -> KeyRequestItem:
 
 
 async def act(request_id: int, action: str) -> KeyRequestItem:
-    """`send` | `sent` | `confirm` | `reject` | `cancel`."""
+    """`send` | `sent` | `reject` | `cancel`."""
     return _item(await _request("POST", f"/{request_id}/{action}"))
+
+
+async def confirm(request_id: int, external_id: str) -> KeyRequestItem:
+    """Подтвердить кабинет, показанный оператору."""
+    return _item(
+        await _request("POST", f"/{request_id}/confirm", json={"external_id": external_id})
+    )
 
 
 async def submit(

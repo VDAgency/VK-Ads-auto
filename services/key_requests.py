@@ -508,11 +508,22 @@ async def submit_credentials(
 
 
 async def confirm_review(
-    session: AsyncSession, account_id: int, request_id: int, *, settings: Settings | None = None
+    session: AsyncSession,
+    account_id: int,
+    request_id: int,
+    external_id: str,
+    *,
+    settings: Settings | None = None,
 ) -> KeyRequestView:
-    """Оператор подтвердил, что это кабинет нужного клиента, — подключаем."""
+    """Оператор подтвердил, что это кабинет нужного клиента, — подключаем.
+
+    `external_id` — кабинет, который оператор видел на экране. Если с тех пор пришли
+    другие ключи, согласие на них не распространяется (`WrongStatus`).
+    """
     cfg = settings or get_settings()
     row = await _locked(session, account_id, request_id, REVIEW)
+    if row.found_external_id != external_id:
+        raise WrongStatus("another cabinet is under review")
     keys = json.loads(_box(cfg).decrypt(row.credentials_encrypted or ""))
     access = await _open_access(Credentials(**keys))
     if access.identity.external_id != row.found_external_id:

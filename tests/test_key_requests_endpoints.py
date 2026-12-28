@@ -204,7 +204,8 @@ def test_error_codes(monkeypatch: pytest.MonkeyPatch) -> None:
         request_id = await _create(client)
         again = await client.post(URL, json={"brief_id": 7, "cabinet_ref": "aaa1@agency_client"})
         assert (again.status_code, again.json()["detail"]) == (409, "duplicate_request")
-        assert (await client.post(f"{URL}/{request_id}/confirm")).status_code == 409
+        early = await client.post(f"{URL}/{request_id}/confirm", json={"external_id": "999"})
+        assert (early.status_code, early.json()["detail"]) == (409, "wrong_status")
 
         monkeypatch.setattr(kr, "send_message", fail_send)
         assert (await client.post(f"{URL}/{request_id}/send")).status_code == 503

@@ -80,7 +80,7 @@ def _request_keyboard(item: KeyRequestItem) -> InlineKeyboardMarkup:
     if item.status == "review":
         rows.append(
             [
-                _button("✅ Да, это он", f"keys:confirm:{item.id}"),
+                _button("✅ Да, это он", f"keys:confirm:{item.id}:{item.found_external_id}"),
                 _button("❌ Не тот", f"keys:reject:{item.id}"),
             ]
         )
@@ -254,15 +254,18 @@ async def open_request(callback: CallbackQuery) -> None:
     await _show_request(callback.message, item)
 
 
-@router.callback_query(F.data.regexp(r"^keys:(send|sent|confirm|reject|cancel):\d+$"))
+@router.callback_query(F.data.regexp(r"^keys:((send|sent|reject|cancel):\d+|confirm:\d+:\w+)$"))
 async def act(callback: CallbackQuery) -> None:
     """Действие над запросом: отправить, отметить, подтвердить, отклонить, снять."""
-    _, action, request_id = (callback.data or "").split(":")
+    _, action, request_id, *cabinet = (callback.data or "").split(":")
     await callback.answer()  # сразу: ядро может ждать VK дольше, чем живёт нажатие
     if not isinstance(callback.message, Message):
         return
     try:
-        item = await client.act(int(request_id), action)
+        if action == "confirm":
+            item = await client.confirm(int(request_id), cabinet[0])
+        else:
+            item = await client.act(int(request_id), action)
     except KeyRequestRefused as exc:
         await callback.message.answer(f"❌ {exc.reason}")
         return
