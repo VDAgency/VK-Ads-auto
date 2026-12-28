@@ -118,10 +118,12 @@ jobs:
       - name: Bandit (SAST по нашему Python-коду)
         run: uvx bandit -r core bot services integrations db config userbot kotbot -lll -iii -q
 
+      # CVE-2026-137940: падение Pillow в ImageMath, исправленной версии нет (<= 13.0.0).
+      # ImageMath в проекте не используется. Убрать исключение, когда выйдет исправление.
       - name: pip-audit (уязвимости зависимостей бэка)
         run: |
           uv export --frozen --no-dev --no-hashes --format requirements-txt > /tmp/requirements.txt
-          uvx pip-audit -r /tmp/requirements.txt
+          uvx pip-audit -r /tmp/requirements.txt --ignore-vuln CVE-2026-137940
 
       - name: Set up Node 22
         uses: actions/setup-node@v7
