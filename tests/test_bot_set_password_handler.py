@@ -43,10 +43,12 @@ class _FakeMessage:
         self.text = text
         self.from_user = SimpleNamespace(id=user_id) if user_id is not None else None
         self.answers: list[str] = []
+        self.answer_kwargs: list[dict[str, Any]] = []
         self.deleted = False
 
     async def answer(self, text: str, **kwargs: Any) -> None:
         self.answers.append(text)
+        self.answer_kwargs.append(kwargs)
 
     async def delete(self) -> None:
         self.deleted = True
@@ -106,6 +108,23 @@ def test_password_is_never_echoed_back(monkeypatch: pytest.MonkeyPatch) -> None:
     assert all(PASSWORD not in answer for answer in message.answers)
 
 
+def test_success_tells_user_id_and_links_to_prefilled_login(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Форма входа просит user ID — кроме этого ответа, узнать его оператору негде."""
+
+    async def fake_set(operator_telegram_id: int, password: str) -> None:
+        return None
+
+    monkeypatch.setattr("bot.api_client.set_operator_password", fake_set)
+    message, state = _FakeMessage(PASSWORD), _FakeState()
+    asyncio.run(set_password.got_password(message, state))
+    answer = message.answers[-1]
+    assert f"user ID: <code>{_OPERATOR_ID}</code>" in answer
+    assert f"/admin.html#user_id={_OPERATOR_ID}" in answer
+    assert message.answer_kwargs[-1]["parse_mode"] == "HTML"
+
+
 def test_password_is_redacted_in_logs(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -130,7 +149,7 @@ def test_success_confirms_and_links_to_the_web_cabinet(monkeypatch: pytest.Monke
     asyncio.run(set_password.got_password(message, state))
     assert any("admin.html" in answer for answer in message.answers)
     assert any(
-        "номер" in answer.lower() and "пароль" in answer.lower() for answer in message.answers
+        "user id" in answer.lower() and "пароль" in answer.lower() for answer in message.answers
     )
     assert state.cleared is True
 

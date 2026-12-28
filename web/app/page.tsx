@@ -368,6 +368,7 @@ export default function Landing() {
             <a href="/brief-community.html">Бриф: бизнес</a>
             <a href="/instrukciya-vk-cabinet.html">Кабинет VK: инструкция</a>
             <a href="#faq">Вопросы</a>
+            <a href="/admin.html">Вход для администратора</a>
           </nav>
         </div>
         <div className="lp-container lp-footer__legal">
