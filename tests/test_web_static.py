@@ -156,6 +156,61 @@ def test_legal_entity_needs_both_name_and_inn() -> None:
     assert json.loads(result.stdout) == [{"name": name, "inn": inn}, None, None, None, None]
 
 
+@pytest.mark.skipif(shutil.which("node") is None, reason="нужен Node")
+def test_referral_code_survives_navigation() -> None:
+    """Код из `/?ref=…` доходит до анкеты, хотя ссылки главной его не несут."""
+    module = (Path(__file__).parent.parent / "web/lib/referral.ts").as_uri()
+    script = f"""
+    const items = new Map();
+    globalThis.localStorage = {{
+      getItem: (key) => items.get(key) ?? null,
+      setItem: (key, value) => items.set(key, value),
+      removeItem: (key) => items.delete(key),
+    }};
+    const {{ rememberRefCode, currentRefCode, forgetRefCode }} = await import({json.dumps(module)});
+    const seen = [];
+    const visit = (search) => {{
+      globalThis.location = {{ search }};
+      rememberRefCode();
+      seen.push(currentRefCode());
+    }};
+    visit("");
+    visit("?ref=first");
+    visit("");
+    visit("?t=invite");
+    visit("?ref=");
+    visit("?ref=second");
+    visit("");
+    forgetRefCode();
+    visit("");
+    Object.defineProperty(globalThis, "localStorage", {{
+      get() {{ throw new Error("denied"); }},
+    }});
+    visit("?ref=direct");
+    visit("");
+    forgetRefCode();
+    console.log(JSON.stringify(seen));
+    """
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        capture_output=True,
+        check=True,
+        timeout=30,
+    )
+    assert json.loads(result.stdout) == [
+        None,
+        "first",
+        "first",
+        "first",
+        "first",
+        "second",
+        "second",
+        None,
+        "direct",
+        None,
+    ]
+
+
 def test_landing_links_both_brief_forms() -> None:
     client = TestClient(create_app())
     body = client.get("/").text

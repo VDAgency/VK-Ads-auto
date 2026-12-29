@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { ApiError, apiFetch } from "@/lib/api";
 import { draftKey, readDraft } from "@/lib/briefDraft";
+import { currentRefCode, forgetRefCode } from "@/lib/referral";
 
 import { BriefGoalSurface } from "./BriefGoalSurface";
 
@@ -255,13 +256,14 @@ export function BriefForm({ variant, rows, footer }: BriefFormProps) {
         body: JSON.stringify({
           variant,
           payload,
-          ref_code: params.get("ref"),
+          ref_code: currentRefCode(),
           token: params.get("t"),
         }),
       });
 
       form.reset();
       clearDraft();
+      forgetRefCode();
 
       // Авто-переброс в личный кабинет по magic-link из ответа. Ссылки нет —
       // показываем подтверждение (обратная совместимость).
