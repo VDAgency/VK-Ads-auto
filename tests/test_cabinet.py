@@ -105,7 +105,7 @@ def test_view_cabinet_by_token() -> None:
     assert code == 200
     assert view["full_name"] == "Иван"
     assert view["email"] == "i@e.com"
-    assert len(view["briefs"]) == 1
+    assert [b["status"] for b in view["briefs"]] == ["received"]
     assert view["report"]["campaigns"] == []  # кампаний нет — честный пустой список
 
 
@@ -200,3 +200,5 @@ def test_view_cabinet_report_shows_client_metrics_without_spend() -> None:
     assert row["status"] == "запущена"
     assert "spent" not in row
     assert "spent" not in view["report"]
+    # Реклама идёт — и этап анкеты обязан говорить то же самое.
+    assert [b["status"] for b in view["briefs"]] == ["launched"]

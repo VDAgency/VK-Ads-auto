@@ -334,7 +334,7 @@ def test_adapter_is_chosen_by_cabinet_channel() -> None:
 
 
 def test_prepared_campaign_is_not_synced() -> None:
-    adapter = _FakeAdapter()
+    adapter = _FakeAdapter(status="blocked")
 
     async def scenario(session: AsyncSession) -> dict[int, str]:
         session.add(_campaign(1, status="prepared"))
@@ -345,6 +345,60 @@ def test_prepared_campaign_is_not_synced() -> None:
 
     assert asyncio.run(_with_db(scenario)) == {}
     assert adapter.stats_calls == []
+
+
+@pytest.mark.parametrize(
+    ("before", "platform", "after"),
+    [
+        ("prepared", "active", "launched"),  # оператор запустил вручную в кабинете VK
+        ("stopped", "active", "launched"),  # показы возобновили в кабинете VK
+        ("prepared", "blocked", "prepared"),  # создана, но ещё не запущена
+        ("prepared", "unknown", "prepared"),
+        ("stopped", "blocked", "stopped"),
+    ],
+)
+def test_sync_notices_campaign_started_on_platform(before: str, platform: str, after: str) -> None:
+    adapter = _FakeAdapter(status=platform)
+
+    async def scenario(session: AsyncSession) -> tuple[dict[int, str], str, bool]:
+        campaign = _campaign(1, status=before)
+        session.add(campaign)
+        await session.commit()
+        summary = await sync_campaign_stats(
+            session, 1, settings=_settings(), adapters={"vk_api": adapter}
+        )
+        return summary, campaign.status, campaign.launched_at is not None
+
+    summary, status, has_launch_date = asyncio.run(_with_db(scenario))
+    assert status == after
+    assert has_launch_date == (after == "launched")
+    # Запущенная сразу получает и метрики; остальные в сводку не попадают.
+    assert summary == ({1: "ok"} if after == "launched" else {})
+
+
+def test_started_check_skips_stub_and_survives_platform_error() -> None:
+    """Заглушку спрашивать не о чем, а сбой проверки не мешает синку идущих кампаний."""
+
+    class _StatusBroken(_FakeAdapter):
+        async def get_status(self, campaign_id: str) -> str:
+            self.status_calls.append(campaign_id)
+            if campaign_id == "ext-1":
+                raise RuntimeError("platform is down")
+            return self._status
+
+    adapter = _StatusBroken()
+
+    async def scenario(session: AsyncSession) -> dict[int, str]:
+        session.add(_campaign(1, status="prepared"))
+        session.add(_campaign(2, external_id="ext-2"))
+        session.add(_campaign(3, status="prepared", external_id="stub-campaign-1"))
+        await session.commit()
+        return await sync_campaign_stats(
+            session, 1, settings=_settings(), adapters={"vk_api": adapter}
+        )
+
+    assert asyncio.run(_with_db(scenario)) == {2: "ok"}
+    assert adapter.status_calls == ["ext-1", "ext-2"]
 
 
 def test_other_tenant_campaigns_are_not_synced() -> None:

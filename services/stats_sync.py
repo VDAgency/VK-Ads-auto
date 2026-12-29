@@ -28,16 +28,23 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from typing import Literal
 
 from config.settings import Settings, get_settings
 from db.models import Campaign
-from db.repositories import list_active_campaigns, save_stat, set_campaign_status
+from db.repositories import (
+    list_active_campaigns,
+    list_cabinet_campaigns,
+    save_stat,
+    set_campaign_status,
+)
 from integrations.adapter import PlatformAdapter
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.launch_service import (
     MODERATION_MARKERS,
+    _is_stub_campaign,
     adapter_for_channel,
     campaign_channel,
     resolve_channel_vk_token,
@@ -161,6 +168,47 @@ async def _sync_campaigns(
     return summary
 
 
+async def _mark_started_on_platform(
+    session: AsyncSession,
+    account_id: int,
+    cfg: Settings,
+    overrides: Mapping[str, PlatformAdapter],
+) -> None:
+    """Отметить `launched` кампании, которые запустили в самом кабинете площадки.
+
+    По умолчанию кампания создаётся незапущенной (`vk_campaign_autostart=False`), и
+    оператор включает её руками в VK; остановленную там же могут возобновить. Без
+    этой проверки ядро о запуске не узнаёт: клиент видит «Готово к запуску», а
+    метрики не собираются. Сбой проверки не мешает синку идущих кампаний.
+
+    shortcut: один запрос на каждую незапущенную/остановленную кампанию; когда их
+    станут сотни — спрашивать статусы пачкой.
+    """
+    cache: dict[tuple[str, int | None], PlatformAdapter] = {}
+    for campaign in await list_cabinet_campaigns(session, account_id):
+        if campaign.status not in ("prepared", "stopped") or _is_stub_campaign(campaign):
+            continue
+        try:
+            channel_name = await campaign_channel(session, account_id, campaign)
+            adapter = await _adapter_for_campaign(
+                session, account_id, campaign, channel_name, cfg, overrides, cache
+            )
+            if adapter is None:
+                continue
+            status = _map_platform_status(await adapter.get_status(campaign.external_id or ""))
+        except Exception:  # noqa: BLE001 — одна кампания не должна ронять синк остальных
+            logger.warning("start check failed for campaign %s", campaign.id, exc_info=True)
+            continue
+        if status == "launched":
+            await set_campaign_status(
+                session,
+                account_id,
+                campaign.id,
+                status,
+                launched_at=campaign.launched_at or datetime.now(UTC),
+            )
+
+
 async def sync_campaign_stats(
     session: AsyncSession,
     account_id: int,
@@ -177,6 +225,7 @@ async def sync_campaign_stats(
     """
     cfg = settings or get_settings()
     overrides = dict(adapters or {})
+    await _mark_started_on_platform(session, account_id, cfg, overrides)
     campaigns = await list_active_campaigns(session, account_id)
     return await _sync_campaigns(session, account_id, campaigns, cfg, overrides)
 

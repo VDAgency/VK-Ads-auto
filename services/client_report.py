@@ -34,6 +34,15 @@ _STATUS_RU: dict[str, str] = {
     "failed": "ошибка запуска",
 }
 
+# Статус кампании → этап анкеты на дорожке кабинета (`STAGES`, web/app/cabinet/page.tsx).
+_STAGE_BY_CAMPAIGN: dict[str, str] = {
+    "prepared": "prepared",
+    "moderation": "prepared",  # площадка ещё проверяет — показов нет
+    "launched": "launched",
+    "stopped": "stopped",
+    "failed": "parsed",
+}
+
 # Легаси-кампании без сохранённого/распознанного `object_kind` в `spec_json` —
 # честный неопределённый ярлык вместо падения отчёта.
 _UNKNOWN_GOAL_TITLE = "Реклама"
@@ -106,3 +115,22 @@ async def build_client_report(
             )
         )
     return ClientReport(campaigns=rows)
+
+
+async def brief_stages(session: AsyncSession, account_id: int, client_id: int) -> dict[int, str]:
+    """Этапы анкет клиента, по которым уже есть кампании: `brief_id` → этап дорожки.
+
+    `Brief.status` после приёма не меняется, а `Campaign.status` ведут запуск,
+    остановка и синк с площадкой — поэтому этап выводим из кампаний, а не храним
+    второй раз. Кампаний у анкеты бывает несколько (повторный запуск): идущая важнее
+    всех, затем модерация, иначе решает самая новая.
+    """
+    by_brief: dict[int, list[str]] = {}
+    for campaign in await list_client_campaigns(session, account_id, client_id):
+        by_brief.setdefault(campaign.brief_id, []).append(campaign.status)
+    stages: dict[int, str] = {}
+    for brief_id, statuses in by_brief.items():
+        status = next((s for s in ("launched", "moderation") if s in statuses), statuses[-1])
+        if status in _STAGE_BY_CAMPAIGN:
+            stages[brief_id] = _STAGE_BY_CAMPAIGN[status]
+    return stages
