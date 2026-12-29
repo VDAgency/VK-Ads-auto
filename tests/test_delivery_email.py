@@ -95,7 +95,7 @@ def test_message_headers_include_from_name_and_subject() -> None:
     message = adapter._build_message("ivan@example.com", "текст-приглашение")
     assert message["From"] == "VK Ads Auto <noreply@vk-ads-auto.ru>"
     assert message["To"] == "ivan@example.com"
-    assert message["Subject"] == "Бриф для запуска рекламы"
+    assert message["Subject"] == "Анкета для запуска рекламы"
     assert "текст-приглашение" in message.get_content()
 
 
