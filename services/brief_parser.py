@@ -198,7 +198,8 @@ def parse_budget(value: str) -> tuple[int | None, bool]:
 
 
 _TERM_RE = re.compile(
-    r"(?:на )?(?:(\d{1,3}) ?)?(?:(дней|день|дня|дн)|(недел[яиюь]|нед)|(?:месяц(?:а|ев)?|мес))\.?"
+    r"(?:на )?(?:(\d{1,3}) ?(?:(дней|день|дня|дн)|(недел[яиюь]|нед)|(?:месяц(?:а|ев)?|мес))\.?"
+    r"|(недел[яю])|месяц)"
 )
 _MAX_TERM_DAYS = 365
 
@@ -207,13 +208,13 @@ def parse_term(value: str) -> int | None:
     """Срок рекламы в днях; месяц — 30 дней. Непонятный срок → None.
 
     От срока зависят дневной лимит и дата окончания, то есть деньги клиента, поэтому
-    диапазоны, даты и голые числа не угадываем: срок должен уточнить оператор.
+    диапазоны, даты, голые числа и «дней» без числа не угадываем: срок должен уточнить оператор.
     """
     match = _TERM_RE.fullmatch(" ".join(value.lower().split()))
     if match is None:
         return None
-    count, day, week = match.groups()
-    days = int(count or 1) * (1 if day else 7 if week else 30)
+    count, day, weeks, one_week = match.groups()
+    days = int(count or 1) * (1 if day else 7 if weeks or one_week else 30)
     return days if 0 < days <= _MAX_TERM_DAYS else None
 
 
