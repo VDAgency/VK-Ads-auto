@@ -23,7 +23,6 @@ import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import date
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -31,7 +30,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import SecretStr
 from services.brief_parser import TargetType
-from services.mapping import CampaignSpec
+from services.mapping import CampaignSpec, campaign_dates
 
 from integrations.adapter import PlatformAdapter
 from integrations.vk_creative_formats import (
@@ -193,11 +192,6 @@ def creative_pattern(
 def _fit(text: str, limit: int) -> str:
     """Обрезать текст под лимит слота VK — площадка длиннее не принимает."""
     return text[:limit]
-
-
-def _today() -> str:
-    """Дата старта кампании в формате VK (`YYYY-MM-DD`)."""
-    return date.today().isoformat()
 
 
 # Ресурс агентских клиентов (B1, план 2026-08-25-agency-cabinets.md): заводит клиента
@@ -592,7 +586,10 @@ class VkApiAdapter(PlatformAdapter):
             budget_limit_day=budget_limit_day,
         )
         payload = _ad_plan_body(
-            name=spec.name, objective=campaign_objective(spec), campaigns=[campaign]
+            name=spec.name,
+            objective=campaign_objective(spec),
+            campaigns=[campaign],
+            term_days=spec.term_days,
         )
         plan_id = await self._post_ad_plan(payload)
         if not activate:
@@ -772,19 +769,30 @@ class VkApiAdapter(PlatformAdapter):
 
 
 def _ad_plan_body(
-    *, name: str, objective: str, campaigns: Sequence[Mapping[str, Any]]
+    *,
+    name: str,
+    objective: str,
+    campaigns: Sequence[Mapping[str, Any]],
+    term_days: int | None = None,
 ) -> dict[str, Any]:
     """Тело `POST /ad_plans.json`: план целиком, вместе с вложенными кампаниями.
 
     `budget_limit_day` на этом уровне НЕ ставится — у живого плана он `null`,
     дневной лимит живёт внутри `campaigns[]`.
+
+    `date_end` — последний день показов, входит в срок (справка VK, 2026-12-30).
+    Без срока ключ не отправляем: реклама шла бы до ручной остановки.
     """
-    return {
+    start, end = campaign_dates(term_days)
+    body: dict[str, Any] = {
         "name": name,
         "objective": objective,
-        "date_start": _today(),
+        "date_start": start.isoformat(),
         "campaigns": [dict(campaign) for campaign in campaigns],
     }
+    if end is not None:
+        body["date_end"] = end.isoformat()
+    return body
 
 
 def _campaign_body(

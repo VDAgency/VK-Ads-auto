@@ -186,8 +186,8 @@ def test_card_escapes_html_special_characters() -> None:
 
 # --- C2: баланс кабинета в карточке подтверждения ---------------------------------
 #
-# `_card()` даёт «Бюджет: 10 000 ₽» — дневной бюджет по формуле MVP (бюджет / 30
-# дней, `services.launch.DEFAULT_TERM_DAYS`) выходит 333.33 ₽.
+# `_card()` даёт «Бюджет: 10 000 ₽» — срок — месяц (30 дней), дневной бюджет
+# выходит 333.33 ₽.
 
 
 def test_balance_shown_when_above_daily_budget() -> None:

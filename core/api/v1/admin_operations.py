@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Annotated
 
 from db.session import get_session
@@ -150,6 +151,7 @@ class LaunchPreviewOut(BaseModel):
     daily_budget_rub: float | None
     balance_below_daily_budget: bool
     client_mismatch: bool
+    end_date: date | None
     min_daily_budget_rub: int
     budget_below_minimum: bool
 
@@ -172,6 +174,7 @@ def _to_launch_preview_out(preview: LaunchPreview) -> LaunchPreviewOut:
         daily_budget_rub=preview.daily_budget_rub,
         balance_below_daily_budget=preview.balance_below_daily_budget,
         client_mismatch=preview.client_mismatch,
+        end_date=preview.end_date,
         min_daily_budget_rub=preview.min_daily_budget_rub,
         budget_below_minimum=preview.budget_below_minimum,
     )

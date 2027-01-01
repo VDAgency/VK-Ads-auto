@@ -193,6 +193,17 @@ export function ConfirmStep({
             {preview.budget_text || "не указан"} · {preview.term_text || "не указан"}
           </dd>
         </div>
+        {preview.end_date ? (
+          <div className="adm-field">
+            <dd className="adm-field__label">Последний день рекламы</dd>
+            <dd className="adm-field__value">
+              {preview.end_date.split("-").reverse().join(".")} включительно
+              {preview.daily_budget_rub != null
+                ? ` · до ${Math.round(preview.daily_budget_rub).toLocaleString("ru-RU")} ₽ в день`
+                : ""}
+            </dd>
+          </div>
+        ) : null}
         <div className="adm-field">
           <dd className="adm-field__label">Кабинет</dd>
           <dd className="adm-field__value">
@@ -236,6 +247,13 @@ export function ConfirmStep({
           </div>
         ) : null}
       </dl>
+
+      {preview.end_date == null ? (
+        <p className="adm-warn">
+          Срок рекламы не распознан. <strong>Запуск будет отклонён.</strong> Впишите срок в бриф,
+          например «2 недели» или «10 дней».
+        </p>
+      ) : null}
 
       {preview.balance_below_daily_budget ? (
         <p className="adm-warn">

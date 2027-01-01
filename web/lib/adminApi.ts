@@ -261,6 +261,8 @@ export type LaunchPreview = {
   daily_budget_rub: number | null;
   balance_below_daily_budget: boolean;
   client_mismatch: boolean;
+  /** Последний день рекламы (`YYYY-MM-DD`); `null` — срок не распознан, запуск отклонят. */
+  end_date: string | null;
   /** Минимальный дневной бюджет площадки и признак, что бюджет брифа ниже него
    * (задача 7, spec §C) — тот же расчёт, что реальный запуск отклонит. */
   min_daily_budget_rub: number;
@@ -291,6 +293,9 @@ export const LAUNCH_REJECT_ERRORS: Record<string, string> = {
   senler_not_connected:
     "К сообществу не подключён чат-бот Senler — заявки будет некому обрабатывать. " +
     "Проверьте подключение и повторите запуск.",
+  term_not_set:
+    "Срок рекламы не распознан, поэтому дневной лимит и дату окончания не посчитать. " +
+    "Впишите срок в бриф, например «2 недели» или «10 дней», и повторите запуск.",
   budget_below_minimum:
     "Дневной бюджет ниже минимума площадки — VK не примет такую кампанию. " +
     "Увеличьте бюджет в брифе.",

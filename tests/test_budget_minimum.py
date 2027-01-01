@@ -95,6 +95,7 @@ def _spec(
         object_kind=object_kind,
         budget_rub=budget_rub,
         needs_budget_discussion=needs_discussion,
+        term_days=30,
     )
 
 
@@ -568,7 +569,10 @@ def test_confirmation_card_warns_when_budget_below_surface_minimum() -> None:
 
 def test_confirmation_card_silent_when_budget_meets_the_minimum() -> None:
     card = _card(
-        fields=[BriefFieldItem(n=13, label="Бюджет", value="10 000 ₽")],
+        fields=[
+            BriefFieldItem(n=13, label="Бюджет", value="10 000 ₽"),
+            BriefFieldItem(n=14, label="Срок / период", value="месяц"),
+        ],
         surface_min_daily_budget_rub=100,
     )
     text = creative.render_launch_confirmation(card, _account(), "Подписчики")
