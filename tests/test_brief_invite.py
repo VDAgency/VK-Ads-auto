@@ -28,3 +28,7 @@ def test_delivery_channel_by_contact_type() -> None:
 def test_compose_invite_contains_link() -> None:
     text = compose_invite(BriefVariant.INDIVIDUAL, "https://vk-ads-auto.ru")
     assert "https://vk-ads-auto.ru/brief-individual.html" in text
+    # Клиенту говорим «анкета»; сроки заполнения никто не замерял — не обещаем.
+    assert "анкету" in text
+    assert "бриф" not in text.lower()
+    assert "минут" not in text

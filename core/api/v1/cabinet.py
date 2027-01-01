@@ -37,7 +37,7 @@ from services.bank_details import (
     save_client_bank_details,
 )
 from services.cabinet_email import send_login_link
-from services.client_report import build_client_report
+from services.client_report import brief_stages, build_client_report
 from services.password import hash_password, verify_password
 from services.referral import generate_ref_code
 from services.session_token import DEFAULT_TTL_SECONDS, generate_session, verify_session
@@ -326,6 +326,7 @@ async def view_cabinet(
     # Скоуп строго по client_id из сессии/токена, никогда из параметра запроса —
     # иначе один клиент мог бы подставить чужой id и увидеть чужую статистику.
     report = await build_client_report(session, DEFAULT_ACCOUNT_ID, client_id)
+    stages = await brief_stages(session, DEFAULT_ACCOUNT_ID, client_id)
     settings = get_settings()
     ref_code = generate_ref_code(client.id, settings.secret_key.get_secret_value())
     return CabinetView(
@@ -335,7 +336,10 @@ async def view_cabinet(
         phone=client.phone,
         telegram=client.telegram,
         password_set=client.password_hash is not None,
-        briefs=[BriefStatus(id=b.id, variant=b.variant, status=b.status) for b in briefs],
+        briefs=[
+            BriefStatus(id=b.id, variant=b.variant, status=stages.get(b.id, b.status))
+            for b in briefs
+        ],
         referral_url=f"{settings.public_base_url}/?ref={ref_code}",
         report=ClientReportView(
             campaigns=[

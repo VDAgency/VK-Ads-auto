@@ -17,7 +17,7 @@ from services.contact import Contact
 from services.delivery.base import DeliveryChannel, DeliveryResult
 
 _TIMEOUT = 20.0
-_SUBJECT = "Бриф для запуска рекламы"
+_SUBJECT = "Анкета для запуска рекламы"
 
 _ERROR_MESSAGES = {
     "smtp_recipient_refused": "Email: адрес отклонён сервером.",

@@ -49,10 +49,7 @@ def delivery_channel(contact: Contact) -> DeliveryChannel:
 
 
 def _invite_body(url: str) -> str:
-    return (
-        "Здравствуйте! Для запуска рекламы заполните, пожалуйста, короткий бриф "
-        f"(пара минут): {url}"
-    )
+    return f"Здравствуйте! Для запуска рекламы заполните, пожалуйста, анкету: {url}"
 
 
 def compose_invite(variant: BriefVariant, base_url: str) -> str:

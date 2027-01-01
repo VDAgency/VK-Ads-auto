@@ -19,9 +19,10 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import TypeVar
 
+import pytest
 from db.base import Base
 from db.models import Account, Brief, Campaign, Client, Stat
-from services.client_report import ClientReport, build_client_report
+from services.client_report import ClientReport, brief_stages, build_client_report
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
@@ -240,3 +241,56 @@ def test_report_unknown_object_kind_gets_honest_placeholder_not_a_crash() -> Non
 
     report = asyncio.run(_with_db(scenario))
     assert report.campaigns[0].goal  # непустая строка, отчёт не упал
+
+
+@pytest.mark.parametrize(
+    ("statuses", "stage"),
+    [
+        (["prepared"], "prepared"),
+        (["moderation"], "prepared"),  # площадка ещё проверяет — показов нет
+        (["launched"], "launched"),
+        (["stopped"], "stopped"),
+        (["failed"], "parsed"),
+        (["launched", "prepared"], "launched"),  # новая попытка не прячет идущую рекламу
+        (["moderation", "stopped"], "prepared"),
+        (["stopped", "prepared"], "prepared"),  # перезапуск после остановки
+        (["prepared", "stopped"], "stopped"),
+    ],
+)
+def test_brief_stage_follows_campaigns(statuses: list[str], stage: str) -> None:
+    async def scenario(session: AsyncSession) -> dict[int, str]:
+        await _seed_campaign(session, client_id=42, brief_id=1, external_id="1", status=statuses[0])
+        for number, status in enumerate(statuses[1:], start=2):
+            session.add(
+                Campaign(
+                    account_id=1,
+                    brief_id=1,
+                    client_id=42,
+                    objective="socialengagement",
+                    status=status,
+                    external_id=str(number),
+                )
+            )
+        await session.commit()
+        return await brief_stages(session, account_id=1, client_id=42)
+
+    assert asyncio.run(_with_db(scenario)) == {1: stage}
+
+
+def test_brief_stages_are_separate_per_brief_and_client() -> None:
+    """Каждая анкета живёт своим этапом, чужие кампании не подмешиваются."""
+
+    async def scenario(session: AsyncSession) -> dict[int, str]:
+        await _seed_campaign(session, client_id=42, brief_id=1, external_id="1")
+        await _seed_campaign(
+            session,
+            client_id=42,
+            brief_id=2,
+            external_id="2",
+            status="prepared",
+            create_client=False,
+        )
+        await _seed_campaign(session, client_id=43, brief_id=3, external_id="3")
+        return await brief_stages(session, account_id=1, client_id=42)
+
+    assert asyncio.run(_with_db(scenario)) == {1: "launched", 2: "prepared"}

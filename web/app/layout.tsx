@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import { JetBrains_Mono, Onest } from "next/font/google";
 import type { ReactNode } from "react";
 
+import { RememberRefCode } from "@/components/RememberRefCode";
+
 // Токены дизайн-системы — единственный источник значений (см. DESIGN.md).
 // Импортируются первыми: styles.css и надстройки зон читают их переменные.
 import "./tokens.css";
@@ -38,7 +40,10 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="ru" className={`${onest.variable} ${jetBrainsMono.variable}`}>
-      <body>{children}</body>
+      <body>
+        {children}
+        <RememberRefCode />
+      </body>
     </html>
   );
 }

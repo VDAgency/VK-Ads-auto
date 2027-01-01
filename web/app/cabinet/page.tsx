@@ -28,10 +28,17 @@ const STAGES = [
   {
     key: "prepared",
     title: "Готово к запуску",
-    desc: "Специалист проверяет рекламу и подтверждает запуск.",
+    desc: "Реклама проходит последнюю проверку перед запуском.",
   },
   { key: "launched", title: "Реклама идёт", desc: "Реклама показывается людям." },
 ] as const;
+
+/** Показы остановлены: «Реклама идёт» было бы неправдой, поэтому последний шаг другой. */
+const STOPPED_STAGE = {
+  key: "stopped",
+  title: "Реклама остановлена",
+  desc: "Сейчас реклама не показывается.",
+} as const;
 
 const VARIANT_RU: Record<string, string> = {
   individual: "Частное лицо",
@@ -82,10 +89,11 @@ function firstName(fullName: string | null): string | null {
 }
 
 function StatusTrack({ status }: { status: string }) {
-  const currentIndex = STAGES.findIndex((stage) => stage.key === status);
+  const stages = status === STOPPED_STAGE.key ? [...STAGES.slice(0, -1), STOPPED_STAGE] : STAGES;
+  const currentIndex = stages.findIndex((stage) => stage.key === status);
   return (
     <ol className="track">
-      {STAGES.map((stage, index) => {
+      {stages.map((stage, index) => {
         const state =
           currentIndex < 0 || index > currentIndex
             ? "is-todo"
