@@ -118,7 +118,7 @@ function collectMissing(rows: BriefRow[], payload: Record<string, string>): stri
  * секции, подсказка под лейблом, карточки выбора. Логика отправки перенесена из
  * прежнего `web/static/app.js`: проброс `?t=` (токен инвайта) и `?ref=`
  * (рефералка), подсветка полей по ответу 422, редирект в кабинет по
- * `cabinet_url` из ответа 201.
+ * `cabinet_url` из ответа 201 (только для нового клиента).
  */
 export function BriefForm({ variant, rows, footer }: BriefFormProps) {
   const [invalid, setInvalid] = useState<ReadonlySet<string>>(new Set());
@@ -251,7 +251,7 @@ export function BriefForm({ variant, rows, footer }: BriefFormProps) {
     const params = new URLSearchParams(location.search);
 
     try {
-      const data = await apiFetch<{ cabinet_url?: string }>("/briefs", {
+      const data = await apiFetch<{ cabinet_url: string | null }>("/briefs", {
         method: "POST",
         body: JSON.stringify({
           variant,
@@ -265,13 +265,16 @@ export function BriefForm({ variant, rows, footer }: BriefFormProps) {
       clearDraft();
       forgetRefCode();
 
-      // Авто-переброс в личный кабинет по magic-link из ответа. Ссылки нет —
-      // показываем подтверждение (обратная совместимость).
-      if (data?.cabinet_url) {
+      // Новый клиент сразу попадает в личный кабинет. Если контакт уже есть в базе,
+      // ссылки в ответе нет: сервер отправил её на почту из карточки клиента.
+      if (data.cabinet_url) {
         showResult("ok", "Анкета отправлена. Открываем ваш личный кабинет…");
         location.href = data.cabinet_url;
       } else {
-        showResult("ok", "Анкета отправлена. Спасибо — мы свяжемся с вами.");
+        showResult(
+          "ok",
+          "Анкета отправлена. Вы уже заполняли анкету раньше, поэтому ссылка для входа в личный кабинет придёт на почту, указанную тогда.",
+        );
       }
     } catch (error) {
       if (error instanceof ApiError && error.status === 422) {

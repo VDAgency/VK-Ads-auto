@@ -67,8 +67,12 @@ async def intake_brief(
     source: str = "web",
     ref_code: str | None = None,
     token: str | None = None,
-) -> Brief:
+) -> tuple[Brief, bool]:
     """Принять бриф: разобрать, привязать/создать клиента, сохранить.
+
+    Второй элемент ответа — создан ли клиент этим брифом. Совпавший контакт не
+    доказывает, что анкету прислал сам клиент, поэтому вход в кабинет по ней
+    существующему клиенту не выдаётся (см. `core/api/v1/briefs.py::submit_brief`).
 
     Бросает `BriefValidationError`, если не хватает обязательных полей — включая
     ИНН (`require_tax_id=True`, решение 2026-08-25): без него клиенту не завести
@@ -144,4 +148,4 @@ async def intake_brief(
     if referral_info is not None:
         referrer_name, referred_name, percent = referral_info
         await notify_operator(referral_notification(referrer_name, referred_name, percent))
-    return brief
+    return brief, is_new_client

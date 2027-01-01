@@ -60,7 +60,7 @@ async def _with_db(scenario: Callable[[AsyncSession], Awaitable[T]]) -> T:
 
 def test_intake_creates_client_and_brief() -> None:
     async def scenario(session: AsyncSession) -> tuple[int, int | None, str, str]:
-        brief = await intake_brief(session, 1, BriefVariant.INDIVIDUAL, VALID_INDIVIDUAL)
+        brief, _ = await intake_brief(session, 1, BriefVariant.INDIVIDUAL, VALID_INDIVIDUAL)
         return brief.id, brief.client_id, brief.variant, brief.status
 
     brief_id, client_id, variant, status = asyncio.run(_with_db(scenario))
@@ -72,9 +72,14 @@ def test_intake_creates_client_and_brief() -> None:
 
 def test_intake_reuses_client_by_email() -> None:
     async def scenario(session: AsyncSession) -> tuple[int | None, int | None]:
-        first = await intake_brief(session, 1, BriefVariant.INDIVIDUAL, VALID_INDIVIDUAL)
+        first, first_is_new = await intake_brief(
+            session, 1, BriefVariant.INDIVIDUAL, VALID_INDIVIDUAL
+        )
         second_payload = {**VALID_INDIVIDUAL, "full_name": "Иван И."}
-        second = await intake_brief(session, 1, BriefVariant.INDIVIDUAL, second_payload)
+        second, second_is_new = await intake_brief(
+            session, 1, BriefVariant.INDIVIDUAL, second_payload
+        )
+        assert (first_is_new, second_is_new) == (True, False)
         return first.client_id, second.client_id
 
     first_client, second_client = asyncio.run(_with_db(scenario))
@@ -116,7 +121,7 @@ def test_intake_missing_tax_id_raises_community() -> None:
 
 def test_intake_accepts_community_brief_with_tax_id() -> None:
     async def scenario(session: AsyncSession) -> tuple[int, str]:
-        brief = await intake_brief(session, 1, BriefVariant.COMMUNITY, VALID_COMMUNITY)
+        brief, _ = await intake_brief(session, 1, BriefVariant.COMMUNITY, VALID_COMMUNITY)
         return brief.id, brief.variant
 
     brief_id, variant = asyncio.run(_with_db(scenario))
