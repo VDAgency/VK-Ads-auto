@@ -26,7 +26,8 @@ ENV PYTHONUNBUFFERED=1 \
 RUN apt-get update     && apt-get install -y --no-install-recommends ffmpeg     && rm -rf /var/lib/apt/lists/*
 
 # uv из официального образа.
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
+# Версия закреплена: с `latest` каждый выпуск uv пересобирал все слои ниже (гигабайты).
+COPY --from=ghcr.io/astral-sh/uv:0.14.0 /uv /uvx /bin/
 
 WORKDIR /app
 
@@ -34,18 +35,20 @@ WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-install-project
 
+# Непривилегированный пользователь (аудит 2026-09-01, CKV_DOCKER_3). UID фиксирован:
+# владельца на томах выставляет другой контейнер (init-permissions в compose), и
+# совпасть они обязаны по номеру, а не по имени.
+# Строго ДО `COPY . .`, и /app остаётся за root: `chown -R /app` копировал библиотеки
+# в новый слой при каждой выкатке (355 МБ на образ). Писать в /app приложению незачем.
+RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin app \
+    && mkdir -p /data/creatives /home/app/.cache/uv \
+    && chown -R app:app /data/creatives /home/app
+
 COPY . .
 RUN uv sync --frozen --no-dev
 
 # Строго ПОСЛЕ `COPY . .`: иначе исходники из контекста затрут собранный фронт.
 COPY --from=web /web/out /app/web/out
-
-# Непривилегированный пользователь (аудит 2026-09-01, CKV_DOCKER_3). UID фиксирован:
-# владельца на томах выставляет другой контейнер (init-permissions в compose), и
-# совпасть они обязаны по номеру, а не по имени.
-RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin app \
-    && mkdir -p /data/creatives /home/app/.cache/uv \
-    && chown -R app:app /app /data/creatives /home/app
 
 ENV UV_CACHE_DIR=/home/app/.cache/uv
 

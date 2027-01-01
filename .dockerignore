@@ -18,6 +18,8 @@ node_modules
 .env
 .env.*
 !.env.example
+secrets
+data
 *.log
 .idea
 .vscode

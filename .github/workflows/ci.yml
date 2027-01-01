@@ -158,13 +158,22 @@ jobs:
             docker compose restart caddy
             # Применяем миграции БД (с ретраями до готовности postgres).
             for i in $(seq 1 10); do
-              if docker compose exec -T api uv run alembic upgrade head; then echo "migrations OK"; break; fi
+              if docker compose exec -T api uv run --no-sync alembic upgrade head; then echo "migrations OK"; break; fi
               echo "waiting for db... ($i)"; sleep 3
               if [ "$i" = "10" ]; then echo "migrations FAILED"; docker compose logs --tail=80 postgres; exit 1; fi
             done
             for i in $(seq 1 15); do
               code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8000/health || true)
-              if [ "$code" = "200" ]; then echo "health OK"; exit 0; fi
+              if [ "$code" = "200" ]; then
+                echo "health OK"
+                # Чистим диск только после успешной выкатки: старые версии наших образов
+                # и давний кэш сборки. Свежий кэш остаётся, с ним сборка быстрее.
+                # Тома (база, бэкапы, креативы) эти команды не трогают.
+                docker image prune -f || true
+                docker builder prune -af --max-used-space 6GB | tail -1 || true
+                df -h / | tail -1
+                exit 0
+              fi
               sleep 3
             done
             echo "health check FAILED"; docker compose logs --tail=80 api; exit 1
