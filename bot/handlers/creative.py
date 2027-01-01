@@ -17,9 +17,10 @@ from aiogram import Bot, F, Router
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
-from services.brief_parser import parse_budget
+from services.brief_parser import parse_budget, parse_term
 from services.goals import launch_goals
 from services.launch import balance_below_daily_budget, daily_budget_rub_from_amount
+from services.mapping import campaign_dates
 
 from bot import api_client
 from bot.access import OperatorOnly
@@ -674,7 +675,8 @@ def _balance_line(account: AdAccountItem, card: BriefCard) -> str | None:
         return None
     line = f"💳 Баланс кабинета: {_escape(account.balance_rub)} ₽"
     amount, needs_discussion = parse_budget(_field_value(card, "Бюджет"))
-    if balance_below_daily_budget(balance, amount, needs_discussion):
+    term_days = parse_term(_field_value(card, "Срок / период"))
+    if balance_below_daily_budget(balance, amount, needs_discussion, term_days):
         line += "\n" + _BALANCE_WARNING
     return line
 
@@ -682,6 +684,23 @@ def _balance_line(account: AdAccountItem, card: BriefCard) -> str | None:
 def _format_rub(value: float) -> str:
     """Целое число рублей с пробелом-разделителем тысяч («10 000», не «10000»)."""
     return f"{value:,.0f}".replace(",", " ")
+
+
+def _term_line(card: BriefCard) -> str:
+    """Дневной лимит и последний день рекламы — те же числа, что уйдут на площадку."""
+    term_days = parse_term(_field_value(card, "Срок / период"))
+    _, end = campaign_dates(term_days)
+    if end is None:
+        return (
+            "⚠️ Срок не распознан. Запуск будет отклонён. Впишите срок в бриф, "
+            "например «2 недели» или «10 дней»."
+        )
+    line = f"📅 Последний день рекламы: {end:%d.%m.%Y} включительно"
+    amount, needs_discussion = parse_budget(_field_value(card, "Бюджет"))
+    daily_budget = daily_budget_rub_from_amount(amount, needs_discussion, term_days)
+    if daily_budget is not None:
+        line += f" · до {_format_rub(daily_budget)} ₽ в день"
+    return line
 
 
 def _budget_minimum_line(card: BriefCard) -> str | None:
@@ -695,7 +714,8 @@ def _budget_minimum_line(card: BriefCard) -> str | None:
     не с чем, строка не показывается.
     """
     amount, needs_discussion = parse_budget(_field_value(card, "Бюджет"))
-    daily_budget = daily_budget_rub_from_amount(amount, needs_discussion)
+    term_days = parse_term(_field_value(card, "Срок / период"))
+    daily_budget = daily_budget_rub_from_amount(amount, needs_discussion, term_days)
     minimum = card.surface_min_daily_budget_rub
     if daily_budget is None or daily_budget >= minimum:
         return None
@@ -749,6 +769,7 @@ def render_launch_confirmation(card: BriefCard, account: AdAccountItem, goal_lab
     lines += [
         f"🎯 Цель: {_escape(goal_label)}",
         f"💰 Бюджет: {budget} · срок: {term}",
+        _term_line(card),
     ]
     budget_min_line = _budget_minimum_line(card)
     if budget_min_line:

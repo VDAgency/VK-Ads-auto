@@ -23,7 +23,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from urllib.parse import urlsplit
 
 from config.settings import Settings, get_settings
@@ -69,6 +69,7 @@ from services.brief_parser import (
     TargetType,
     parse_brief,
     parse_budget,
+    parse_term,
 )
 from services.brief_view import field_value, get_brief_card, tax_id
 from services.goals import launch_goal_title
@@ -79,7 +80,12 @@ from services.launch import (
     daily_budget_rub_from_amount,
     run_campaign,
 )
-from services.mapping import CampaignSpec, UnsupportedBriefGoalError, build_campaign_spec
+from services.mapping import (
+    CampaignSpec,
+    UnsupportedBriefGoalError,
+    build_campaign_spec,
+    campaign_dates,
+)
 from services.notifier import notify_operator
 from services.secret_box import NotConfiguredError
 from services.senler import detect_senler
@@ -209,6 +215,14 @@ class CampaignAlreadyExistsError(Exception):
         super().__init__(f"active campaign {campaign_id} already exists with status {status!r}")
         self.campaign_id = campaign_id
         self.status = status
+
+
+class TermNotSetError(Exception):
+    """Срок рекламы в брифе не распознан («нужна консультация», свободный текст).
+
+    От срока зависят дневной лимит и дата окончания, а угадывать их за клиента
+    нельзя: запуск ждёт, пока оператор впишет срок в бриф.
+    """
 
 
 class BudgetBelowMinimumError(Exception):
@@ -465,7 +479,7 @@ async def _resolve_brief_object(
 def _check_daily_budget_meets_minimum(spec: CampaignSpec) -> None:
     """Отказать запуску, если дневной бюджет брифа ниже минимума площадки (spec §C).
 
-    `daily_budget_rub(spec)` уже сводит месячный бюджет брифа к дневному лимиту
+    `daily_budget_rub(spec)` уже сводит бюджет брифа к дневному лимиту по сроку
     (та же формула, что показывает предупреждение по балансу) — `None` значит
     «обсудить» и сравнивать не с чем, тогда проверка молча пропускает запуск.
     Площадка берётся по `spec.object_kind` — тому же ключу, что раскладка брифа
@@ -542,6 +556,8 @@ class LaunchPreview:
     daily_budget_rub: float | None
     balance_below_daily_budget: bool
     client_mismatch: bool
+    # Последний день рекламы; `None` — срок не распознан, запуск будет отклонён.
+    end_date: date | None
     # Минимальный дневной бюджет площадки и признак, что бюджет брифа ниже него
     # (spec 2026-09-19-block1-remaining-gaps §C) — карточка предупреждает заранее,
     # что реальный запуск (`_check_daily_budget_meets_minimum`) отклонит кампанию;
@@ -603,7 +619,9 @@ async def launch_preview(
 
     budget_text = field_value(card, "Бюджет")
     amount, needs_discussion = parse_budget(budget_text)
-    daily_budget = daily_budget_rub_from_amount(amount, needs_discussion)
+    term_text = field_value(card, "Срок / период")
+    term_days = parse_term(term_text)
+    daily_budget = daily_budget_rub_from_amount(amount, needs_discussion, term_days)
 
     balance_warning = False
     if ad_account.balance_rub:
@@ -612,7 +630,9 @@ async def launch_preview(
         except ValueError:
             balance = None
         if balance is not None:
-            balance_warning = balance_below_daily_budget(balance, amount, needs_discussion)
+            balance_warning = balance_below_daily_budget(
+                balance, amount, needs_discussion, term_days
+            )
 
     min_daily_budget = card.surface_min_daily_budget_rub
     budget_below_minimum = daily_budget is not None and daily_budget < min_daily_budget
@@ -624,7 +644,7 @@ async def launch_preview(
         surface_title=card.surface_title,
         goal_title=launch_goal_title(goal) if goal is not None else card.launch_goal_title,
         budget_text=budget_text,
-        term_text=field_value(card, "Срок / период"),
+        term_text=term_text,
         ad_account_id=ad_account.id,
         ad_account_title=ad_account.title,
         ad_account_external_id=ad_account.external_id,
@@ -634,6 +654,7 @@ async def launch_preview(
         daily_budget_rub=daily_budget,
         balance_below_daily_budget=balance_warning,
         client_mismatch=ad_account_client_mismatch(ad_account, card.client_id),
+        end_date=campaign_dates(term_days)[1],
         min_daily_budget_rub=min_daily_budget,
         budget_below_minimum=budget_below_minimum,
     )
@@ -856,7 +877,8 @@ async def launch_from_creative(
     (`AccountNotFoundError`, `TokenUnavailableError`, `NoAdAccountError`,
     `AmbiguousAdAccountError`), сверки кабинета с брифом (`AdAccountClientMismatchError`,
     `AdvertiserMismatchError`, spec 2026-08-25-cabinet-client-binding-design §1.2-1.3),
-    `CampaignAlreadyExistsError` (повтор без `allow_relaunch`, spec §F) и
+    `CampaignAlreadyExistsError` (повтор без `allow_relaunch`, spec §F),
+    `TermNotSetError` (срок рекламы не распознан) и
     `BudgetBelowMinimumError` (дневной бюджет ниже минимума площадки, spec §C) —
     все они срабатывают ДО записи `Creative`/`Cabinet`/`Campaign` и до обращения
     к площадке (см. `_check_ad_account_matches_brief`, `_check_no_active_campaign`,
@@ -907,6 +929,9 @@ async def launch_from_creative(
         # выше): роутерам и боту достаточно ловить один `UnsupportedGoalError`, чтобы
         # честно ответить 422 вместо утечки 500 в VK.
         raise UnsupportedGoalError(exc.goal.value) from exc
+
+    if spec.term_days is None:
+        raise TermNotSetError(parsed.budget.term)
 
     # Дневной бюджет ниже минимума площадки (spec §C) — тоже ДО любых побочных
     # эффектов: площадка такую кампанию не примет, значит запуск не имеет смысла.

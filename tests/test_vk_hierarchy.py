@@ -12,7 +12,6 @@ import asyncio
 import json
 import tempfile
 from collections.abc import Awaitable, Callable
-from datetime import date
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -30,7 +29,12 @@ from integrations.vk_api import (
 )
 from integrations.vk_surfaces import VK_COMMUNITY, VK_PERSONAL, pick_pattern
 from pydantic import SecretStr
-from services.mapping import OBJECT_KIND_COMMUNITY, OBJECT_KIND_PERSONAL, CampaignSpec
+from services.mapping import (
+    OBJECT_KIND_COMMUNITY,
+    OBJECT_KIND_PERSONAL,
+    CampaignSpec,
+    campaign_dates,
+)
 
 _REGIONS: list[dict[str, Any]] = [
     {"id": 188, "name": "Россия", "parent_id": None},
@@ -188,7 +192,7 @@ def test_ad_plan_level_matches_live_fields() -> None:
     assert set(body) == {"name", "objective", "date_start", "campaigns"}
     assert body["name"] == "Подписчики · Клиент"
     assert body["objective"] == "socialengagement"
-    assert body["date_start"] == date.today().isoformat()
+    assert body["date_start"] == campaign_dates(None)[0].isoformat()
     # Дневной лимит живёт на уровне campaigns[]: у живого плана он null.
     assert "budget_limit_day" not in body
 

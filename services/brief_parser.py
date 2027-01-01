@@ -135,6 +135,7 @@ class Budget:
     amount_rub: int | None
     needs_discussion: bool
     term: str | None = None
+    term_days: int | None = None  # None — срок не указан или не распознан
 
 
 @dataclass(frozen=True)
@@ -194,6 +195,26 @@ def parse_budget(value: str) -> tuple[int | None, bool]:
     if not digits:
         return None, True
     return int(digits), False
+
+
+_TERM_RE = re.compile(
+    r"(?:на )?(?:(\d{1,3}) ?)?(?:(дней|день|дня|дн)|(недел[яиюь]|нед)|(?:месяц(?:а|ев)?|мес))\.?"
+)
+_MAX_TERM_DAYS = 365
+
+
+def parse_term(value: str) -> int | None:
+    """Срок рекламы в днях; месяц — 30 дней. Непонятный срок → None.
+
+    От срока зависят дневной лимит и дата окончания, то есть деньги клиента, поэтому
+    диапазоны, даты и голые числа не угадываем: срок должен уточнить оператор.
+    """
+    match = _TERM_RE.fullmatch(" ".join(value.lower().split()))
+    if match is None:
+        return None
+    count, day, week = match.groups()
+    days = int(count or 1) * (1 if day else 7 if week else 30)
+    return days if 0 < days <= _MAX_TERM_DAYS else None
 
 
 def normalize_phone(value: str) -> str | None:
@@ -434,6 +455,7 @@ def parse_brief(
         amount_rub=amount,
         needs_discussion=needs_discussion,
         term=get("term") or None,
+        term_days=parse_term(get("term")),
     )
     materials = replace(parse_materials(get("materials")), url=get("materials_url") or None)
 
