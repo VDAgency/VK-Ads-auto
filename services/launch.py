@@ -14,10 +14,6 @@ from integrations.adapter import PlatformAdapter
 
 from services.mapping import CampaignSpec
 
-# Бриф задаёт бюджет на срок кампании; MVP-срок — месяц. Дневной лимит нужен
-# площадке (у VK бюджет живёт на уровне вложенной кампании, не плана).
-DEFAULT_TERM_DAYS = 30
-
 
 @dataclass(frozen=True)
 class LaunchResult:
@@ -27,8 +23,10 @@ class LaunchResult:
     launched: bool
 
 
-def daily_budget_rub_from_amount(amount: int | None, needs_discussion: bool) -> float | None:
-    """Дневной лимит бюджета по уже разобранной сумме (план
+def daily_budget_rub_from_amount(
+    amount: int | None, needs_discussion: bool, term_days: int | None
+) -> float | None:
+    """Дневной лимит: бюджет, делённый на срок рекламы в днях (план
     2026-08-25-agency-cabinets, ревью C1/C2 бота): та же формула, что и
     `daily_budget_rub` ниже, но без сборки полной `CampaignSpec` — вызывающей
     стороне (карточка подтверждения запуска в боте, где бюджет уже разобран
@@ -38,26 +36,26 @@ def daily_budget_rub_from_amount(amount: int | None, needs_discussion: bool) -> 
     считали бы дневной бюджет каждый по-своему, и предупреждение о нехватке
     баланса могло бы не совпасть с тем, что площадка реально спишет.
 
-    `None` — сумма не задана или ещё обсуждается: тогда сравнивать не с чем.
+    `None` — сумма не задана или обсуждается либо срок непонятен: сравнивать не с чем.
     """
-    if needs_discussion or not amount:
+    if needs_discussion or not amount or not term_days:
         return None
-    return round(amount / DEFAULT_TERM_DAYS, 2)
+    return round(amount / term_days, 2)
 
 
 def balance_below_daily_budget(
-    balance_rub: float, amount: int | None, needs_discussion: bool
+    balance_rub: float, amount: int | None, needs_discussion: bool, term_days: int | None
 ) -> bool:
     """Баланс кабинета меньше дневного бюджета брифа (C2, перенос из
     `bot/handlers/creative.py:_balance_line`) — не блокирует запуск, только
     предупреждает, решение остаётся за оператором.
 
-    `amount`/`needs_discussion` — уже разобранный бюджет брифа
-    (`services.brief_parser.parse_budget`); сама формула дневного лимита —
+    `amount`/`needs_discussion`/`term_days` — уже разобранные бюджет и срок брифа
+    (`services.brief_parser.parse_budget`/`parse_term`); сама формула дневного лимита —
     одна на весь проект, `daily_budget_rub_from_amount` выше. `False` — бюджет
     не задан или ещё обсуждается: сравнивать не с чем.
     """
-    daily_budget = daily_budget_rub_from_amount(amount, needs_discussion)
+    daily_budget = daily_budget_rub_from_amount(amount, needs_discussion, term_days)
     return daily_budget is not None and balance_rub < daily_budget
 
 
@@ -67,7 +65,9 @@ def daily_budget_rub(spec: CampaignSpec) -> float | None:
     `None` означает «ключ не отправляем площадке», а не «ноль»: без бюджета
     кампания создаётся с настройками кабинета по умолчанию.
     """
-    return daily_budget_rub_from_amount(spec.budget_rub, spec.needs_budget_discussion)
+    return daily_budget_rub_from_amount(
+        spec.budget_rub, spec.needs_budget_discussion, spec.term_days
+    )
 
 
 async def run_campaign(

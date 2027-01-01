@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta, timezone
 
 from services.brief_parser import Gender, Goal, ParsedBrief, TargetType
 
@@ -35,6 +36,10 @@ OBJECT_KIND_VK_POST_PROMOTED = TargetType.VK_POST_PROMOTED.value
 OBJECT_KIND_VK_MUSIC = TargetType.VK_MUSIC.value
 OBJECT_KIND_VK_CLIP = TargetType.VK_CLIP.value
 OBJECT_KIND_LEAD_FORM = TargetType.LEAD_FORM.value
+
+# Срок рекламы считаем по московским суткам: сервер живёт в UTC, и после полуночи
+# по Москве датой старта становился бы вчерашний день.
+_MOSCOW_TZ = timezone(timedelta(hours=3))
 
 _VK_AGE_MIN = 14
 _VK_AGE_MAX = 75
@@ -91,6 +96,17 @@ class CampaignSpec:
     sex: list[str] = field(default_factory=list)  # [] = любой; ["male"]/["female"]
     budget_rub: int | None = None
     needs_budget_discussion: bool = False
+    term_days: int | None = None  # None — срок не указан или не распознан
+
+
+def campaign_dates(term_days: int | None, now: datetime | None = None) -> tuple[date, date | None]:
+    """Первый и последний день рекламы; последний входит в срок. Без срока конца нет.
+
+    Одна функция для карточек оператора и запроса на площадку: показанная дата и
+    отправленная не должны расходиться.
+    """
+    start = (now or datetime.now(UTC)).astimezone(_MOSCOW_TZ).date()
+    return start, start + timedelta(days=term_days - 1) if term_days else None
 
 
 def _age_list(age_from: int | None, age_to: int | None) -> list[int]:
@@ -130,4 +146,5 @@ def build_campaign_spec(brief: ParsedBrief) -> CampaignSpec:
         sex=_sex(audience.gender),
         budget_rub=brief.budget.amount_rub,
         needs_budget_discussion=brief.budget.needs_discussion,
+        term_days=brief.budget.term_days,
     )

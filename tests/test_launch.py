@@ -2,7 +2,6 @@ import asyncio
 
 from integrations.adapter import PlatformAdapter
 from services.launch import (
-    DEFAULT_TERM_DAYS,
     LaunchResult,
     balance_below_daily_budget,
     daily_budget_rub,
@@ -71,7 +70,12 @@ def test_confirmation_mentions_campaign_id() -> None:
 
 def test_daily_budget_splits_brief_amount_over_term() -> None:
     spec = CampaignSpec(
-        objective="socialengagement", name="n", object_url="u", geo_raw="Москва", budget_rub=30000
+        objective="socialengagement",
+        name="n",
+        object_url="u",
+        geo_raw="Москва",
+        budget_rub=30000,
+        term_days=30,
     )
     assert daily_budget_rub(spec) == 1000.0
 
@@ -100,19 +104,19 @@ def test_daily_budget_is_none_without_amount() -> None:
 
 
 def test_daily_budget_rub_from_amount_splits_over_term() -> None:
-    assert daily_budget_rub_from_amount(30000, False) == 1000.0
+    assert daily_budget_rub_from_amount(30000, False, 30) == 1000.0
 
 
 def test_daily_budget_rub_from_amount_none_when_discussion() -> None:
-    assert daily_budget_rub_from_amount(30000, True) is None
+    assert daily_budget_rub_from_amount(30000, True, 30) is None
 
 
 def test_daily_budget_rub_from_amount_none_without_amount() -> None:
-    assert daily_budget_rub_from_amount(None, False) is None
+    assert daily_budget_rub_from_amount(None, False, 30) is None
 
 
 def test_daily_budget_rub_from_amount_none_for_zero_amount() -> None:
-    assert daily_budget_rub_from_amount(0, False) is None
+    assert daily_budget_rub_from_amount(0, False, 30) is None
 
 
 def test_daily_budget_rub_delegates_to_the_shared_formula() -> None:
@@ -120,10 +124,15 @@ def test_daily_budget_rub_delegates_to_the_shared_formula() -> None:
     `daily_budget_rub_from_amount` с полями спеки. Меняется знаменатель или
     округление в общей формуле — обе точки входа меняются вместе, а не расходятся."""
     spec = CampaignSpec(
-        objective="socialengagement", name="n", object_url="u", geo_raw="Москва", budget_rub=12345
+        objective="socialengagement",
+        name="n",
+        object_url="u",
+        geo_raw="Москва",
+        budget_rub=12345,
+        term_days=7,
     )
-    assert daily_budget_rub(spec) == daily_budget_rub_from_amount(12345, False)
-    assert daily_budget_rub(spec) == round(12345 / DEFAULT_TERM_DAYS, 2)
+    assert daily_budget_rub(spec) == daily_budget_rub_from_amount(12345, False, 7)
+    assert daily_budget_rub(spec) == round(12345 / 7, 2)
 
 
 # --- balance_below_daily_budget: предупреждение о балансе кабинета (C2) ----------
@@ -134,17 +143,17 @@ def test_daily_budget_rub_delegates_to_the_shared_formula() -> None:
 
 
 def test_balance_below_daily_budget_true_when_balance_is_lower() -> None:
-    assert balance_below_daily_budget(100.0, 30000, False) is True  # дневной = 1000.0
+    assert balance_below_daily_budget(100.0, 30000, False, 30) is True  # дневной = 1000.0
 
 
 def test_balance_below_daily_budget_false_when_balance_is_enough() -> None:
-    assert balance_below_daily_budget(5000.0, 30000, False) is False
+    assert balance_below_daily_budget(5000.0, 30000, False, 30) is False
 
 
 def test_balance_below_daily_budget_false_when_budget_needs_discussion() -> None:
     """Бюджет «готов обсудить» — сравнивать не с чем, предупреждение не выдумываем."""
-    assert balance_below_daily_budget(1.0, 30000, True) is False
+    assert balance_below_daily_budget(1.0, 30000, True, 30) is False
 
 
 def test_balance_below_daily_budget_false_without_amount() -> None:
-    assert balance_below_daily_budget(1.0, None, False) is False
+    assert balance_below_daily_budget(1.0, None, False, 30) is False
