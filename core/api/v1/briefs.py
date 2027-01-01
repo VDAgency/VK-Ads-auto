@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from config.settings import get_settings
+from db.repositories import get_client
 from db.session import get_session
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -22,6 +23,7 @@ from services.auth_magiclink import generate_token
 from services.brief_parser import BriefValidationError, BriefVariant
 from services.brief_view import BriefCardView, apply_brief_edits, get_brief_card
 from services.briefs import InviteTokenError, intake_brief
+from services.cabinet_email import send_login_link
 from services.creative_intake import (
     CreativeError,
     intake_creative,
@@ -63,12 +65,15 @@ class BriefIn(BaseModel):
 
 
 class BriefOut(BaseModel):
-    """Результат приёма брифа. `cabinet_url` — авто-переброс в кабинет (magic-link)."""
+    """Результат приёма брифа.
+
+    `cabinet_url` — авто-переброс в кабинет (magic-link), только для нового клиента.
+    """
 
     brief_id: int
     client_id: int
     status: str
-    cabinet_url: str
+    cabinet_url: str | None
 
 
 # Короткий TTL ссылки первого входа в кабинет (сутки) — не «неделя» дефолта magic-link.
@@ -240,7 +245,7 @@ async def submit_brief(
 ) -> BriefOut:
     """Принять бриф с веб-формы и сохранить в БД."""
     try:
-        brief = await intake_brief(
+        brief, is_new_client = await intake_brief(
             session,
             DEFAULT_ACCOUNT_ID,
             BriefVariant(data.variant),
@@ -261,12 +266,18 @@ async def submit_brief(
     token = generate_token(
         brief.client_id, settings.secret_key.get_secret_value(), ttl_seconds=_CABINET_LINK_TTL
     )
-    cabinet_url = f"{settings.public_base_url}/cabinet.html?token={token}"
+    login_link = f"{settings.public_base_url}/cabinet.html?token={token}"
+    if not is_new_client:
+        # Форма публичная: чужой телефон в анкете не должен открывать чужой кабинет.
+        # Ссылка уходит владельцу на почту из карточки, в ответ не попадает.
+        client = await get_client(session, DEFAULT_ACCOUNT_ID, brief.client_id)
+        if client is not None and client.email:
+            await send_login_link(client.email, login_link)
     return BriefOut(
         brief_id=brief.id,
         client_id=brief.client_id,
         status=brief.status,
-        cabinet_url=cabinet_url,
+        cabinet_url=login_link if is_new_client else None,
     )
 
 
