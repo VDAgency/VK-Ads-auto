@@ -102,3 +102,28 @@ def test_services_wait_for_permissions() -> None:
         assert depends.get("init-permissions", {}).get("condition") == (
             "service_completed_successfully"
         ), f"{name}: не ждёт подготовки прав, стартует раньше и падает по правам."
+
+
+def test_dependencies_are_not_copied_on_every_deploy() -> None:
+    """`chown -R /app` после кода копирует .venv в новый слой при каждой выкатке."""
+    for name in _APP_IMAGES:
+        text = (_ROOT / name).read_text(encoding="utf-8")
+        code = text.index("\nCOPY . .")
+        assert "\nRUN useradd" in text[:code], f"{name}: пользователь создаётся после кода."
+        assert "chown" not in text[code:], f"{name}: chown после копирования кода."
+        assert "uv:latest" not in text, f"{name}: версия uv не закреплена."
+
+
+def test_sessions_and_private_files_stay_out_of_images() -> None:
+    ignored = (_ROOT / ".dockerignore").read_text(encoding="utf-8").splitlines()
+    assert {".env", "secrets", "data"} <= set(ignored)
+
+
+def test_deploy_cleans_disk_but_never_volumes() -> None:
+    text = (_ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert "exec -T api uv run --no-sync alembic" in text
+    healthy = text.index("health OK")
+    assert text.index("docker image prune -f") > healthy
+    assert text.index("docker builder prune -af --max-used-space") > healthy
+    for forbidden in ("system prune", "volume prune", "image prune -a", "down -v"):
+        assert forbidden not in text, f"деплой не должен выполнять {forbidden}"
