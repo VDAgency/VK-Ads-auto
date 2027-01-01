@@ -24,7 +24,8 @@ from sqlalchemy.pool import StaticPool
 
 
 def _mock_settings(*, mock_stats_enabled: bool) -> Settings:
-    return Settings(_env_file=None, mock_stats_enabled=mock_stats_enabled)
+    # Срок демо задан явно: с боевым значением по умолчанию тесты ломаются в эту дату.
+    return Settings(_env_file=None, mock_stats_enabled=mock_stats_enabled, mock_until="2999-12-31")
 
 
 async def _call(
