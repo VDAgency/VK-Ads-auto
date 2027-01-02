@@ -66,11 +66,19 @@ class KotbotRequestError(KotbotError):
     """Сервис недоступен или ответил ошибкой (транспорт, 501 и прочие не-2xx)."""
 
 
-class KotbotAutoDisabled(KotbotRequestError):
+class KotbotNotStarted(KotbotRequestError):
+    """Действие точно не начиналось: нет соединения, отказ 4xx или 501.
+
+    Остальные `KotbotRequestError` (обрыв, таймаут, 5xx, непонятный ответ) этого не
+    обещают: сервис мог успеть всё сделать.
+    """
+
+
+class KotbotAutoDisabled(KotbotNotStarted):
     """Создание кабинетов и чат VK выключены (503 `auto_disabled`)."""
 
 
-class KotbotRateLimited(KotbotRequestError):
+class KotbotRateLimited(KotbotNotStarted):
     """Писать в чат рано (429): ничего не отправлено, повторить через `retry_after` секунд."""
 
     def __init__(self, message: str, retry_after: int) -> None:
@@ -160,6 +168,8 @@ def _raise_for_status(response: httpx.Response, method: str, path: str) -> None:
             raise KotbotRateLimited(message, int(retry_after) if retry_after.isdecimal() else 60)
         if detail in ("document_not_found", "document_too_large"):
             raise KotbotDocumentUnavailable(message)
+        if response.status_code < 500 or response.status_code == 501:
+            raise KotbotNotStarted(message)
         raise KotbotRequestError(message)
 
 
@@ -198,6 +208,8 @@ class KotbotAdapter(PlatformAdapter):
                 )
             async with httpx.AsyncClient(timeout=request_timeout) as client:
                 return await client.request(method, url, json=json, params=params)
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+            raise KotbotNotStarted(f"kotbot is unreachable on {method} {path}: {exc}") from exc
         except httpx.HTTPError as exc:
             raise KotbotRequestError(f"kotbot is unreachable on {method} {path}: {exc}") from exc
 

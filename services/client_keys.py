@@ -28,7 +28,7 @@ from services.ad_accounts import (
 from services.client_errors import ClientError
 from services.clients import display_name
 from services.connection_done import on_connected
-from services.notifier import notify_operator
+from services.notifier import NotifyButton, notify_operator
 from services.secret_box import NotConfiguredError, SecretBox
 from services.vk_identity import InvalidTokenError, VkIdentity, VkUnreachableError, fetch_identity
 
@@ -166,7 +166,10 @@ async def connect_issued_token(
         # Отпускаем блокировки до похода в Telegram.
         await session.rollback()
         if not by_operator:
-            await notify_operator(_refusal_notice(code, name, identity))
+            await notify_operator(
+                _refusal_notice(code, name, identity),
+                [NotifyButton("👤 Открыть клиента", "client", client_id)],
+            )
         raise ClientKeysError(code, by_operator=by_operator) from None
     await session.commit()
     await on_connected(session, account_id, client_id)

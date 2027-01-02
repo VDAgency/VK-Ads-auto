@@ -6,7 +6,7 @@ from db.repositories import get_client, get_latest_campaign_for_brief, list_clie
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.clients import display_name
-from services.notifier import notify_operator
+from services.notifier import NotifyButton, notify_operator
 
 
 async def on_connected(session: AsyncSession, account_id: int, client_id: int) -> None:
@@ -25,4 +25,5 @@ async def on_connected(session: AsyncSession, account_id: int, client_id: int) -
         await get_latest_campaign_for_brief(session, account_id, briefs[0].id) is None
     )
     text = f"✅ Клиент «{display_name(client)}»: рекламный кабинет подключён"
-    await notify_operator(f"{text}, кампания готова к проверке." if ready else f"{text}.")
+    button = NotifyButton("👤 Открыть клиента", "client", client_id)
+    await notify_operator(f"{text}, кампания готова к проверке." if ready else f"{text}.", [button])

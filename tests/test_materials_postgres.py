@@ -14,7 +14,8 @@ import pytest
 import services.materials as materials
 from config.settings import get_settings
 from db.base import Base
-from db.models import Account, Brief, Client, ClientMaterial, Creative
+from db.models import Account, Brief, Campaign, Client, ClientMaterial, Creative
+from db.repositories import lock_brief_for_launch
 from services.materials import MaterialError, delete_material, take_for_creative, upload_material
 from sqlalchemy import func, select
 from sqlalchemy.engine import make_url
@@ -162,3 +163,26 @@ def test_delete_waits_for_launch_and_then_refuses(root: Path) -> None:
 
     _run(scenario)
     assert len([path for path in root.rglob("*") if path.is_file()]) == 1
+
+
+def test_upload_to_brief_does_not_break_its_launch() -> None:
+    """Запуск держит анкету, пока создаёт кампанию в VK, и потом записывает её с клиентом.
+
+    Взаимная блокировка оборвала бы запуск: кампания в VK есть, а в базе её нет.
+    """
+
+    async def scenario(maker: Maker) -> None:
+        async with maker() as launch:
+            await lock_brief_for_launch(launch, 1, 1)
+            upload = asyncio.create_task(_upload(maker, brief_id=1))
+            await asyncio.sleep(1)
+            assert not upload.done()
+            launch.add(
+                Campaign(account_id=1, brief_id=1, client_id=1, objective="x", external_id="777")
+            )
+            await launch.commit()
+        assert await upload == "ok"
+        async with maker() as session:
+            assert (await session.execute(select(Campaign.external_id))).scalar_one() == "777"
+
+    _run(scenario)

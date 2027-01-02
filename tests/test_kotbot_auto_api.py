@@ -21,6 +21,7 @@ from integrations.kotbot_http import (
     KotbotConfirmCabinet,
     KotbotDocumentUnavailable,
     KotbotFlowFailed,
+    KotbotNotStarted,
     KotbotRateLimited,
     KotbotReauthRequired,
     KotbotRequestError,
@@ -202,11 +203,11 @@ def test_failed_step_reaches_the_core() -> None:
 @pytest.mark.parametrize(
     ("action", "error", "expected"),
     [
-        ("send", RequestRefused(403, "peer_not_allowed"), KotbotRequestError),
+        ("send", RequestRefused(403, "peer_not_allowed"), KotbotNotStarted),
         ("send", RequestRefused(429, "rate_limited", retry_after=41), KotbotRateLimited),
         ("document", RequestRefused(413, "document_too_large"), KotbotDocumentUnavailable),
         ("document", RequestRefused(404, "document_not_found"), KotbotDocumentUnavailable),
-        ("create", NotConfiguredError("x"), KotbotRequestError),
+        ("create", NotConfiguredError("x"), KotbotNotStarted),
     ],
 )
 def test_refusals_are_typed(action: str, error: Exception, expected: type[Exception]) -> None:

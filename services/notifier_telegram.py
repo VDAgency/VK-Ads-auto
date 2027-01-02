@@ -6,7 +6,8 @@
 отдельный процесс: колбэк, зарегистрированный ботом, ядру недоступен.
 
 Токен бота — секрет: в логи не пишем ни URL запроса, ни текст httpx-исключений
-(и то и другое содержит токен) — только тип ошибки и chat_id.
+(и то и другое содержит токен) — только тип ошибки. Telegram ID получателя тоже не
+пишем: через эту же функцию идут сообщения клиентам.
 """
 
 from __future__ import annotations
@@ -42,11 +43,11 @@ async def send_telegram_message(
             )
     except Exception as exc:  # noqa: BLE001 — уведомление не должно ронять действие
         # str(exc) у httpx-ошибок содержит URL с токеном — логируем
-        # только тип исключения и chat_id.
-        logger.warning("failed to notify %s: %s", chat_id, type(exc).__name__)
+        # только тип исключения.
+        logger.warning("telegram message is not sent: %s", type(exc).__name__)
         return False
     if not response.is_success:
-        logger.warning("failed to notify %s: HTTP %s", chat_id, response.status_code)
+        logger.warning("telegram message is not sent: HTTP %s", response.status_code)
     return response.is_success
 
 

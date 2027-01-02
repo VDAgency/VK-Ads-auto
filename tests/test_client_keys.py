@@ -87,7 +87,7 @@ def vk(monkeypatch: pytest.MonkeyPatch) -> Any:
     async def balance(_token: str) -> str:
         return "10.00"
 
-    async def notice(text: str) -> None:
+    async def notice(text: str, buttons: object = ()) -> None:
         fake.notices.append(text)
 
     monkeypatch.setattr(client_keys, "request_own_account_token", issue)

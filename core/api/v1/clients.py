@@ -83,6 +83,12 @@ class ConnectionRequestOut(BaseModel):
     cabinet_title: str | None
     sent_at: datetime | None
     last_error: str | None
+    channel: str
+    message_text: str
+    found_external_id: str | None
+    found_title: str | None
+    warned_at: datetime | None
+    repeated_at: datetime | None
 
 
 class ConnectionOut(BaseModel):
