@@ -19,6 +19,7 @@ from bot.handlers import stop_campaign as handler
 class _FakeMessage:
     def __init__(self) -> None:
         self.answers: list[str] = []
+        self.from_user = None
 
     async def answer(self, text: str, **kwargs: Any) -> None:
         self.answers.append(text)

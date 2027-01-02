@@ -11,9 +11,13 @@ rate-limited эндпоинт (`/admin/login`, `/cabinet/login`, ...), деля�
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
+from aiogram.fsm.storage.memory import MemoryStorage
+from bot import screen, step_secrets
 from config.settings import get_settings
 from core.api.rate_limit import _brief_limiter, _cabinet_auth_limiter
 
@@ -51,3 +55,35 @@ def _allow_fake_admin_operator(monkeypatch: pytest.MonkeyPatch) -> None:
         "operator_telegram_ids",
         settings.operator_telegram_ids | {_FAKE_ADMIN_TELEGRAM_ID},
     )
+
+
+@pytest.fixture(autouse=True)
+def _bot_screens(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Тесты отдельных хендлеров читают показанные экраны из `message.answers` дубля.
+
+    Настоящий слой экранов (правка одного сообщения, кнопки навигации, прерывание
+    ввода) проверяют модули с `REAL_SCREEN = True` — через диспетчер целиком.
+    """
+    screen.configure(MemoryStorage())
+    if not getattr(request.module, "REAL_SCREEN", False):
+
+        async def show(target: Any, text: str, reply_markup: Any = None, **kwargs: Any) -> None:
+            message = getattr(target, "message", target)
+            extra = {"parse_mode": kwargs["parse_mode"]} if kwargs.get("parse_mode") else {}
+            await message.answer(text, reply_markup=reply_markup, **extra)
+            if message is not target:
+                await target.answer()
+
+        def note(target: Any, text: str) -> None:
+            # `note` синхронна, а `answer` дубля ничего не ждёт: один шаг — и текст записан.
+            with contextlib.suppress(StopIteration):
+                getattr(target, "message", target).answer(text).send(None)
+
+        async def busy(target: Any, text: str = "") -> None:
+            """«⏳» в дублях не виден: тесты хендлеров смотрят на итоговый ответ."""
+
+        monkeypatch.setattr(screen, "show", show)
+        monkeypatch.setattr(screen, "busy", busy)
+        monkeypatch.setattr(screen, "note", note)
+    yield
+    step_secrets._values.clear()

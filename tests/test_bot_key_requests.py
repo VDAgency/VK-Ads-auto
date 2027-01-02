@@ -175,7 +175,7 @@ def test_undeleted_secret_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
     _answer(monkeypatch, "submit", _item("done"))
     message = _Message(SECRET, locked=True)
     asyncio.run(handler.got_keys(message, _State(request_id=3), _Bot()))
-    assert "удалите его" in message.answers[0]
+    assert "Удалите его" in message.answers[0]
 
 
 def test_bad_keys_leave_the_step_open(monkeypatch: pytest.MonkeyPatch) -> None:

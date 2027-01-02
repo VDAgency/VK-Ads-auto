@@ -67,7 +67,11 @@ def _stub_sync(monkeypatch: pytest.MonkeyPatch, *, outcome: str = "updated") -> 
         calls.append(cabinet_id)
         return outcome
 
+    async def cabinets() -> list[CabinetItem]:
+        return [_cabinet("demo-1", True), _cabinet("camp-1", False)]
+
     monkeypatch.setattr("bot.api_client.sync_cabinet_stats", fake)
+    monkeypatch.setattr("bot.api_client.get_cabinets", cabinets)
     return calls
 
 
@@ -125,6 +129,7 @@ def test_open_cabinet_renders_metrics(monkeypatch: pytest.MonkeyPatch) -> None:
     assert captured == {"id": "demo-1", "period": "all"}
     text, markup = callback.message.answers[0]
     assert "CTR: 5.0%" in text
+    assert "Кабинет demo-1" in text  # название, а не номер
     assert markup is not None
     assert callback.answered
 

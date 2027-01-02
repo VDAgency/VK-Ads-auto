@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -145,7 +146,7 @@ def test_open_brief_renders_card(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert captured["id"] == 7
     text, markup = callback.message.answers[0]
-    assert "Бриф №7" in text
+    assert "Анкета №7" in text
     assert "1. Как обращаться: Вячеслав" in text
     # Пустое поле показывается с прочерком.
     assert "2. География: —" in text
@@ -199,8 +200,26 @@ def test_apply_edits_updates_and_shows_card(monkeypatch: pytest.MonkeyPatch) -> 
     assert captured["edits"] == {1: "Иван Петров", 2: "Москва"}
     assert state.state is None  # правки применены — вышли из состояния
     text, markup = message.answers[-1]
-    assert "Бриф №7" in text
+    assert "Анкета №7" in text
     assert markup is not None
+
+
+def test_card_after_edits_keeps_launch_without_creative(monkeypatch: pytest.MonkeyPatch) -> None:
+    """После правок карточка предлагала загрузить креатив там, где он не нужен."""
+
+    async def fake_update(brief_id: int, edits: dict[int, str]) -> tuple[BriefCard, list[int]]:
+        return replace(_card(), surface_needs_creative=False), []
+
+    monkeypatch.setattr("bot.api_client.update_brief", fake_update)
+    state = _FakeState()
+    state.data = {"brief_id": 7}
+    message = _FakeMessage("1. Иван Петров")
+    asyncio.run(brief_card.apply_edits(message, state))
+
+    _, markup = message.answers[-1]
+    buttons = [b.callback_data for row in markup.inline_keyboard for b in row]
+    assert "launch:7" in buttons
+    assert "creative:7" not in buttons
 
 
 def test_apply_edits_empty_stays_in_state() -> None:
@@ -242,7 +261,9 @@ def test_apply_edits_core_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
     message = _FakeMessage("1. Иван")
     asyncio.run(brief_card.apply_edits(message, state))
 
-    assert state.state is None
+    # Набранное не теряется: состояние и правки остаются для «Повторить».
+    assert state.state is EditBrief.entering_edits
+    assert state.data["edits"] == "1. Иван"
     assert any("недоступен" in text.lower() for text, _ in message.answers)
 
 

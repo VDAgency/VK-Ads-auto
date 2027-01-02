@@ -79,8 +79,10 @@ def test_unlink_reports_when_there_was_nothing_to_remove(monkeypatch: pytest.Mon
 
     monkeypatch.setattr("bot.api_client.delete_community_token", fake_delete)
     message, state = _FakeMessage("unknown-address"), _FakeState()
+    state.state = UnlinkCommunityToken.entering_reference
     asyncio.run(senler.got_reference(message, state))
     assert "не было" in message.answers[0].lower()
+    assert state.state == UnlinkCommunityToken.entering_reference
 
 
 def test_unlink_reports_core_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -95,5 +97,7 @@ def test_unlink_reports_core_unavailable(monkeypatch: pytest.MonkeyPatch) -> Non
 
 def test_unlink_rejects_empty_input() -> None:
     message, state = _FakeMessage("   "), _FakeState()
+    state.state = UnlinkCommunityToken.entering_reference
     asyncio.run(senler.got_reference(message, state))
     assert "Пустое" in message.answers[0]
+    assert state.state == UnlinkCommunityToken.entering_reference

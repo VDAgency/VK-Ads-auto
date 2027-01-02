@@ -20,12 +20,12 @@ from __future__ import annotations
 
 import logging
 
-from aiogram import Router
+from aiogram import F, Router
 from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
-from aiogram.types import Message
+from aiogram.types import CallbackQuery, Message
 
-from bot import api_client
+from bot import api_client, screen
 from bot.access import OperatorOnly
 from bot.api_client import CommunityTokenNotFound, CommunityTokenRejected, CoreUnavailable
 from bot.states import AddCommunityToken, UnlinkCommunityToken
@@ -34,6 +34,7 @@ logger = logging.getLogger(__name__)
 
 router = Router(name="senler")
 router.message.filter(OperatorOnly())
+router.callback_query.filter(OperatorOnly())
 
 _ASK_TOKEN = (
     "Пришлите токен доступа сообщества сообщением — я сразу удалю его из чата.\n\n"
@@ -56,55 +57,52 @@ def _redact(value: str) -> str:
     return f"<redacted:{len(value)}>"
 
 
-async def _delete_secret(message: Message) -> None:
-    """Стереть сообщение с токеном из чата. Отказ удаления гасим — не блокер."""
-    try:
-        await message.delete()
-    except Exception:  # noqa: BLE001 — Telegram может запретить удаление
-        logger.debug("senler: message.delete() failed, continuing")
-
-
 @router.message(Command("senler_token"))
-async def start(message: Message, state: FSMContext) -> None:
+@router.callback_query(F.data == "go:senler_token")
+async def start(event: Message | CallbackQuery, state: FSMContext) -> None:
     """`/senler_token` — привязать токен сообщества к проверке подключения Senler."""
     await state.set_state(AddCommunityToken.entering_token)
-    await message.answer(_ASK_TOKEN)
+    await screen.show(event, _ASK_TOKEN, back="nav:settings")
 
 
 @router.message(StateFilter(AddCommunityToken.entering_token))
 async def got_token(message: Message, state: FSMContext) -> None:
     """Принять токен, немедленно стереть сообщение и привязать через ядро."""
     token = (message.text or "").strip()
-    await _delete_secret(message)
+    await screen.delete_secret(message)
     if not token:
-        await message.answer(_EMPTY_TOKEN)
+        await screen.show(message, _EMPTY_TOKEN)
         return
     logger.info("community token received: %s", _redact(token))
     await state.clear()
 
+    await screen.busy(message, "⏳ Проверяю токен во ВКонтакте…")
     try:
         result = await api_client.add_community_token(token)
     except CommunityTokenRejected as exc:
-        await message.answer(f"❌ {exc.reason}")
+        await screen.show(message, f"❌ {exc.reason}")
         return
     except CoreUnavailable:
-        await message.answer(_UNAVAILABLE)
+        await screen.show(message, _UNAVAILABLE)
         return
 
     if result.connected:
-        await message.answer(
+        await screen.show(
+            message,
             f"✅ Токен сообщества «{result.community_name}» сохранён. Чат-бот Senler "
-            "подключён — можно запускать кампанию с этой целью."
+            "подключён — можно запускать кампанию с этой целью.",
         )
     else:
-        await message.answer(
+        await screen.show(
+            message,
             f"⚠️ Токен сообщества «{result.community_name}» сохранён, но подключение "
-            f"Senler не подтвердилось: {result.reason}"
+            f"Senler не подтвердилось: {result.reason}",
         )
 
 
 @router.message(Command("senler_unlink"))
-async def start_unlink(message: Message, state: FSMContext) -> None:
+@router.callback_query(F.data == "go:senler_unlink")
+async def start_unlink(event: Message | CallbackQuery, state: FSMContext) -> None:
     """`/senler_unlink` — снять привязку токена сообщества (устаревшую или ошибочную).
 
     Без этой команды у оператора не было способа исправить дефект «два
@@ -112,29 +110,30 @@ async def start_unlink(message: Message, state: FSMContext) -> None:
     правкой базы руками.
     """
     await state.set_state(UnlinkCommunityToken.entering_reference)
-    await message.answer(_ASK_REFERENCE)
+    await screen.show(event, _ASK_REFERENCE, back="nav:settings")
 
 
-@router.message(StateFilter(UnlinkCommunityToken.entering_reference))
+@router.message(StateFilter(UnlinkCommunityToken.entering_reference), F.text)
 async def got_reference(message: Message, state: FSMContext) -> None:
     """Принять адрес/id и отвязать токен через ядро.
 
-    Адрес сообщества — не секрет (в отличие от токена в `got_token`), поэтому
-    сообщение из чата не стирается.
+    Пустой или неизвестный адрес сценарий не завершает: оператор пробует ещё раз.
     """
     reference = (message.text or "").strip()
-    await state.clear()
     if not reference:
-        await message.answer(_EMPTY_REFERENCE)
+        await screen.show(message, _EMPTY_REFERENCE)
         return
 
     try:
         await api_client.delete_community_token(reference)
     except CommunityTokenNotFound:
-        await message.answer(f"ℹ️ {_NOT_FOUND}")
+        # Состояние оставляем: опечатку в адресе можно исправить сразу.
+        await screen.show(message, f"ℹ️ {_NOT_FOUND}\n\n{_ASK_REFERENCE}")
         return
     except CoreUnavailable:
-        await message.answer(_UNAVAILABLE)
+        await state.clear()
+        await screen.show(message, _UNAVAILABLE)
         return
 
-    await message.answer(f"🗑 Привязка токена для «{reference}» снята.")
+    await state.clear()
+    await screen.show(message, f"🗑 Привязка токена для «{reference}» снята.")

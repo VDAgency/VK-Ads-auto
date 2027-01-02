@@ -13,7 +13,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
 from services.edit_parser import parse_edits
 
-from bot import api_client
+from bot import api_client, screen
 from bot.access import OperatorOnly
 from bot.api_client import (
     AdAccountItem,
@@ -30,7 +30,13 @@ from bot.handlers.creative import (
     offer_relaunch_without_creative,
     render_launch_confirmation,
 )
-from bot.keyboards import ad_account_pick_keyboard, brief_card_keyboard, launch_confirm_keyboard
+from bot.keyboards import (
+    ad_account_pick_keyboard,
+    brief_card_keyboard,
+    buttons,
+    launch_confirm_keyboard,
+    launch_retry_keyboard,
+)
 from bot.states import EditBrief
 
 router = Router(name="brief_card")
@@ -38,11 +44,11 @@ router.message.filter(OperatorOnly())
 router.callback_query.filter(OperatorOnly())
 
 _UNAVAILABLE = "Сервис временно недоступен, попробуйте позже."
-_NOT_FOUND = "Бриф не найден."
+_NOT_FOUND = "Анкета не найдена."
 _VARIANT_RU = {"individual": "физлицо", "community": "сообщество"}
 _STATUS_RU = {
-    "received": "принят",
-    "prepared": "готов к запуску",
+    "received": "принята",
+    "prepared": "готова к запуску",
     "launched": "запущена",
     "failed": "ошибка запуска",
 }
@@ -53,6 +59,7 @@ _EDIT_PROMPT = (
 _EDIT_UNPARSED = (
     "Не понял правки. Формат: «номер.значение», каждая с новой строки.\nНапример:\n1. Иван Петров"
 )
+_LAUNCHING = "⏳ Запускаю рекламу. Это может занять несколько минут, дождитесь ответа."
 _ASK_CABINET = "В каком рекламном кабинете запускаем кампанию?"
 _NO_CABINETS = (
     "⚠️ Ни одного рекламного кабинета не добавлено — запускать некуда.\n"
@@ -73,7 +80,7 @@ def _render_card(card: BriefCard) -> str:
     )
     who = card.client_name or "—"
     header_who = f"👤 {who}" + (f" — {contacts}" if contacts else "")
-    lines = [f"📋 Бриф №{card.brief_id} · {variant} · {status}", header_who, ""]
+    lines = [f"📋 Анкета №{card.brief_id} · {variant} · {status}", header_who, ""]
     lines += [f"{field.n}. {field.label}: {field.value or '—'}" for field in card.fields]
     lines.append("")
     if card.surface_title:
@@ -84,10 +91,12 @@ def _render_card(card: BriefCard) -> str:
     return "\n".join(lines)
 
 
-async def _send_card(message: Message, card: BriefCard) -> None:
-    await message.answer(
-        _render_card(card),
-        reply_markup=brief_card_keyboard(card.brief_id, needs_creative=card.surface_needs_creative),
+async def _send_card(message: Message, card: BriefCard, remark: str = "") -> None:
+    await screen.show(
+        message,
+        _render_card(card) + remark,
+        brief_card_keyboard(card.brief_id, needs_creative=card.surface_needs_creative),
+        back="go:pending",
     )
 
 
@@ -109,28 +118,34 @@ async def _launch_and_report(
     `allow_relaunch` — оператор явно подтвердил повторный запуск после 409
     `campaign_already_exists` (задача 6, кнопка «Запустить ещё одну»).
     """
+    await screen.busy(message, _LAUNCHING)
     try:
         result = await api_client.launch_brief(
             brief_id, ad_account_id=ad_account_id, allow_relaunch=allow_relaunch
         )
     except BriefNotFound:
-        await message.answer(_NOT_FOUND)
+        await screen.show(message, _NOT_FOUND)
     except CabinetChoiceRequired as exc:
         # Ядро не смогло само выбрать кабинет (кабинетов нет либо их несколько) —
         # такое возможно, если состав кабинетов изменился прямо во время запуска.
         text = _NO_CABINETS if exc.reason == "no_ad_account" else _ASK_CABINET
-        await message.answer(text)
+        await screen.show(message, text)
     except CampaignAlreadyExists:
         await offer_relaunch_without_creative(message, brief_id, ad_account_id)
     except CreativeRejected as exc:
         # Тот же вид отказа, что в сценарии с креативом (`bot/handlers/creative.py:
         # send_creative`, ревью операторского опыта §2.3) — единый стиль тревожных
         # сообщений бота, а не два разных текста для одной и той же причины.
-        await message.answer(f"⚠️ {exc.reason}")
+        await screen.show(message, f"⚠️ {exc.reason}")
     except CoreUnavailable:
-        await message.answer(_UNAVAILABLE)
+        # Повтор без `allow_relaunch`: ответ мог потеряться уже после создания кампании.
+        await screen.show(
+            message,
+            _UNAVAILABLE,
+            launch_retry_keyboard(f"nocre_confirm:{brief_id}:{ad_account_id}", "nocre_cancel"),
+        )
     else:
-        await message.answer(result.message)
+        await screen.show(message, result.message)
 
 
 async def _show_launch_confirmation(
@@ -148,8 +163,11 @@ async def _show_launch_confirmation(
         render_launch_confirmation(card, account, card.launch_goal_title)
         + "\n\nНажмите «🚀 Запустить», чтобы кампания без креатива ушла в VK."
     )
-    await message.answer(
-        text, parse_mode="HTML", reply_markup=launch_confirm_keyboard(card.brief_id, account.id)
+    await screen.show(
+        message,
+        text,
+        parse_mode="HTML",
+        reply_markup=launch_confirm_keyboard(card.brief_id, account.id),
     )
 
 
@@ -168,36 +186,36 @@ async def launch_without_creative(callback: CallbackQuery) -> None:
     """
     brief_id = int((callback.data or "").split(":", 1)[1])
     if not isinstance(callback.message, Message):
-        await callback.answer()
+        await screen.ack(callback)
         return
     message = callback.message
 
     try:
         card = await api_client.get_brief(brief_id)
     except BriefNotFound:
-        await message.answer(_NOT_FOUND)
-        await callback.answer()
+        await screen.show(message, _NOT_FOUND)
+        await screen.ack(callback)
         return
     except CoreUnavailable:
-        await message.answer(_UNAVAILABLE)
-        await callback.answer()
+        await screen.show(message, _UNAVAILABLE)
+        await screen.ack(callback)
         return
 
     try:
         accounts = await api_client.list_ad_accounts(client_id=card.client_id)
     except CoreUnavailable:
-        await message.answer(_UNAVAILABLE)
-        await callback.answer()
+        await screen.show(message, _UNAVAILABLE)
+        await screen.ack(callback)
         return
 
     if await offer_cabinet_creation(message, card, action="nocre"):
         # Карточка создания кабинета показана (C1) — ждём решение оператора
         # (`cabcreate:nocre:*`/`cabcreate_skip:nocre:*` ниже).
-        await callback.answer()
+        await screen.ack(callback)
         return
 
     await _continue_launch_without_creative(message, card, accounts)
-    await callback.answer()
+    await screen.ack(callback)
 
 
 async def _continue_launch_without_creative(
@@ -208,10 +226,10 @@ async def _continue_launch_without_creative(
     создан либо оператор выбрал вручную)."""
     usable = [item for item in accounts if item.is_usable]
     if not accounts:
-        await message.answer(_NO_CABINETS)
+        await screen.show(message, _NO_CABINETS)
         return
     if not usable:
-        await message.answer(_NO_LIVE_CABINETS)
+        await screen.show(message, _NO_LIVE_CABINETS)
         return
 
     if len(usable) == 1:
@@ -219,7 +237,8 @@ async def _continue_launch_without_creative(
         # его видимым, прежде чем что-либо уедет в ядро.
         await _show_launch_confirmation(message, card, usable[0])
     else:
-        await message.answer(
+        await screen.show(
+            message,
             _ASK_CABINET,
             reply_markup=ad_account_pick_keyboard(
                 [(item.id, f"{item.title} (id {item.external_id})") for item in usable],
@@ -235,15 +254,15 @@ async def confirm_cabinet_create_for_launch(callback: CallbackQuery) -> None:
     """Оператор подтвердил создание кабинета в сценарии без креатива (C1)."""
     brief_id = int((callback.data or "").rsplit(":", 1)[1])
     if not isinstance(callback.message, Message):
-        await callback.answer()
+        await screen.ack(callback)
         return
     message = callback.message
+    await screen.ack(callback)
 
     result = await create_cabinet_or_report(message, brief_id)
     if result is not None:
         card, accounts = result
         await _continue_launch_without_creative(message, card, accounts)
-    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("cabcreate_skip:nocre:"))
@@ -251,29 +270,29 @@ async def skip_cabinet_create_for_launch(callback: CallbackQuery) -> None:
     """Оператор отказался от автосоздания — выбираем кабинет вручную, как раньше."""
     brief_id = int((callback.data or "").rsplit(":", 1)[1])
     if not isinstance(callback.message, Message):
-        await callback.answer()
+        await screen.ack(callback)
         return
     message = callback.message
 
     try:
         card = await api_client.get_brief(brief_id)
     except BriefNotFound:
-        await message.answer(_NOT_FOUND)
-        await callback.answer()
+        await screen.show(message, _NOT_FOUND)
+        await screen.ack(callback)
         return
     except CoreUnavailable:
-        await message.answer(_UNAVAILABLE)
-        await callback.answer()
+        await screen.show(message, _UNAVAILABLE)
+        await screen.ack(callback)
         return
     try:
         accounts = await api_client.list_ad_accounts(client_id=card.client_id)
     except CoreUnavailable:
-        await message.answer(_UNAVAILABLE)
-        await callback.answer()
+        await screen.show(message, _UNAVAILABLE)
+        await screen.ack(callback)
         return
 
     await _continue_launch_without_creative(message, card, accounts)
-    await callback.answer()
+    await screen.ack(callback)
 
 
 @router.callback_query(F.data.startswith("adacc:nocre:"))
@@ -293,27 +312,27 @@ async def picked_cabinet_for_launch(callback: CallbackQuery) -> None:
         try:
             card = await api_client.get_brief(brief_id)
         except BriefNotFound:
-            await callback.message.answer(_NOT_FOUND)
-            await callback.answer()
+            await screen.show(callback.message, _NOT_FOUND)
+            await screen.ack(callback)
             return
         except CoreUnavailable:
-            await callback.message.answer(_UNAVAILABLE)
-            await callback.answer()
+            await screen.show(callback.message, _UNAVAILABLE)
+            await screen.ack(callback)
             return
         try:
             accounts = await api_client.list_ad_accounts(client_id=card.client_id)
         except CoreUnavailable:
-            await callback.message.answer(_UNAVAILABLE)
-            await callback.answer()
+            await screen.show(callback.message, _UNAVAILABLE)
+            await screen.ack(callback)
             return
         account = next((a for a in accounts if a.id == ad_account_id), None)
         if account is None:
             # Кабинет пропал из списка между показом клавиатуры и нажатием — редкая
             # гонка; переспрашиваем, а не гадаем с заглушкой в карточке подтверждения.
-            await callback.message.answer(_ASK_CABINET)
+            await screen.show(callback.message, _ASK_CABINET)
         else:
             await _show_launch_confirmation(callback.message, card, account)
-    await callback.answer()
+    await screen.ack(callback)
 
 
 @router.callback_query(F.data.startswith("nocre_confirm:"))
@@ -321,9 +340,9 @@ async def confirm_launch_without_creative(callback: CallbackQuery) -> None:
     """Оператор подтвердил карточку — только теперь запускаем кампанию без креатива."""
     parts = (callback.data or "").split(":")
     brief_id, ad_account_id = int(parts[1]), int(parts[2])
+    await screen.ack(callback)
     if isinstance(callback.message, Message):
         await _launch_and_report(callback.message, brief_id, ad_account_id)
-    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("nocre_relaunch:"))
@@ -332,17 +351,17 @@ async def relaunch_without_creative(callback: CallbackQuery) -> None:
     (задача 6) — повтор тем же кабинетом, с `allow_relaunch=True`."""
     parts = (callback.data or "").split(":")
     brief_id, ad_account_id = int(parts[1]), int(parts[2])
+    await screen.ack(callback)
     if isinstance(callback.message, Message):
         await _launch_and_report(callback.message, brief_id, ad_account_id, allow_relaunch=True)
-    await callback.answer()
 
 
 @router.callback_query(F.data == "nocre_cancel")
 async def cancel_launch_without_creative(callback: CallbackQuery) -> None:
     """Отменить запуск без креатива — в ядро ничего не уходит."""
     if isinstance(callback.message, Message):
-        await callback.message.answer("Отменено.")
-    await callback.answer()
+        await screen.show(callback.message, "Отменено.")
+    await screen.ack(callback)
 
 
 @router.callback_query(F.data.startswith("brief:"))
@@ -354,12 +373,12 @@ async def open_brief(callback: CallbackQuery, state: FSMContext) -> None:
         try:
             card = await api_client.get_brief(brief_id)
         except BriefNotFound:
-            await callback.message.answer(_NOT_FOUND)
+            await screen.show(callback.message, _NOT_FOUND)
         except CoreUnavailable:
-            await callback.message.answer(_UNAVAILABLE)
+            await screen.show(callback.message, _UNAVAILABLE)
         else:
             await _send_card(callback.message, card)
-    await callback.answer()
+    await screen.ack(callback)
 
 
 @router.callback_query(F.data.startswith("edit:"))
@@ -369,17 +388,29 @@ async def start_edit(callback: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(EditBrief.entering_edits)
     await state.update_data(brief_id=brief_id)
     if isinstance(callback.message, Message):
-        await callback.message.answer(_EDIT_PROMPT)
-    await callback.answer()
+        await screen.show(callback.message, _EDIT_PROMPT, back=f"brief:{brief_id}")
+    await screen.ack(callback)
 
 
-@router.message(StateFilter(EditBrief.entering_edits))
+@router.message(StateFilter(EditBrief.entering_edits), F.text)
 async def apply_edits(message: Message, state: FSMContext) -> None:
     """Применить правки `номер.значение`: перезаписать в БД и показать обновлённую карточку."""
-    parsed = parse_edits(message.text or "")
+    await _apply_edits(message, state, message.text or "")
+
+
+@router.callback_query(F.data == "edits_retry", StateFilter(EditBrief.entering_edits))
+async def retry_edits(callback: CallbackQuery, state: FSMContext) -> None:
+    """«Повторить» после сбоя ядра: те же правки, набирать заново не нужно."""
+    if isinstance(callback.message, Message):
+        await _apply_edits(callback.message, state, str((await state.get_data()).get("edits", "")))
+    await screen.ack(callback)
+
+
+async def _apply_edits(message: Message, state: FSMContext, text: str) -> None:
+    parsed = parse_edits(text)
     if parsed.is_empty():
         # Ни одной валидной правки — остаёмся в состоянии, просим переввести.
-        await message.answer(_EDIT_UNPARSED)
+        await screen.show(message, _EDIT_UNPARSED)
         return
 
     data = await state.get_data()
@@ -388,11 +419,15 @@ async def apply_edits(message: Message, state: FSMContext) -> None:
         card, unknown = await api_client.update_brief(brief_id, parsed.edits)
     except BriefNotFound:
         await state.clear()
-        await message.answer(_NOT_FOUND)
+        await screen.show(message, _NOT_FOUND)
         return
     except CoreUnavailable:
-        await state.clear()
-        await message.answer(_UNAVAILABLE)
+        await state.update_data(edits=text)
+        await screen.show(
+            message,
+            f"{_UNAVAILABLE}\n\nПравки сохранены, набирать заново не нужно:\n{text}",
+            buttons((screen.BTN_RETRY, "edits_retry")),
+        )
         return
 
     await state.clear()
@@ -401,7 +436,4 @@ async def apply_edits(message: Message, state: FSMContext) -> None:
         warnings.append("Не распознаны строки: " + "; ".join(parsed.invalid_lines))
     if unknown:
         warnings.append("Нет полей с номерами: " + ", ".join(str(n) for n in unknown))
-    text = _render_card(card)
-    if warnings:
-        text += "\n\n⚠️ " + "\n".join(warnings)
-    await message.answer(text, reply_markup=brief_card_keyboard(card.brief_id))
+    await _send_card(message, card, "\n\n⚠️ " + "\n".join(warnings) if warnings else "")

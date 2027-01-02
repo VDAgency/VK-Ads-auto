@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import contextlib
+import logging
 from html import escape as _escape
 from typing import Any
 
@@ -22,7 +23,7 @@ from services.goals import launch_goals
 from services.launch import balance_below_daily_budget, daily_budget_rub_from_amount
 from services.mapping import campaign_dates
 
-from bot import api_client
+from bot import api_client, screen
 from bot.access import OperatorOnly
 from bot.api_client import (
     AdAccountItem,
@@ -37,22 +38,26 @@ from bot.api_client import (
 from bot.keyboards import (
     ad_account_pick_keyboard,
     brief_card_keyboard,
+    buttons,
     cabinet_create_confirm_keyboard,
     creative_confirm_keyboard,
     hashtags_choice_keyboard,
     hashtags_skip_keyboard,
     launch_goal_keyboard,
+    launch_retry_keyboard,
     relaunch_confirm_keyboard,
     relaunch_confirm_keyboard_no_creative,
 )
 from bot.states import LaunchCampaign, UploadCreative
+
+logger = logging.getLogger(__name__)
 
 router = Router(name="creative")
 router.message.filter(OperatorOnly())
 router.callback_query.filter(OperatorOnly())
 
 _UNAVAILABLE = "Сервис временно недоступен, попробуйте позже."
-_NOT_FOUND = "Бриф не найден."
+_NOT_FOUND = "Анкета не найдена."
 # Лимит бота на скачивание файла из Telegram (getFile) — 20 МБ.
 _MAX_TG_BYTES = 20 * 1024 * 1024
 _ASK_MEDIA = "🖼 Пришлите фото или видео для рекламы (одним сообщением)."
@@ -66,6 +71,11 @@ _ASK_HASHTAGS_CHOICE = "Добавить хэштеги к тексту объя
 _ASK_HASHTAGS_INPUT = (
     "Пришлите хэштеги через пробел или запятую, например: кофе утро. «#» можно не ставить."
 )
+_IMAGE_AS_FILE = (
+    "⚠️ Картинка или видео пришли файлом, так VK их не примет. Отправьте ещё раз как фото или "
+    "видео: при отправке включите «Сжать изображение» или выберите снимок из галереи."
+)
+_LAUNCHING = "⏳ Запускаю рекламу. Это может занять несколько минут, дождитесь ответа."
 _TOO_BIG = "Файл больше 20 МБ — Telegram не даёт боту его скачать. Пришлите версию полегче."
 _ASK_CABINET = "В каком рекламном кабинете запускаем кампанию?"
 _NO_CABINETS = (
@@ -124,14 +134,16 @@ async def _relaunch_notice_text(brief_id: int) -> str:
         status = card.campaign_status
     status_ru = _CAMPAIGN_STATUS_RU.get(status or "", status) if status else None
     suffix = f" (статус: {status_ru})" if status_ru else ""
-    return f"⚠️ По этому брифу уже есть кампания{suffix}. Запустить ещё одну?"
+    return f"⚠️ По этой анкете уже есть кампания{suffix}. Запустить ещё одну?"
 
 
 async def _offer_relaunch(message: Message, brief_id: int) -> None:
     """409 `campaign_already_exists` в сценарии с креативом: показать статус
     существующей кампании и явно спросить, запускать ли ещё одну."""
-    await message.answer(
-        await _relaunch_notice_text(brief_id), reply_markup=relaunch_confirm_keyboard(brief_id)
+    await screen.show(
+        message,
+        await _relaunch_notice_text(brief_id),
+        reply_markup=relaunch_confirm_keyboard(brief_id),
     )
 
 
@@ -144,7 +156,8 @@ async def offer_relaunch_without_creative(
     вызывается из другого модуля хендлеров, как и
     `create_cabinet_or_report`/`offer_cabinet_creation`.
     """
-    await message.answer(
+    await screen.show(
+        message,
         await _relaunch_notice_text(brief_id),
         reply_markup=relaunch_confirm_keyboard_no_creative(brief_id, ad_account_id),
     )
@@ -172,12 +185,12 @@ _CABINET_CREATE_HINT = "Можно создать кабинет сейчас л
 # сыпалось бы на каждом запуске (ревью ветки: сегодня почти все кабинеты общие).
 _NO_TAX_ID_FOR_CABINET = (
     "ℹ️ У клиента не указан ИНН, поэтому отдельный кабинет пока не завести — так "
-    "требует закон о рекламе. Дособерите ИНН правкой брифа, тогда кабинет можно "
+    "требует закон о рекламе. Дособерите ИНН правкой анкеты, тогда кабинет можно "
     "будет создать автоматически. Пока продолжаем с общим кабинетом, если он есть."
 )
 _NO_NAME_FOR_CABINET = (
     "ℹ️ У клиента не указано имя или название — автоматически создать кабинет не "
-    "получится. Дособерите данные правкой брифа. Пока продолжаем с общим "
+    "получится. Дособерите данные правкой анкеты. Пока продолжаем с общим "
     "кабинетом, если он есть."
 )
 _CABINET_CREATED = "✅ Кабинет создан и подключён."
@@ -242,15 +255,17 @@ async def offer_cabinet_creation(message: Message, card: BriefCard, *, action: s
     if not card.cabinet_step_available or card.cabinet_step_own_cabinet_exists:
         return False
     if card.cabinet_step_blocked_reason == "missing_name":
-        await message.answer(_NO_NAME_FOR_CABINET)
+        screen.note(message, _NO_NAME_FOR_CABINET)
         return False
     if card.cabinet_step_blocked_reason == "missing_tax_id":
-        await message.answer(_NO_TAX_ID_FOR_CABINET)
+        screen.note(message, _NO_TAX_ID_FOR_CABINET)
         return False
-    await message.answer(
+    await screen.show(
+        message,
         render_cabinet_create_card(card),
         parse_mode="HTML",
         reply_markup=cabinet_create_confirm_keyboard(card.brief_id, action),
+        back=f"brief:{card.brief_id}",
     )
     return True
 
@@ -260,9 +275,8 @@ async def create_cabinet_or_report(
 ) -> tuple[BriefCard, list[AdAccountItem]] | None:
     """Оператор нажал «Создать кабинет» — попросить ядро завести его и вернуть
     свежие бриф + список кабинетов. `None` — не получилось, причина уже
-    показана оператору; вызывающая сторона ничего больше не делает (карточка
-    предложения остаётся в чате с кнопкой «Выбрать кабинет вручную» — повторное
-    нажатие никуда не делось).
+    показана оператору; вызывающая сторона ничего больше не делает («Назад» ведёт в
+    карточку анкеты, оттуда шаг можно пройти заново и выбрать кабинет вручную).
 
     Перед вызовом ядра бриф запрашивается заново, а «своего кабинета уже нет»
     перепроверяется через свежий `card.cabinet_step_own_cabinet_exists`
@@ -277,10 +291,10 @@ async def create_cabinet_or_report(
     try:
         card = await api_client.get_brief(brief_id)
     except BriefNotFound:
-        await message.answer(_NOT_FOUND)
+        await screen.show(message, _NOT_FOUND)
         return None
     except CoreUnavailable:
-        await message.answer(_UNAVAILABLE)
+        await screen.show(message, _UNAVAILABLE)
         return None
 
     # Данные брифа изменились между показом карточки и нажатием кнопки
@@ -290,42 +304,43 @@ async def create_cabinet_or_report(
     # бриф не перепроверяет (CLAUDE.md §1.3).
     if card.client_id is None or card.cabinet_step_blocked_reason is not None:
         if card.cabinet_step_blocked_reason == "missing_name":
-            await message.answer(_NO_NAME_FOR_CABINET)
+            await screen.show(message, _NO_NAME_FOR_CABINET)
         elif card.cabinet_step_blocked_reason == "missing_tax_id":
-            await message.answer(_NO_TAX_ID_FOR_CABINET)
+            await screen.show(message, _NO_TAX_ID_FOR_CABINET)
         else:
-            await message.answer(_UNAVAILABLE)
+            await screen.show(message, _UNAVAILABLE)
         return None
 
     try:
         precheck_accounts = await api_client.list_ad_accounts(client_id=card.client_id)
     except CoreUnavailable:
-        await message.answer(_UNAVAILABLE)
+        await screen.show(message, _UNAVAILABLE)
         return None
     if card.cabinet_step_own_cabinet_exists:
-        await message.answer(_CABINET_ALREADY_EXISTS)
+        screen.note(message, _CABINET_ALREADY_EXISTS)
         return card, precheck_accounts
 
+    await screen.busy(message, "⏳ Создаю рекламный кабинет, это займёт до минуты…")
     try:
         await api_client.create_agency_cabinet(
             card.client_id, card.client_name or "", _tax_id(card)
         )
     except AgencyCabinetRejected as exc:
-        await message.answer(f"❌ {exc.reason}")
+        await screen.show(message, f"❌ {exc.reason}")
         return None
     except CoreUnavailable:
-        await message.answer(_UNAVAILABLE)
+        await screen.show(message, _UNAVAILABLE)
         return None
 
-    await message.answer(_CABINET_CREATED)
+    screen.note(message, _CABINET_CREATED)
     try:
         fresh_card = await api_client.get_brief(brief_id)
         accounts = await api_client.list_ad_accounts(client_id=fresh_card.client_id)
     except BriefNotFound:
-        await message.answer(_NOT_FOUND)
+        await screen.show(message, _NOT_FOUND)
         return None
     except CoreUnavailable:
-        await message.answer(_UNAVAILABLE)
+        await screen.show(message, _UNAVAILABLE)
         return None
     return fresh_card, accounts
 
@@ -344,36 +359,36 @@ async def start_creative(callback: CallbackQuery, state: FSMContext) -> None:
     """
     brief_id = int((callback.data or "").split(":", 1)[1])
     if not isinstance(callback.message, Message):
-        await callback.answer()
+        await screen.ack(callback)
         return
     message = callback.message
 
     try:
         card = await api_client.get_brief(brief_id)
     except BriefNotFound:
-        await message.answer(_NOT_FOUND)
-        await callback.answer()
+        await screen.show(message, _NOT_FOUND)
+        await screen.ack(callback)
         return
     except CoreUnavailable:
-        await message.answer(_UNAVAILABLE)
-        await callback.answer()
+        await screen.show(message, _UNAVAILABLE)
+        await screen.ack(callback)
         return
 
     try:
         accounts = await api_client.list_ad_accounts(client_id=card.client_id)
     except CoreUnavailable:
-        await message.answer(_UNAVAILABLE)
-        await callback.answer()
+        await screen.show(message, _UNAVAILABLE)
+        await screen.ack(callback)
         return
 
     if await offer_cabinet_creation(message, card, action="creative"):
         # Карточка создания кабинета показана (C1) — ждём решение оператора
         # (`cabcreate:creative:*`/`cabcreate_skip:creative:*` ниже).
-        await callback.answer()
+        await screen.ack(callback)
         return
 
     await _continue_cabinet_choice(message, state, brief_id, card, accounts)
-    await callback.answer()
+    await screen.ack(callback)
 
 
 async def _continue_cabinet_choice(
@@ -387,10 +402,10 @@ async def _continue_cabinet_choice(
     обоих исходов шага C1 (кабинет создан либо оператор выбрал вручную)."""
     usable = [item for item in accounts if item.is_usable]
     if not accounts:
-        await message.answer(_NO_CABINETS)
+        await screen.show(message, _NO_CABINETS)
         return
     if not usable:
-        await message.answer(_NO_LIVE_CABINETS)
+        await screen.show(message, _NO_LIVE_CABINETS)
         return
 
     await state.set_state(LaunchCampaign.choosing_cabinet)
@@ -403,7 +418,8 @@ async def _continue_cabinet_choice(
         # оператор должен видеть, куда именно уедет кампания.
         await _ask_goal(message, state, brief_id, usable[0])
     else:
-        await message.answer(
+        await screen.show(
+            message,
             _ASK_CABINET,
             reply_markup=ad_account_pick_keyboard(
                 [(item.id, f"{item.title} (id {item.external_id})") for item in usable],
@@ -417,15 +433,15 @@ async def confirm_cabinet_create_for_creative(callback: CallbackQuery, state: FS
     """Оператор подтвердил создание кабинета в сценарии с креативом (C1)."""
     brief_id = int((callback.data or "").rsplit(":", 1)[1])
     if not isinstance(callback.message, Message):
-        await callback.answer()
+        await screen.ack(callback)
         return
     message = callback.message
+    await screen.ack(callback)
 
     result = await create_cabinet_or_report(message, brief_id)
     if result is not None:
         card, accounts = result
         await _continue_cabinet_choice(message, state, brief_id, card, accounts)
-    await callback.answer()
 
 
 @router.callback_query(F.data.startswith("cabcreate_skip:creative:"))
@@ -433,29 +449,29 @@ async def skip_cabinet_create_for_creative(callback: CallbackQuery, state: FSMCo
     """Оператор отказался от автосоздания — выбираем кабинет вручную, как раньше."""
     brief_id = int((callback.data or "").rsplit(":", 1)[1])
     if not isinstance(callback.message, Message):
-        await callback.answer()
+        await screen.ack(callback)
         return
     message = callback.message
 
     try:
         card = await api_client.get_brief(brief_id)
     except BriefNotFound:
-        await message.answer(_NOT_FOUND)
-        await callback.answer()
+        await screen.show(message, _NOT_FOUND)
+        await screen.ack(callback)
         return
     except CoreUnavailable:
-        await message.answer(_UNAVAILABLE)
-        await callback.answer()
+        await screen.show(message, _UNAVAILABLE)
+        await screen.ack(callback)
         return
     try:
         accounts = await api_client.list_ad_accounts(client_id=card.client_id)
     except CoreUnavailable:
-        await message.answer(_UNAVAILABLE)
-        await callback.answer()
+        await screen.show(message, _UNAVAILABLE)
+        await screen.ack(callback)
         return
 
     await _continue_cabinet_choice(message, state, brief_id, card, accounts)
-    await callback.answer()
+    await screen.ack(callback)
 
 
 async def _ask_goal(
@@ -485,10 +501,12 @@ async def _ask_goal(
         ad_account_client_name=account.client_name,
     )
     await state.set_state(LaunchCampaign.choosing_goal)
-    await message.answer(
+    await screen.show(
+        message,
         f"Кабинет: <b>{_escape(account.title)}</b>\n\nВыберите цель рекламы:",
         parse_mode="HTML",
         reply_markup=launch_goal_keyboard(brief_id, GOALS),
+        back=f"brief:{brief_id}",
     )
 
 
@@ -531,14 +549,14 @@ async def picked_cabinet(callback: CallbackQuery, state: FSMContext) -> None:
         try:
             accounts = await api_client.list_ad_accounts(client_id=data.get("client_id"))
         except CoreUnavailable:
-            await callback.message.answer(_UNAVAILABLE)
-            await callback.answer()
+            await screen.show(callback.message, _UNAVAILABLE)
+            await screen.ack(callback)
             return
         account = next(
             (a for a in accounts if a.id == ad_account_id), _fallback_account(ad_account_id)
         )
         await _ask_goal(callback.message, state, brief_id, account)
-    await callback.answer()
+    await screen.ack(callback)
 
 
 @router.callback_query(F.data == "goal:soon")
@@ -549,7 +567,8 @@ async def goal_not_ready(callback: CallbackQuery) -> None:
     текущей клавиатуры, но остаётся на будущее: следующая ещё не готовая цель
     снова попадёт сюда, а не будет молча подменена.
     """
-    await callback.answer(
+    await screen.ack(
+        callback,
         "Эта цель ещё не реализована. Сейчас доступны «Подписчики», "
         "«Сообщения в сообщество», «Заявки — лид-форма» и «Заявка через Senler».",
         show_alert=True,
@@ -564,8 +583,8 @@ async def picked_goal(callback: CallbackQuery, state: FSMContext) -> None:
     await state.update_data(goal=goal)
     await state.set_state(UploadCreative.waiting_media)
     if isinstance(callback.message, Message):
-        await callback.message.answer(_ASK_MEDIA)
-    await callback.answer()
+        await screen.show(callback.message, _ASK_MEDIA)
+    await screen.ack(callback)
 
 
 @router.message(StateFilter(UploadCreative.waiting_media))
@@ -580,16 +599,16 @@ async def got_media(message: Message, state: FSMContext) -> None:
         media_type, file_id = "video", video.file_id
         width, height, size = video.width, video.height, video.file_size or 0
     else:
-        await message.answer(_ASK_MEDIA)
+        await screen.show(message, _IMAGE_AS_FILE if message.document else _ASK_MEDIA)
         return
 
     if size > _MAX_TG_BYTES:
-        await message.answer(_TOO_BIG)
+        await screen.show(message, _TOO_BIG)
         return
 
     await state.update_data(file_id=file_id, media_type=media_type, width=width, height=height)
     await state.set_state(UploadCreative.waiting_description)
-    await message.answer(_ASK_DESCRIPTION)
+    await screen.show(message, _ASK_DESCRIPTION)
 
 
 def _split_description(text: str) -> tuple[str, str]:
@@ -647,7 +666,7 @@ def _binding_line(account: AdAccountItem) -> str:
 
 
 _BALANCE_WARNING = (
-    "⚠️ Баланс меньше дневного бюджета из брифа — это не сбой, а повод пополнить "
+    "⚠️ Баланс меньше дневного бюджета из анкеты — это не сбой, а повод пополнить "
     "кабинет. Пополнить может только сам агентский аккаунт в интерфейсе VK, не "
     "менеджер. На запуск это не влияет — решение за вами."
 )
@@ -692,7 +711,7 @@ def _term_line(card: BriefCard) -> str:
     _, end = campaign_dates(term_days)
     if end is None:
         return (
-            "⚠️ Срок не распознан. Запуск будет отклонён. Впишите срок в бриф, "
+            "⚠️ Срок не распознан. Запуск будет отклонён. Впишите срок в анкету, "
             "например «2 недели» или «10 дней»."
         )
     line = f"📅 Последний день рекламы: {end:%d.%m.%Y} включительно"
@@ -808,14 +827,14 @@ def _account_from_state(data: dict[str, Any]) -> AdAccountItem:
     )
 
 
-@router.message(StateFilter(UploadCreative.waiting_description))
+@router.message(StateFilter(UploadCreative.waiting_description), F.text)
 async def got_description(message: Message, state: FSMContext) -> None:
     """Принять описание и спросить про хэштеги (Task 5), прежде чем показать
     карточку подтверждения запуска (Т3)."""
     title, body = _split_description(message.text or "")
     await state.update_data(title=title, body=body)
     await state.set_state(UploadCreative.waiting_hashtags_choice)
-    await message.answer(_ASK_HASHTAGS_CHOICE, reply_markup=hashtags_choice_keyboard())
+    await screen.show(message, _ASK_HASHTAGS_CHOICE, reply_markup=hashtags_choice_keyboard())
 
 
 @router.callback_query(
@@ -825,8 +844,10 @@ async def ask_hashtags(callback: CallbackQuery, state: FSMContext) -> None:
     """Оператор решил добавить хэштеги — попросить строку."""
     await state.set_state(UploadCreative.waiting_hashtags)
     if isinstance(callback.message, Message):
-        await callback.message.answer(_ASK_HASHTAGS_INPUT, reply_markup=hashtags_skip_keyboard())
-    await callback.answer()
+        await screen.show(
+            callback.message, _ASK_HASHTAGS_INPUT, reply_markup=hashtags_skip_keyboard()
+        )
+    await screen.ack(callback)
 
 
 @router.callback_query(
@@ -839,10 +860,10 @@ async def skip_hashtags(callback: CallbackQuery, state: FSMContext) -> None:
     await state.update_data(hashtags=None)
     if isinstance(callback.message, Message):
         await _show_launch_confirmation(callback.message, state)
-    await callback.answer()
+    await screen.ack(callback)
 
 
-@router.message(StateFilter(UploadCreative.waiting_hashtags))
+@router.message(StateFilter(UploadCreative.waiting_hashtags), F.text)
 async def got_hashtags(message: Message, state: FSMContext) -> None:
     """Принять строку хэштегов как есть — нормализация только на стороне ядра."""
     await state.update_data(hashtags=message.text or "")
@@ -863,12 +884,15 @@ async def _show_launch_confirmation(message: Message, state: FSMContext) -> None
         card = await api_client.get_brief(brief_id)
     except BriefNotFound:
         await state.clear()
-        await message.answer(_NOT_FOUND)
+        await screen.show(message, _NOT_FOUND)
         return
     except CoreUnavailable:
-        # Не сбрасываем состояние: описание и хэштеги уже приняты, оператор
-        # может просто повторить действие, когда ядро отзовётся.
-        await message.answer(_UNAVAILABLE)
+        # Не сбрасываем состояние: описание и хэштеги уже приняты.
+        await screen.show(
+            message,
+            f"{_UNAVAILABLE}\n\nОписание и хэштеги сохранены.",
+            buttons((screen.BTN_RETRY, "creative_review"), ("Без хэштегов", "hashtags_skip")),
+        )
         return
 
     account = _account_from_state(data)
@@ -889,9 +913,20 @@ async def _show_launch_confirmation(message: Message, state: FSMContext) -> None
         lines.append(f"Хэштеги: {_escape(str(hashtags))}")
     lines.append("")
     lines.append("Отправка запустит подготовку рекламной кампании.")
-    await message.answer(
-        "\n".join(lines), parse_mode="HTML", reply_markup=creative_confirm_keyboard()
+    await screen.show(
+        message, "\n".join(lines), parse_mode="HTML", reply_markup=creative_confirm_keyboard()
     )
+
+
+@router.callback_query(
+    F.data == "creative_review",
+    StateFilter(UploadCreative.waiting_hashtags_choice, UploadCreative.waiting_hashtags),
+)
+async def review_again(callback: CallbackQuery, state: FSMContext) -> None:
+    """«Повторить» после сбоя ядра: карточка подтверждения с уже введёнными данными."""
+    if isinstance(callback.message, Message):
+        await _show_launch_confirmation(callback.message, state)
+    await screen.ack(callback)
 
 
 @router.callback_query(F.data == "creative_cancel")
@@ -899,8 +934,13 @@ async def cancel_creative(callback: CallbackQuery, state: FSMContext) -> None:
     """Отменить загрузку креатива."""
     await state.clear()
     if isinstance(callback.message, Message):
-        await callback.message.answer("Отменено.")
-    await callback.answer()
+        await screen.show(callback.message, "Отменено.")
+    await screen.ack(callback)
+
+
+# Карточку подтверждения показывают эти два шага. Без фильтра старая кнопка запуска
+# попадала сюда с пустым состоянием и падала на KeyError.
+_CONFIRMING = StateFilter(UploadCreative.waiting_hashtags_choice, UploadCreative.waiting_hashtags)
 
 
 async def _upload_creative_from_state(
@@ -914,10 +954,22 @@ async def _upload_creative_from_state(
     отправить ещё раз с `allow_relaunch=True`, не прося оператора набрать их снова.
     """
     data = await state.get_data()
-    buffer = await bot.download(data["file_id"])
+    await screen.busy(message, _LAUNCHING)
+    try:
+        buffer = await bot.download(data["file_id"])
+    except Exception as exc:  # noqa: BLE001 — сеть aiohttp бросает свои исключения
+        # Только тип: в тексте ошибки бывает адрес файла с токеном бота.
+        logger.warning("creative: media download failed: %s", type(exc).__name__)
+        await screen.show(
+            message,
+            "⚠️ Не смог скачать файл из Telegram, реклама не запущена.\n\n"
+            "Материалы и описание сохранены.",
+            launch_retry_keyboard("creative_send", "creative_cancel"),
+        )
+        return
     if buffer is None:
         await state.clear()
-        await message.answer(_TOO_BIG)
+        await screen.show(message, _TOO_BIG)
         return
     media_b64 = base64.b64encode(buffer.read()).decode("ascii")
 
@@ -938,39 +990,45 @@ async def _upload_creative_from_state(
         )
     except BriefNotFound:
         await state.clear()
-        await message.answer(_NOT_FOUND)
+        await screen.show(message, _NOT_FOUND)
     except HashtagRejected as exc:
         # Не сбрасываем весь сценарий: медиа и описание уже приняты, возвращаем
         # оператора именно к вводу хэштегов (Task 5, ambiguities resolved).
         await state.set_state(UploadCreative.waiting_hashtags)
-        await message.answer(f"⚠️ {exc.reason}", reply_markup=hashtags_skip_keyboard())
+        await screen.show(message, f"⚠️ {exc.reason}", reply_markup=hashtags_skip_keyboard())
     except CampaignAlreadyExists:
         # Состояние НЕ сбрасываем: тот же креатив/описание понадобится для
         # повтора («Запустить ещё одну» → `relaunch_creative` ниже).
         await _offer_relaunch(message, brief_id)
     except CreativeRejected as exc:
         await state.clear()
-        await message.answer(f"⚠️ {exc.reason}")
+        await screen.show(message, f"⚠️ {exc.reason}")
     except CoreUnavailable:
-        await state.clear()
-        await message.answer(_UNAVAILABLE)
+        # Ответ мог потеряться уже после создания кампании, поэтому повтор всегда без
+        # `allow_relaunch`: ядро само спросит, нужна ли ещё одна.
+        await screen.show(
+            message,
+            f"{_UNAVAILABLE}\n\nМатериалы и описание сохранены.",
+            launch_retry_keyboard("creative_send", "creative_cancel"),
+        )
     else:
+        # Сначала результат: сбой хранилища не должен его скрыть.
+        await screen.show(message, result.message, reply_markup=brief_card_keyboard(brief_id))
         await state.clear()
-        await message.answer(result.message, reply_markup=brief_card_keyboard(brief_id))
 
 
-@router.callback_query(F.data == "creative_send")
+@router.callback_query(F.data == "creative_send", _CONFIRMING)
 async def send_creative(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
     """Первая отправка креатива — без подтверждённого повторного запуска."""
+    await screen.ack(callback)
     if isinstance(callback.message, Message):
         await _upload_creative_from_state(callback.message, state, bot, allow_relaunch=False)
-    await callback.answer()
 
 
-@router.callback_query(F.data.startswith("creative_relaunch:"))
+@router.callback_query(F.data.startswith("creative_relaunch:"), _CONFIRMING)
 async def relaunch_creative(callback: CallbackQuery, state: FSMContext, bot: Bot) -> None:
     """Оператор подтвердил «Запустить ещё одну» после 409 `campaign_already_exists`
     (задача 6) — повтор тем же креативом/описанием из FSM, с `allow_relaunch=True`."""
+    await screen.ack(callback)
     if isinstance(callback.message, Message):
         await _upload_creative_from_state(callback.message, state, bot, allow_relaunch=True)
-    await callback.answer()

@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from bot import step_secrets
 from bot.api_client import KotbotAuthError, KotbotAuthResult, KotbotUnavailable
 from bot.handlers import link_kotbot
 from bot.keyboards import kotbot_strategy_keyboard
@@ -125,6 +126,8 @@ def test_mock_mode_full_flow_no_network(monkeypatch: pytest.MonkeyPatch) -> None
     login_msg = _FakeMessage("ops@example.com")
     asyncio.run(link_kotbot.enter_login(login_msg, state))
     assert state.state == LinkKotbot.entering_password
+    assert login_msg.deleted
+    assert state.data == {"strategy": "email"}  # логин в состояние (Redis) не попал
 
     password_msg = _FakeMessage("p@ssw0rd")
     asyncio.run(link_kotbot.enter_password(password_msg, state))
@@ -148,7 +151,7 @@ def test_choose_vk_strategy_prompts_login(monkeypatch: pytest.MonkeyPatch) -> No
 
     assert state.data["strategy"] == "vk"
     assert state.state == LinkKotbot.entering_login
-    assert any("VK" in e for e in screen.edits)
+    assert any("VK" in e for e in screen.answers)
 
 
 def test_cancel_clears_state(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -160,7 +163,7 @@ def test_cancel_clears_state(monkeypatch: pytest.MonkeyPatch) -> None:
     asyncio.run(link_kotbot.choose_strategy(_FakeCallback("kotbot:cancel", screen), state))
 
     assert state.state is None
-    assert any("Отменено" in e for e in screen.edits)
+    assert any("Отменено" in e for e in screen.answers)
 
 
 def test_unknown_strategy_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -180,7 +183,8 @@ def test_unknown_strategy_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
 def _password_state(strategy: str = "email") -> _FakeState:
     state = _FakeState()
     state.state = LinkKotbot.entering_password
-    state.data = {"strategy": strategy, "login": "ops@example.com"}
+    state.data = {"strategy": strategy}
+    step_secrets.put(_OPERATOR_ID, login="ops@example.com")
     return state
 
 
@@ -215,7 +219,7 @@ def test_code_required_moves_to_code_step(monkeypatch: pytest.MonkeyPatch) -> No
     asyncio.run(link_kotbot.enter_password(message, state))
 
     assert state.state == LinkKotbot.entering_code
-    assert state.data["attempt_id"] == "att-1"
+    assert step_secrets.get(_OPERATOR_ID) == {"attempt_id": "att-1"}
     assert any("код" in a.lower() for a in message.answers)
     assert any("удалим" in a for a in message.answers)
 
@@ -223,7 +227,8 @@ def test_code_required_moves_to_code_step(monkeypatch: pytest.MonkeyPatch) -> No
 def _code_state() -> _FakeState:
     state = _FakeState()
     state.state = LinkKotbot.entering_code
-    state.data = {"strategy": "email", "login": "ops@example.com", "attempt_id": "att-1"}
+    state.data = {"strategy": "email"}
+    step_secrets.put(_OPERATOR_ID, attempt_id="att-1")
     return state
 
 
@@ -242,6 +247,19 @@ def test_code_deleted_and_submitted(monkeypatch: pytest.MonkeyPatch) -> None:
     assert message.deleted
     assert captured == {"attempt_id": "att-1", "code": "123456"}
     assert any("подключён" in a for a in message.answers)
+    assert state.state is None
+
+
+@pytest.mark.parametrize("step", [link_kotbot.enter_password, link_kotbot.enter_code])
+def test_step_lost_after_restart_is_explained(monkeypatch: pytest.MonkeyPatch, step: Any) -> None:
+    """Состояние пережило перезапуск, секреты нет: в сервис с пустым логином не идём."""
+    _configured(monkeypatch, True)
+    state = _password_state()
+    step_secrets.drop(_OPERATOR_ID)
+    message = _FakeMessage("value")
+    asyncio.run(step(message, state))
+
+    assert message.answers == [step_secrets.LOST]
     assert state.state is None
 
 
