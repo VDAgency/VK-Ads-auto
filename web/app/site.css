@@ -1,0 +1,426 @@
+/* ==========================================================================
+   site.css — страницы публичного сайта поверх landing.css: меню, подвал,
+   услуги, кейсы, документы. Значения приходят из tokens.css.
+   ========================================================================== */
+
+/* --- Шапка: одна навигация, на узком экране раскрывается кнопкой --------- */
+.st-nav {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-inline: auto;
+}
+.st-nav__link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  padding-inline: var(--space-3);
+  font-size: var(--fs-sm);
+  font-weight: 500;
+  color: var(--muted);
+  text-decoration: none;
+  white-space: nowrap;
+  border-radius: var(--radius-sm);
+  transition: color var(--dur) var(--ease-out);
+}
+.st-nav__link[aria-current="page"] {
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-decoration-thickness: 2px;
+  text-underline-offset: 0.5rem;
+}
+.st-nav__cta,
+.st-burger {
+  display: none;
+}
+.st-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.st-actions__cta {
+  white-space: nowrap;
+}
+.st-burger {
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  margin-right: calc(-1 * var(--space-2));
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+}
+@media (hover: hover) and (pointer: fine) {
+  .st-nav__link:hover {
+    color: var(--accent);
+  }
+  .st-burger:hover {
+    background: var(--surface-sunk);
+  }
+}
+
+/* --- Заголовок страницы -------------------------------------------------- */
+.st-head {
+  padding-block: var(--space-16) var(--space-10);
+}
+.st-head h1 {
+  max-width: 20ch;
+  margin-bottom: var(--space-4);
+}
+.st-head .lp-sub {
+  max-width: 60ch;
+}
+.st-tight {
+  padding-top: var(--space-4);
+}
+.st-after-head {
+  padding-bottom: var(--space-20);
+}
+
+/* --- Оглавление услуг ---------------------------------------------------- */
+.st-index {
+  padding-bottom: var(--space-12);
+}
+.st-index ul {
+  columns: 2;
+  column-gap: var(--space-12);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.st-index li {
+  break-inside: avoid;
+}
+.st-index a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  font-weight: 500;
+}
+
+/* --- Строки «заголовок слева, подробности справа»: услуги и кейсы -------- */
+.st-rows {
+  padding-bottom: var(--space-20);
+}
+.st-row {
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.4fr);
+  gap: var(--space-6) var(--space-12);
+  padding-block: var(--space-12);
+  border-top: 1px solid var(--line);
+  scroll-margin-top: 4rem;
+}
+.st-row__head h2 {
+  margin: 0;
+  font-size: var(--fs-2xl);
+}
+.st-row__head p {
+  margin: var(--space-3) 0 0;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+.st-facts {
+  display: grid;
+  gap: var(--space-6);
+  margin: 0;
+}
+.st-facts dt {
+  margin-bottom: var(--space-1);
+  font-weight: 600;
+}
+.st-facts dd {
+  margin: 0;
+  max-width: 62ch;
+  color: var(--muted);
+  text-wrap: pretty;
+}
+
+/* Один вид списка на весь сайт: маркер в цвет акцента. */
+.st-facts ul,
+.st-list {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding-left: 1.15em;
+}
+.st-facts li::marker,
+.st-list li::marker {
+  color: var(--accent);
+}
+
+/* --- Кейс ---------------------------------------------------------------- */
+.st-case p {
+  max-width: 62ch;
+  text-wrap: pretty;
+}
+.st-case p:last-child {
+  margin-bottom: 0;
+}
+.st-figures {
+  margin: var(--space-6) 0;
+  border-top: 1px solid var(--line);
+}
+.st-figures div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding-block: var(--space-3);
+  border-bottom: 1px solid var(--line);
+}
+.st-figures dt {
+  color: var(--muted);
+}
+.st-figures dd {
+  margin: 0;
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+.st-case__limits {
+  padding: var(--space-4) var(--space-5);
+  background: var(--surface-sunk);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+
+/* --- Ролики. Рамка вертикальная: отзывы снимают на телефон --------------- */
+.st-videos {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: var(--space-6);
+  margin: 0 0 var(--space-10);
+  padding: 0;
+  list-style: none;
+}
+.st-videos figure {
+  margin: 0;
+}
+.st-videos video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 9 / 16;
+  max-height: 32rem;
+  object-fit: contain;
+  background: var(--ink-surface);
+  border-radius: var(--radius-lg);
+}
+.st-videos figcaption {
+  margin-top: var(--space-3);
+  font-weight: 500;
+}
+.st-single {
+  max-width: 32rem;
+}
+
+/* --- Пары «термин и пояснение», две колонки ------------------------------ */
+.st-pairs,
+.st-split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-8) var(--space-12);
+  margin: 0;
+}
+.st-pairs dt {
+  margin-bottom: var(--space-1);
+  font-size: var(--fs-lg);
+  font-weight: 600;
+}
+.st-pairs dd {
+  margin: 0;
+  max-width: 48ch;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.st-split p {
+  margin: 0;
+  max-width: 52ch;
+}
+
+/* --- Услуги на главной --------------------------------------------------- */
+.st-menu {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+.st-menu a {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-1) var(--space-8);
+  align-items: baseline;
+  padding-block: var(--space-4);
+  border-bottom: 1px solid var(--line);
+  color: var(--ink);
+  text-decoration: none;
+}
+.st-menu strong {
+  font-weight: 600;
+  transition: color var(--dur) var(--ease-out);
+}
+.st-menu span {
+  color: var(--muted);
+}
+@media (hover: hover) and (pointer: fine) {
+  .st-menu a:hover strong {
+    color: var(--accent);
+  }
+}
+.st-more {
+  margin: var(--space-10) 0 0;
+  font-weight: 500;
+}
+
+/* --- Текст и документы --------------------------------------------------- */
+.st-step__title {
+  margin: 0 0 var(--space-2);
+  font-size: var(--fs-xl);
+}
+.st-top {
+  align-items: start;
+}
+.st-prose > * {
+  max-width: 68ch;
+}
+.st-prose h2 {
+  margin-bottom: var(--space-4);
+}
+.st-prose .st-list {
+  margin-bottom: var(--space-4);
+}
+.st-doc {
+  padding-bottom: var(--space-20);
+}
+.st-doc h2 {
+  margin-top: var(--space-10);
+  font-size: var(--fs-xl);
+}
+.st-doc p,
+.st-doc li {
+  overflow-wrap: anywhere;
+}
+.st-clarify {
+  background: transparent;
+  color: var(--warn);
+  font-weight: 600;
+}
+
+/* --- Подвал -------------------------------------------------------------- */
+.st-footer {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+  gap: var(--space-8);
+  padding-bottom: var(--space-8);
+}
+.st-footer .lp-brand {
+  justify-self: start;
+}
+.st-footer__title {
+  margin: 0 0 var(--space-2);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--on-ink);
+}
+.st-footer ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.st-footer li a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.5rem;
+  font-size: var(--fs-sm);
+  color: var(--on-ink-muted);
+  text-decoration: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .st-footer li a:hover {
+    color: var(--on-ink);
+  }
+}
+.st-footer + .lp-footer__legal {
+  border-top: 1px solid rgba(251, 250, 248, 0.12);
+}
+
+/* --- Адаптив ------------------------------------------------------------- */
+@media (max-width: 60rem) {
+  .st-burger {
+    display: grid;
+    order: 1;
+  }
+  .st-actions {
+    margin-left: auto;
+  }
+  .st-nav {
+    display: none;
+    position: absolute;
+    top: 100%;
+    inset-inline: 0;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    max-height: calc(100dvh - 4rem);
+    overflow-y: auto;
+    padding: var(--space-2) var(--space-5) var(--space-6);
+    background: var(--paper);
+    border-bottom: 1px solid var(--line);
+    box-shadow: var(--shadow-lift);
+  }
+  .st-nav.is-open {
+    display: flex;
+  }
+  .st-nav__link {
+    min-height: 3.25rem;
+    padding-inline: 0;
+    font-size: var(--fs-lg);
+    color: var(--ink);
+    border-bottom: 1px solid var(--line);
+    border-radius: 0;
+  }
+  .st-row {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 40rem) {
+  .st-actions__cta {
+    display: none;
+  }
+  .st-nav__cta {
+    display: flex;
+    margin-top: var(--space-5);
+  }
+  .st-head {
+    padding-block: var(--space-10) var(--space-8);
+  }
+  .st-head h1 {
+    font-size: 2rem;
+  }
+  .st-index ul {
+    columns: 1;
+  }
+  .st-row {
+    padding-block: var(--space-10);
+  }
+  .st-row__head h2 {
+    font-size: 1.5rem;
+  }
+  .st-pairs,
+  .st-split {
+    grid-template-columns: 1fr;
+  }
+  .st-menu a {
+    grid-template-columns: 1fr;
+  }
+  .st-footer {
+    grid-template-columns: 1fr;
+  }
+}

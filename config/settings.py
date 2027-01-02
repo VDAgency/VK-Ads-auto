@@ -8,7 +8,7 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Annotated, Self
 
-from pydantic import SecretStr, field_validator, model_validator
+from pydantic import SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 # Короче — подбираемо; дефолт ниже (22 символа) под этот порог тоже не проходит.
@@ -84,6 +84,12 @@ class Settings(BaseSettings):
     # Каталог хранения загруженных креативов (persistent volume РФ-сервера).
     creatives_dir: str = "/data/creatives"
 
+    # Ролики-отзывы сайта и `reviews.json` (том только для чтения, infra/SITE_MEDIA.md).
+    site_media_dir: str = "/data/site-media"
+    # Опубликованы ли на сайте документы и данные исполнителя. Тот же флаг читает
+    # сборка фронта (web/lib/legal.ts): расходиться они не должны.
+    site_legal_published: bool = False
+
     # Userbot (Telethon-сервис доставки в Telegram) — см. spec 2026-07-13 §6.
     # Пустой BASE_URL = сервис не сконфигурирован; адаптер вернёт userbot_unreachable.
     # Остальные USERBOT_-переменные читает сам сервис (userbot/config.py), не ядро.
@@ -122,6 +128,14 @@ class Settings(BaseSettings):
     smtp_support_user: str = ""
     smtp_support_password: SecretStr = SecretStr("")
     smtp_support_from_name: str = "VK Ads Auto"
+
+    @field_validator("site_legal_published", "site_media_dir", mode="before")
+    @classmethod
+    def _blank_means_default(cls, value: object, info: ValidationInfo) -> object:
+        """Пустая строка в `.env` — то же, что не заданная переменная, а не падение ядра."""
+        if isinstance(value, str):
+            return value.strip() or cls.model_fields[str(info.field_name)].default
+        return value
 
     @field_validator("operator_telegram_ids", mode="before")
     @classmethod

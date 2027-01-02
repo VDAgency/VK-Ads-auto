@@ -1,17 +1,18 @@
-import type { Metadata } from "next";
 import Link from "next/link";
 
-import { LoginModal } from "@/components/LoginModal";
 import { ScrollReveal } from "@/components/ScrollReveal";
-import { legalEntity } from "@/lib/legal";
+import { LinkCard } from "@/components/site/LinkCard";
+import { SitePage } from "@/components/site/SitePage";
+import { StartBlock } from "@/components/site/StartBlock";
+import { CASES_ARTICLE, casesPublished } from "@/lib/cases";
+import { SERVICES } from "@/lib/services";
+import { publicPage, REVIEWS_CHANNEL } from "@/lib/site";
 
-import "./landing.css";
-
-export const metadata: Metadata = {
-  title: "Реклама ВКонтакте для новых подписчиков — Ads·auto",
-  description:
-    "Ответьте на простые вопросы анкеты — мы сами настроим рекламу ВКонтакте, специалист проверит её и запустит. Как идёт реклама, видно в личном кабинете.",
-};
+export const metadata = publicPage(
+  "/",
+  "Реклама ВКонтакте для новых подписчиков",
+  "Ответьте на простые вопросы анкеты. Мы сами настроим рекламу ВКонтакте, специалист проверит её и запустит. Как идёт реклама, видно в личном кабинете.",
+);
 
 /**
  * Специалист, который проверяет и запускает рекламу. Ссылки — только на
@@ -24,15 +25,14 @@ const SPECIALIST = {
   name: "Анастасия Жук",
   role: "Таргетолог",
   links: [
+    casesPublished()
+      ? { href: "/keisy", title: "Кейсы с цифрами", note: "Реклама ВКонтакте в разных нишах" }
+      : { href: CASES_ARTICLE, title: "Кейсы в разных нишах", note: "Статья ВКонтакте" },
+    { href: "/ob-agentstve", title: "Об агентстве", note: "Что делает сервис, а что человек" },
     {
-      href: "https://vk.ru/@target_vk_zhuk-moi-keisy",
-      title: "Кейсы в разных нишах",
-      where: "Статья ВКонтакте",
-    },
-    {
-      href: "https://t.me/zhuk_nastya_otzyvy",
+      href: REVIEWS_CHANNEL,
       title: "Отзывы учеников её курса",
-      where: "Канал в Telegram, курс для таргетологов",
+      note: "Канал в Telegram, курс для таргетологов",
     },
   ],
 };
@@ -145,7 +145,7 @@ const FAQ = [
   },
   {
     q: "Нужно ли самому создавать рекламный кабинет ВКонтакте?",
-    a: "Нет. Мы сами всё создадим и настроим, вам ничего регистрировать не нужно. Если всё же хотите сделать это сами, ниже есть простая пошаговая инструкция.",
+    a: "Разбираться в одиночку не придётся: рекламный кабинет поможем подключить или заведём вместе с вами. Если хотите сделать это сами, ниже есть простая пошаговая инструкция.",
   },
   {
     q: "Что можно рекламировать?",
@@ -160,6 +160,10 @@ const FAQ = [
     a: "Да, до запуска рекламы. Скажите специалисту, что поменять. Например: «Вместо Москвы поставьте Казань».",
   },
   {
+    q: "Сколько это стоит?",
+    a: "Отдельно оплачивается работа специалиста, отдельно рекламный бюджет, который вы выбираете сами. Сумму за работу специалист называет до начала. Подробнее на странице «Как работаем».",
+  },
+  {
     q: "Кто следит за рекламой?",
     a: "Настройки готовит сервис, а перед запуском всё проверяет живой специалист. Решение о запуске принимает человек.",
   },
@@ -169,52 +173,10 @@ const FAQ = [
   },
 ];
 
-function ExternalIcon() {
-  return (
-    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" aria-hidden="true">
-      <path
-        d="M14 5h5v5M19 5l-8 8M18 14v4a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h4"
-        stroke="currentColor"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  );
-}
-
 export default function Landing() {
-  const entity = legalEntity();
-
   return (
     <>
-      <a className="skip-link" href="#main">
-        Перейти к содержимому
-      </a>
-
-      <header className="lp-header">
-        <div className="lp-container lp-header__inner">
-          <Link className="lp-brand" href="/">
-            Ads<span className="lp-brand__dot">·</span>auto
-          </Link>
-          <nav className="lp-nav" aria-label="Основная навигация">
-            <a className="lp-nav__link" href="#how">
-              Как это работает
-            </a>
-            <a className="lp-nav__link" href="#faq">
-              Вопросы
-            </a>
-            <a className="lp-nav__login" href="/cabinet.html" data-open-login>
-              Вход
-            </a>
-            <a className="btn btn--primary lp-nav__cta" href="#start">
-              Заполнить анкету
-            </a>
-          </nav>
-        </div>
-      </header>
-
-      <main id="main">
+      <SitePage current="/">
         <section className="lp-hero">
           <div className="lp-container lp-hero__inner">
             <div className="lp-hero__copy">
@@ -277,10 +239,31 @@ export default function Landing() {
                 </li>
               ))}
             </ol>
+            <p className="st-more reveal">
+              <Link href="/kak-rabotaem">Подробнее о шагах, цене и оплате</Link>
+            </p>
           </div>
         </section>
 
-        <section className="lp-section lp-section--sunk">
+        <section className="lp-section lp-section--sunk" id="services">
+          <div className="lp-container">
+            <div className="lp-head reveal">
+              <h2>Что можно заказать</h2>
+            </div>
+            <ul className="st-menu reveal">
+              {SERVICES.map((service) => (
+                <li key={service.id}>
+                  <Link href={`/uslugi#${service.id}`}>
+                    <strong>{service.title}</strong>
+                    <span>{service.short}</span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </section>
+
+        <section className="lp-section">
           <div className="lp-container">
             <div className="lp-head reveal">
               <h2>Просто и без сложных настроек</h2>
@@ -300,7 +283,7 @@ export default function Landing() {
           </div>
         </section>
 
-        <section className="lp-section" id="specialist">
+        <section className="lp-section lp-section--sunk" id="specialist">
           <div className="lp-container lp-person reveal">
             <div className="lp-person__copy">
               <span className="lp-kicker">Кто проверяет рекламу</span>
@@ -317,26 +300,14 @@ export default function Landing() {
             <ul className="lp-person__links">
               {SPECIALIST.links.map((link) => (
                 <li key={link.href}>
-                  <a
-                    className="lp-person__link"
-                    href={link.href}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                  >
-                    <span>
-                      <strong>{link.title}</strong>
-                      <small>{link.where}</small>
-                    </span>
-                    <ExternalIcon />
-                    <span className="sr-only"> (откроется в новой вкладке)</span>
-                  </a>
+                  <LinkCard {...link} />
                 </li>
               ))}
             </ul>
           </div>
         </section>
 
-        <section className="lp-section lp-section--sunk" id="faq">
+        <section className="lp-section" id="faq">
           <div className="lp-container lp-container--narrow">
             <div className="lp-head reveal">
               <h2>Частые вопросы</h2>
@@ -371,61 +342,8 @@ export default function Landing() {
           </div>
         </section>
 
-        <section className="lp-final" id="start">
-          <div className="lp-container">
-            <div className="lp-final__card reveal">
-              <h2>С чего начнём?</h2>
-              <p>Понадобятся ссылка на то, что вы хотите рекламировать, ваши контакты и ИНН.</p>
-              <div className="lp-final__row">
-                <a className="btn btn--primary lp-cta" href="/brief-individual.html">
-                  <span>
-                    Я частное лицо
-                    <small>Личная страница или сообщество</small>
-                  </span>
-                </a>
-                <a className="btn lp-cta" href="/brief-community.html">
-                  <span>
-                    У меня бизнес
-                    <small>ИП, ООО, самозанятый</small>
-                  </span>
-                </a>
-              </div>
-              <p className="lp-final__note">
-                Хотите сами создать рекламный кабинет ВКонтакте?{" "}
-                <a href="/instrukciya-vk-cabinet.html">Вот простая инструкция</a>.
-              </p>
-            </div>
-          </div>
-        </section>
-      </main>
-
-      <footer className="lp-footer">
-        <div className="lp-container lp-footer__inner">
-          <Link className="lp-brand lp-brand--footer" href="/">
-            Ads<span className="lp-brand__dot">·</span>auto
-          </Link>
-          <nav className="lp-footer__links" aria-label="Ссылки в подвале">
-            <a href="/brief-individual.html">Реклама для частных лиц</a>
-            <a href="/brief-community.html">Реклама для бизнеса</a>
-            <a href="/instrukciya-vk-cabinet.html">Как создать кабинет</a>
-            <a href="#faq">Вопросы</a>
-            <a href="/admin.html">Вход для администратора</a>
-          </nav>
-        </div>
-        <div className="lp-container lp-footer__legal">
-          <p>Независимый сервис. Не связан с компанией VK и не является её продуктом.</p>
-          {entity ? (
-            <p className="lp-footer__entity">
-              {entity.name} ·{" "}
-              <span className="lp-footer__inn">
-                ИНН <span className="lp-footer__mono">{entity.inn}</span>
-              </span>
-            </p>
-          ) : null}
-        </div>
-      </footer>
-
-      <LoginModal />
+        <StartBlock reveal />
+      </SitePage>
       <ScrollReveal />
     </>
   );

@@ -11,10 +11,20 @@ services:
       args:
         LEGAL_ENTITY_NAME: ${LEGAL_ENTITY_NAME:-}
         LEGAL_ENTITY_INN: ${LEGAL_ENTITY_INN:-}
+        LEGAL_ENTITY_OGRNIP: ${LEGAL_ENTITY_OGRNIP:-}
+        LEGAL_ENTITY_ADDRESS: ${LEGAL_ENTITY_ADDRESS:-}
+        SITE_LEGAL_PUBLISHED: ${SITE_LEGAL_PUBLISHED:-false}
+        SITE_CASES_PUBLISHED: ${SITE_CASES_PUBLISHED:-false}
+        SITE_CONTACT_TELEGRAM: ${SITE_CONTACT_TELEGRAM:-}
+        SITE_CONTACT_PHONE: ${SITE_CONTACT_PHONE:-}
+        SITE_CONTACT_EMAIL: ${SITE_CONTACT_EMAIL:-}
     restart: unless-stopped
     env_file:
       - path: .env
         required: false
+    environment:
+      # В .env лежит путь на сервере, внутри контейнера папка всегда здесь.
+      SITE_MEDIA_DIR: /data/site-media
     ports:
       # ТОЛЬКО loopback. Снаружи ядро доступно исключительно через Caddy, который
       # отдаёт 404 на операторские/трекинговые эндпоинты (152-ФЗ, infra/Caddyfile).
@@ -26,6 +36,8 @@ services:
     volumes:
       # Загруженные креативы (persistent). Каталог из CREATIVES_DIR (по умолч. /data/creatives).
       - creatives:/data/creatives
+      # Ролики-отзывы сайта: ядро читает только reviews.json (infra/SITE_MEDIA.md).
+      - ${SITE_MEDIA_DIR:-./site-media}:/data/site-media:ro
     depends_on:
       init-permissions:
         condition: service_completed_successfully
@@ -217,6 +229,7 @@ services:
       - "443:443"
     volumes:
       - ./infra/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ${SITE_MEDIA_DIR:-./site-media}:/srv/site-media:ro
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
