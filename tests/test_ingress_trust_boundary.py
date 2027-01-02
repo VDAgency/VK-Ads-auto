@@ -63,9 +63,10 @@ def _caddy_path_matches(pattern: str, path: str) -> bool:
 
 
 def _is_public_by_design(path: str) -> bool:
-    """Пять вещей, которые обязаны быть доступны из интернета, и ничего сверх них.
+    """Семь вещей, которые обязаны быть доступны из интернета, и ничего сверх них.
 
     `POST /api/v1/briefs` — приём брифа из веб-формы (у него свой rate-limit);
+    `POST /api/v1/briefs/materials` — файлы к анкете по подписанному пропуску;
     `/api/v1/cabinet*` — клиентский кабинет (magic-link и session-cookie);
     `/api/v1/admin/*` — веб-админка оператора (зависимость `require_admin`);
     `/api/v1/site/reviews` — список роликов-отзывов: только подписи и адреса файлов;
@@ -76,6 +77,7 @@ def _is_public_by_design(path: str) -> bool:
         path
         in (
             "/api/v1/briefs",
+            "/api/v1/briefs/materials",
             "/api/v1/site/reviews",
             "/api/v1/miniapp/auth",
             "/api/v1/vk/callback",
@@ -146,6 +148,11 @@ def test_operator_paths_stay_closed() -> None:
         "/api/v1/ad-accounts/1",
         "/api/v1/senler/community-token",  # токен доступа к сообществу
         "/api/v1/briefs/1",  # карточка брифа с ПДн клиента
+        "/api/v1/briefs/materials/1",
+        "/api/v1/clients/1/materials",  # файлы клиента
+        "/api/v1/clients/1/materials/1/file",
+        "/api/v1/clients/1/progress",
+        "/api/v1/campaigns",
         "/api/v1/cabinets",
         "/api/v1/campaigns/1/stop",
         "/api/v1/stats/sync",

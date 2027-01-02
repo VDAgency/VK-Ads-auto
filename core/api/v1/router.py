@@ -21,6 +21,7 @@ from core.api.v1 import (
     cabinet,
     cabinet_analytics,
     cabinet_connection,
+    cabinet_progress,
     cabinet_telegram,
     cabinets,
     campaigns,
@@ -28,6 +29,7 @@ from core.api.v1 import (
     clients,
     invites,
     key_requests,
+    materials,
     miniapp,
     senler,
     site,
@@ -57,6 +59,9 @@ router.include_router(cabinet_connection.router)
 router.include_router(cabinet_telegram.router)
 router.include_router(cabinet_telegram.internal_router)
 router.include_router(cabinet_analytics.router)
+router.include_router(cabinet_progress.cabinet_router)
+router.include_router(cabinet_progress.admin_router)
+router.include_router(cabinet_progress.internal_router)
 router.include_router(cabinets.router)
 router.include_router(campaigns.router)
 router.include_router(client_keys.admin_router)
@@ -66,6 +71,10 @@ router.include_router(clients.internal_router)
 router.include_router(invites.router)
 router.include_router(key_requests.router)
 router.include_router(miniapp.router)
+router.include_router(materials.public_router)
+router.include_router(materials.cabinet_router)
+router.include_router(materials.admin_router)
+router.include_router(materials.internal_router)
 router.include_router(senler.router)
 router.include_router(site.router)
 router.include_router(stats.router)

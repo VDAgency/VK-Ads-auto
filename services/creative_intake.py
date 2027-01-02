@@ -1,4 +1,4 @@
-"""Приём креатива: декод base64 → валидация → сохранение → запуск РК (общий сервис).
+"""Приём креатива: файл оператора или материал клиента → валидация → запуск РК.
 
 Общая логика для операторского эндпоинта бота (`core/api/v1/briefs.py`) и админки
 (`core/api/v1/admin_data.py`), чтобы не дублировать декод/валидацию/сохранение/запуск.
@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 
@@ -26,14 +27,16 @@ from services.creative_validate import (
     validate_video_size,
 )
 from services.hashtags import HashtagError, append_hashtags, normalize_hashtags
-from services.launch_service import LaunchOutcome, launch_from_creative
+from services.launch_service import BriefNotFoundError, LaunchOutcome, launch_from_creative
+from services.materials import MaterialError, photo_issues, take_for_creative
 
 # Защитный предел размера тела (бот качает из Telegram файлы ≤20 МБ).
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 
 
 class CreativeError(Exception):
-    """Проблема с креативом. `code`: `media_b64_invalid` | `media_too_large` | `invalid`.
+    """Проблема с креативом. `code`: `media_b64_invalid` | `media_too_large` | `invalid` |
+    `material_not_found`.
 
     Для `invalid` в `issues` — список понятных оператору проблем (валидация медиа/текста).
     """
@@ -76,6 +79,34 @@ async def launch_without_creative(
     )
 
 
+def _decode(media_b64: str | None) -> bytes:
+    try:
+        raw = base64.b64decode(media_b64 or "", validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise CreativeError("media_b64_invalid") from exc
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise CreativeError("media_too_large")
+    return raw
+
+
+async def _from_material(
+    session: AsyncSession, account_id: int, brief_id: int, material_id: int
+) -> tuple[str, str, list[str]]:
+    """Вид, путь и проблемы материала. Материал чужого клиента — `material_not_found`."""
+    brief = await get_brief(session, account_id, brief_id)
+    if brief is None:
+        raise BriefNotFoundError(str(brief_id))
+    try:
+        material = await take_for_creative(session, account_id, brief.client_id, material_id)
+        if material.media_type == "photo":
+            issues = await asyncio.to_thread(photo_issues, material.file_path, material.size_bytes)
+        else:
+            issues = validate_video_size(material.size_bytes)
+    except MaterialError as exc:
+        raise CreativeError("material_not_found") from exc
+    return material.media_type, material.file_path, issues
+
+
 async def _brief_surface(session: AsyncSession, account_id: int, brief_id: int) -> Surface | None:
     """Площадка брифа (`integrations/vk_surfaces.py`) для проверок хэштегов.
 
@@ -116,19 +147,24 @@ async def intake_creative(
     account_id: int,
     brief_id: int,
     *,
-    media_b64: str,
-    media_type: str,
-    width: int,
-    height: int,
+    media_b64: str | None = None,
+    media_type: str | None = None,
+    width: int = 0,
+    height: int = 0,
     title: str,
     body: str,
     hashtags: str | None = None,
+    material_id: int | None = None,
     settings: Settings | None = None,
     ad_account_id: int | None = None,
     goal: str | None = None,
     allow_relaunch: bool = False,
 ) -> LaunchOutcome:
     """Декодировать, валидировать, сохранить креатив и подготовить/запустить кампанию.
+
+    Медиа — либо файл оператора (`media_b64` и `media_type`), либо `material_id`:
+    материал клиента этой же анкеты. Правила проверки одни и те же, размеры материала
+    читаем из самого файла.
 
     `ad_account_id` и `goal` — выбор оператора (рекламный кабинет и цель). Оба
     необязательны: без них поведение прежнее, поэтому старые вызовы не ломаются.
@@ -160,26 +196,28 @@ async def intake_creative(
             raise HashtagError("not_supported")
         hashtag_limit = _hashtag_text_limit(surface)
 
-    try:
-        raw = base64.b64decode(media_b64, validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise CreativeError("media_b64_invalid") from exc
-    if len(raw) > MAX_UPLOAD_BYTES:
-        raise CreativeError("media_too_large")
-
-    if media_type == "photo":
-        issues = validate_image(
-            ImageCreative(fmt="jpg", width=width, height=height, size_bytes=len(raw))
-        )
+    path: str | None = None
+    raw = b""
+    if material_id is not None:
+        media_type, path, issues = await _from_material(session, account_id, brief_id, material_id)
     else:
-        issues = validate_video_size(len(raw))
+        raw = _decode(media_b64)
+        if media_type == "photo":
+            issues = validate_image(
+                ImageCreative(fmt="jpg", width=width, height=height, size_bytes=len(raw))
+            )
+        elif media_type == "video":
+            issues = validate_video_size(len(raw))
+        else:
+            raise CreativeError("media_b64_invalid")
     if tags:
         body = append_hashtags(body, tags, hashtag_limit)
     issues += validate_text(title, body)
     if not is_valid(issues):
         raise CreativeError("invalid", issues)
 
-    path = save_creative(brief_id, media_type, raw)
+    if path is None:
+        path = save_creative(brief_id, media_type, raw)
     return await launch_from_creative(
         session,
         account_id,
@@ -192,4 +230,5 @@ async def intake_creative(
         ad_account_id=ad_account_id,
         goal=goal,
         allow_relaunch=allow_relaunch,
+        material_id=material_id,
     )

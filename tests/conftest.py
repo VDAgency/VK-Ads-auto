@@ -23,6 +23,7 @@ from core.api.rate_limit import (
     _brief_limiter,
     _cabinet_auth_limiter,
     _client_keys_limiter,
+    _materials_limiter,
     _miniapp_limiter,
     _password_recovery_limiter,
 )
@@ -42,6 +43,7 @@ def _reset_rate_limiters() -> Iterator[None]:
     _client_keys_limiter.reset()
     _password_recovery_limiter.reset()
     _miniapp_limiter.reset()
+    _materials_limiter.reset()
     yield
 
 
