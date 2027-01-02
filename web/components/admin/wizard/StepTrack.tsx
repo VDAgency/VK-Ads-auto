@@ -1,14 +1,17 @@
-// Дорожка мастера запуска: все шаги видны сразу, текущий раскрыт, пройденные
-// сворачиваются в строку с выбранным значением и остаются кликабельными для
-// возврата (spec 2026-08-31-admin-cabinet-design-brief.md §5, DESIGN.md §8).
-//
-// Пройденный шаг — всегда `button` (кликабелен, ведёт назад); шаг, до которого
-// ещё не дошли, — статичный блок без обработчика, а не кнопка без действия
-// (та же ошибка доступности, что уже однажды правили — `ui/Row.tsx`).
+// Дорожка мастера: все шаги видны сразу, текущий раскрыт, пройденные сворачиваются в строку
+// с выбранным значением. Пройденный шаг — кнопка назад, будущий — просто подпись.
 
 import type { ReactNode, RefObject } from "react";
 
-import { STEP_TITLES, type WizardStepId } from "./types";
+export type WizardStepId = "fields" | "cabinet" | "goal" | "ad" | "confirm";
+
+const STEP_TITLES: Record<WizardStepId, string> = {
+  fields: "Анкета",
+  cabinet: "Рекламный кабинет",
+  goal: "Цель рекламы",
+  ad: "Объявление",
+  confirm: "Проверка и создание",
+};
 
 export function StepTrack({
   steps,
@@ -31,7 +34,7 @@ export function StepTrack({
   const currentIndex = steps.indexOf(current);
 
   return (
-    <ol className="wiz">
+    <ol className="wiz" data-tour="wizard">
       {steps.map((step, index) => {
         const isDone = index < currentIndex;
         const isCurrent = index === currentIndex;
@@ -48,11 +51,19 @@ export function StepTrack({
                 aria-label={
                   summary
                     ? `${STEP_TITLES[step]}: ${summary}. Вернуться и изменить`
-                    : STEP_TITLES[step]
+                    : `${STEP_TITLES[step]}. Вернуться`
                 }
               >
                 <span className="wiz-step__dot" aria-hidden="true">
-                  ✓
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
+                    <path
+                      d="M5 12.5l4.5 4.5L19 7.5"
+                      stroke="currentColor"
+                      strokeWidth="3"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
                 </span>
                 <span className="wiz-step__label">
                   <span className="wiz-step__title">{STEP_TITLES[step]}</span>

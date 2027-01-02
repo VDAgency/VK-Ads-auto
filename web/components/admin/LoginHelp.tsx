@@ -2,38 +2,30 @@ import Link from "next/link";
 
 import { Dialog } from "./ui/Dialog";
 
-/** Подсказка к форме входа: что такое user ID и где взять пароль. */
+/** Подсказка ко входу: чем входить и где взять пароль. */
 export function LoginHelp({ onClose }: { onClose: () => void }) {
   return (
-    <Dialog title="Как войти в кабинет" onClose={onClose}>
+    <Dialog title="Как войти в панель" onClose={onClose}>
       <div className="adm-help">
         <p>
-          <strong>User ID</strong> — это номер вашего аккаунта в Telegram, например{" "}
-          <span className="adm-help__mono">123456789</span>. Номер телефона и имя с&nbsp;@ не
-          подойдут.
+          <strong>Логин</strong> — почта, которую вы привязали к панели, или Telegram ID. Это номер
+          аккаунта, например <span className="adm-help__mono">123456789</span>. Телефон и имя
+          с&nbsp;@ не подойдут.
         </p>
 
-        <h3 className="adm-help__title">Как получить user ID и пароль</h3>
+        <h3 className="adm-help__title">Если пароля ещё нет</h3>
         <ol className="adm-help__steps">
           <li>
-            Откройте Telegram-бота сервиса и отправьте команду{" "}
-            <span className="adm-help__mono">/set_password</span>.
+            Отправьте боту команду <span className="adm-help__mono">/set_password</span>.
           </li>
           <li>
-            Придумайте пароль не короче 10 символов и пришлите его боту. Сообщение с паролем бот
-            сразу удалит из чата.
+            Пришлите ему пароль не короче 10 символов. Сообщение с паролем бот сразу удалит из чата.
           </li>
-          <li>
-            Бот ответит вашим user ID и ссылкой на эту страницу. Откройте ссылку: user ID
-            подставится сам, останется ввести пароль.
-          </li>
+          <li>Бот ответит вашим Telegram ID и ссылкой на эту страницу, логин подставится сам.</li>
         </ol>
 
-        <p>Забыли пароль? Отправьте ту же команду ещё раз и задайте новый.</p>
-
         <p className="adm-help__client">
-          Эта страница и команда только для администраторов сервиса. Если вы клиент,{" "}
-          <Link href="/?login=1">войдите по почте</Link>.
+          Вы клиент? <Link href="/?login=1">Войдите в личный кабинет по почте</Link>.
         </p>
       </div>
     </Dialog>
