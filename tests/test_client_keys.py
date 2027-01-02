@@ -785,4 +785,4 @@ def test_caddy_drops_consent_code_from_its_logs() -> None:
     caddyfile = (Path(__file__).resolve().parents[1] / "infra" / "Caddyfile").read_text("utf-8")
     options = caddyfile.split("vk-ads-auto.ru, www", 1)[0]
     rule = options.split("request>uri query {", 1)[1].split("}", 1)[0].split()
-    assert rule == ["delete", "code", "delete", "state"]
+    assert rule == ["delete", "code", "delete", "state", "delete", "token"]
