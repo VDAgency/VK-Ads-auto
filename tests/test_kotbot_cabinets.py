@@ -162,7 +162,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def balance(token: str) -> None:
         return None
 
-    async def notify(text: str) -> None:
+    async def notify(text: str, buttons: object = ()) -> None:
         state.notices.append(text)
 
     async def connected(session: AsyncSession, account_id: int, client_id: int) -> None:

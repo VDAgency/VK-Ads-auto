@@ -62,7 +62,7 @@ def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
 def notices(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     sent: list[str] = []
 
-    async def notify(text: str) -> None:
+    async def notify(text: str, buttons: object = ()) -> None:
         sent.append(text)
 
     monkeypatch.setattr(materials, "notify_operator", notify)
