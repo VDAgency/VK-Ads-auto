@@ -1036,6 +1036,27 @@ def test_recreated_request_does_not_repeat_the_message(world: _World, way: str) 
     _run(scenario)
 
 
+def test_answered_request_opens_the_way_for_a_new_message(world: _World) -> None:
+    """Старый снятый запрос не должен заглушить просьбу, нужную после `done`."""
+
+    async def scenario(maker: Maker) -> None:
+        await _create(maker)
+        await _cancel(maker)
+        await _create(maker)
+        world.kotbot.answer(_keys())
+        assert (await _poll(maker)).connected == 1
+        async with maker() as session:
+            await archive_client(session, 1, 100)
+            await restore_client(session, 1, 100)
+            await session.commit()
+        world.later(hours=4)
+        assert len(world.kotbot.sent) == 1
+        assert (await _create(maker)).outcome == "sent"
+        assert len(world.kotbot.sent) == 2
+
+    _run(scenario)
+
+
 def test_cabinet_that_never_got_a_message_is_asked_later(world: _World) -> None:
     """Точный отказ не считается отправкой: повтор через часы должен написать в чат."""
 

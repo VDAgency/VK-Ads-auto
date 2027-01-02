@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import logging
 import re
 import secrets
@@ -474,7 +475,9 @@ async def _create(
     row.cabinet_title = (created.title or cabinet_name)[:255]
     row.message_text = compose_message(cabinet_ref)
     # На закрытый ключами запрос (`done`) уже ответили: новая просьба после него законна.
-    asked = next((item for item in claims if item.sent_at and item.status != DONE), None)
+    # Запросы идут свежими первыми, поэтому всё старше `done` не смотрим.
+    unanswered = itertools.takewhile(lambda item: item.status != DONE, claims)
+    asked = next((item for item in unanswered if item.sent_at), None)
     if asked is not None:
         row.status = SENT
         row.channel = asked.channel
