@@ -187,6 +187,60 @@ def test_revoked_cookie_with_another_clients_link_never_opens_the_first_cabinet(
     assert asyncio.run(_with_client(scenario, sessions_valid_from=revoked)) == (401, 2, 401)
 
 
+def _sign_in_first(client: AsyncClient) -> None:
+    # Домен и путь как у ответа ядра: иначе его `Set-Cookie` не снимет эту cookie.
+    session = generate_session(1, _SECRET)
+    client.cookies.set("cabinet_session", session, domain="test.local", path="/")
+
+
+def test_link_of_another_client_beats_the_cookie_and_ends_that_session() -> None:
+    """Иначе виден один личный кабинет, а форма пароля меняет пароль в другом."""
+
+    async def scenario(client: AsyncClient) -> None:
+        _sign_in_first(client)
+        params = {"token": generate_token(2, _SECRET)}
+        # Остальные разделы слушают ссылку и до первого показа личного кабинета.
+        details = await client.get("/api/v1/cabinet/bank-details", params=params)
+        assert details.status_code == 200, details.text
+
+        shown = await client.get("/api/v1/cabinet", params=params)
+        assert (shown.json()["client_id"], shown.json()["link_valid"]) == (2, True)
+        assert "cabinet_session" not in client.cookies
+        assert (await client.get("/api/v1/cabinet")).status_code == 401
+
+        saved = await client.post(
+            "/api/v1/cabinet/set-password", json={**params, "password": "goodpass1"}
+        )
+        assert saved.status_code == 200, saved.text
+        after = (await client.get("/api/v1/cabinet")).json()
+        assert (after["client_id"], after["password_set"]) == (2, True)
+
+    asyncio.run(_with_client(scenario))
+
+
+@pytest.mark.parametrize("kind", ["garbage", "expired"])
+def test_bad_link_does_not_sign_out(kind: str) -> None:
+    async def scenario(client: AsyncClient) -> None:
+        _sign_in_first(client)
+        bad = "bogus" if kind == "garbage" else generate_token(2, _SECRET, ttl_seconds=-5)
+        shown = await client.get("/api/v1/cabinet", params={"token": bad})
+        assert (shown.json()["client_id"], shown.json()["link_valid"]) == (1, False)
+        assert "set-cookie" not in shown.headers
+        assert (await client.get("/api/v1/cabinet")).status_code == 200
+
+    asyncio.run(_with_client(scenario))
+
+
+def test_own_link_keeps_the_session() -> None:
+    async def scenario(client: AsyncClient) -> None:
+        _sign_in_first(client)
+        shown = await client.get("/api/v1/cabinet", params={"token": generate_token(1, _SECRET)})
+        assert (shown.json()["client_id"], shown.json()["link_valid"]) == (1, True)
+        assert "set-cookie" not in shown.headers
+
+    asyncio.run(_with_client(scenario))
+
+
 def test_login_checks_a_hash_even_for_unknown_email(monkeypatch: pytest.MonkeyPatch) -> None:
     """Иначе время ответа выдаёт, есть ли такой клиент (227 мс против 9)."""
     checked: list[str] = []

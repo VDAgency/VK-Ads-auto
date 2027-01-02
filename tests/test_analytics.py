@@ -29,6 +29,7 @@ from services.analytics import (
 )
 from services.cabinet_stats import cabinet_stats, list_cabinets
 from services.client_report import build_client_report
+from services.daily_digest import MOSCOW_TZ
 from services.session_token import generate_session
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -528,7 +529,7 @@ def test_three_channels_return_equal_numbers() -> None:
             assert panel.json() == bot.json()
             common = set(own.json()) - {"campaigns", "ad_accounts"}
             assert {k: own.json()[k] for k in common} == {k: bot.json()[k] for k in common}
-            shared = set(own.json()["campaigns"][0]) - {"title"}
+            shared = set(own.json()["campaigns"][0]) - {"title", "started_on"}
             assert [{k: row[k] for k in shared} for row in own.json()["campaigns"]] == [
                 {k: row[k] for k in shared} for row in bot.json()["campaigns"]
             ]
@@ -579,6 +580,9 @@ def test_client_sees_only_own_data() -> None:
         [account] = mine.json()["ad_accounts"]
         assert (account["external_id"], account["balance_rub"]) == ("100", "250.50")
         assert account["checked_at"]
+        # Кампании с одной целью клиент различает по дате начала (московской).
+        started = now.astimezone(MOSCOW_TZ).date().isoformat()
+        assert [row["started_on"] for row in mine.json()["campaigns"]] == [started]
         assert "Заметка оператора" not in mine.text and "Рабочее название" not in mine.text
         for campaign_id in (other.id, 999):
             refused = await http.get(url, params={"campaign_id": campaign_id})

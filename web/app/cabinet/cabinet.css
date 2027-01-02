@@ -355,6 +355,7 @@
 }
 .cab-metric dd {
   margin: 0;
+  overflow-wrap: anywhere;
   font-size: var(--fs-xl);
   font-weight: 700;
   font-variant-numeric: tabular-nums;
@@ -604,7 +605,7 @@
     text-align: left;
   }
   .cab-metrics {
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 9rem), 1fr));
   }
   .cab-nav {
     padding-inline: var(--space-1);
@@ -621,5 +622,13 @@
   .cab .seg__btn {
     padding-inline: 2px;
     font-size: var(--fs-xs);
+  }
+}
+
+/* На самых узких экранах четыре подписи в ряд налезают друг на друга. */
+@media (max-width: 22.5rem) {
+  .cab-card > .seg {
+    grid-auto-flow: row;
+    grid-template-columns: 1fr 1fr;
   }
 }

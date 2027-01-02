@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } fr
 import type { ClientAnalytics, MetricKey } from "@/lib/api";
 
 const HEIGHT = 220;
-const PAD = { top: 12, right: 12, bottom: 28, left: 52 };
+const EDGE = { top: 12, right: 12, bottom: 28 };
 const ROWS = 4;
 
 /** «2027-01-05» → «5 янв». Полдень, чтобы часовой пояс не сдвинул день. */
@@ -13,6 +13,13 @@ export function shortDay(iso: string): string {
   return new Date(`${iso}T12:00:00`)
     .toLocaleDateString("ru-RU", { day: "numeric", month: "short" })
     .replace(".", "");
+}
+
+/** Подпись оси: «800», «25 тыс», «1,5 млн». */
+function tickText(value: number): string {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toLocaleString("ru-RU")} млн`;
+  if (value >= 10_000) return `${(value / 1000).toLocaleString("ru-RU")} тыс`;
+  return value.toLocaleString("ru-RU");
 }
 
 /** Верх шкалы: ближайшее круглое число, которое делится на линии сетки без дробей. */
@@ -52,6 +59,10 @@ export function DailyChart({
 
   const values = points.map((point) => point[metric]);
   const top = scaleTop(Math.max(0, ...values.filter((value) => value !== null)));
+  const ticks = Array.from({ length: ROWS + 1 }, (_, row) => (top / ROWS) * row);
+  // Поле слева под самую длинную подпись, иначе «100 тыс» обрезается.
+  const longest = Math.max(...ticks.map((value) => tickText(value).length));
+  const PAD = { ...EDGE, left: Math.max(44, longest * 7 + 14) };
   const plotWidth = Math.max(width - PAD.left - PAD.right, 1);
   const plotHeight = HEIGHT - PAD.top - PAD.bottom;
   const x = (index: number) =>
@@ -108,15 +119,17 @@ export function DailyChart({
       aria-label={`${title}, график по дням. Стрелки влево и вправо переключают дни.`}
       onPointerMove={pickByPointer}
       onPointerDown={pickByPointer}
-      onPointerLeave={() => setPicked(null)}
+      // Палец «уходит» сразу после касания: подсказка остаётся, пока не тронут другое место.
+      onPointerLeave={(event) => {
+        if (event.pointerType !== "touch") setPicked(null);
+      }}
       onKeyDown={pickByKey}
       onBlur={() => setPicked(null)}
     >
       <svg width={width} height={HEIGHT} aria-hidden="true">
-        {Array.from({ length: ROWS + 1 }, (_, row) => {
-          const value = (top / ROWS) * row;
+        {ticks.map((value) => {
           return (
-            <g key={row}>
+            <g key={value}>
               <line
                 className="cab-chart__grid"
                 x1={PAD.left}
@@ -125,9 +138,7 @@ export function DailyChart({
                 y2={y(value)}
               />
               <text className="cab-chart__tick" x={PAD.left - 8} y={y(value) + 4} textAnchor="end">
-                {value >= 10_000
-                  ? `${(value / 1000).toLocaleString("ru-RU")} тыс`
-                  : value.toLocaleString("ru-RU")}
+                {tickText(value)}
               </text>
             </g>
           );

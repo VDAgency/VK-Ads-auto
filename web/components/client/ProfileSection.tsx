@@ -81,7 +81,8 @@ function MailLinkButton({ email, text }: { email: string; text: string }) {
   if (state === "sent") {
     return (
       <p className="cab-bank-success" role="status">
-        Письмо отправлено на {email}. Если его нет, проверьте папку «Спам».
+        Письмо придёт на {email}. Шлём не чаще раза в 10 минут: если недавно уже писали, откройте
+        прошлое письмо, ссылка в нём работает. Проверьте и папку «Спам».
       </p>
     );
   }

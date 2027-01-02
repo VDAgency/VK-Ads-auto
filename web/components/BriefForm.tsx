@@ -15,6 +15,7 @@ import {
   type UploadOptions,
 } from "@/lib/api";
 import { draftKey, readDraft } from "@/lib/briefDraft";
+import { forgetLinkToken, linkToken, takeLinkToken } from "@/lib/linkToken";
 import { goToLogin } from "@/lib/login";
 import { MAX_BRIEF_FILES } from "@/lib/materialFiles";
 import { currentRefCode, forgetRefCode } from "@/lib/referral";
@@ -265,18 +266,25 @@ export function BriefForm({ variant, rows, contactUrl, footer }: BriefFormProps)
   const fillContacts = useCallback(async () => {
     const params = new URLSearchParams(location.search);
     if (params.get("from") !== "cabinet") return;
+    const link = takeLinkToken();
     try {
-      const view = await apiFetch<CabinetView>(withToken("/cabinet", params.get("token")));
+      const view = await apiFetch<CabinetView>(withToken("/cabinet", link));
+      if (link && !view.link_valid) forgetLinkToken();
       for (const name of KNOWN_CONTACTS) {
         const input = formRef.current?.elements.namedItem(name);
         if (input instanceof HTMLInputElement && !input.value) input.value = view[name] ?? "";
       }
     } catch (error) {
-      if (error instanceof ApiError && error.status === 401) goToLogin();
+      if (error instanceof ApiError && error.status === 403) setOutcome({ kind: "closed" });
+      if (error instanceof ApiError && error.status === 401) {
+        forgetLinkToken();
+        goToLogin(link ? "link" : "1");
+      }
       // Остальное не мешает: контакты можно вписать самому.
     }
   }, []);
   useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect
     void fillContacts();
   }, [fillContacts]);
 
@@ -329,7 +337,7 @@ export function BriefForm({ variant, rows, contactUrl, footer }: BriefFormProps)
 
     const params = new URLSearchParams(location.search);
     const fromCabinet = params.get("from") === "cabinet";
-    const token = params.get("token");
+    const token = fromCabinet ? linkToken() : null;
 
     try {
       const data = fromCabinet
@@ -370,7 +378,7 @@ export function BriefForm({ variant, rows, contactUrl, footer }: BriefFormProps)
       }
       setOutcome({
         kind: "accepted",
-        cabinetUrl: fromCabinet && token ? withToken("/cabinet.html", token) : data.cabinet_url,
+        cabinetUrl: data.cabinet_url,
         filesAccepted: sendFile.current !== null,
         fromCabinet,
       });
@@ -425,7 +433,9 @@ export function BriefForm({ variant, rows, contactUrl, footer }: BriefFormProps)
           анкету ещё раз.
         </>,
       );
-    } else if (error.status === 403 || error.detail === "client_archived") {
+    } else if (error.status === 403) {
+      setOutcome({ kind: "closed" });
+    } else if (error.detail === "client_archived") {
       showResult("err", "Личный кабинет закрыт, напишите специалисту.");
     } else if (error.status === 429) {
       showResult("err", "Слишком много попыток. Ответы сохранены, отправьте ещё раз через минуту.");

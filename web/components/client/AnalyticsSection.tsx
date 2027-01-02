@@ -67,6 +67,25 @@ function changeText(change: number | null): string {
   return `${change > 0 ? "больше" : "меньше"} на ${percent(Math.abs(change))}`;
 }
 
+/** У рекламы с одной целью одинаковые названия: различаем датой, а в один день номером. */
+function campaignTitles(rows: ClientAnalytics["campaigns"]): { id: number; title: string }[] {
+  const titles = rows.map((row) => {
+    const day = new Date(`${row.started_on}T12:00:00`).toLocaleDateString("ru-RU", {
+      day: "numeric",
+      month: "long",
+      year: "numeric",
+    });
+    return `${row.title} от ${day.replace(/ г\.$/, "")}`;
+  });
+  return rows.map((row, index) => ({
+    id: row.campaign_id,
+    title:
+      titles.indexOf(titles[index]) === titles.lastIndexOf(titles[index])
+        ? titles[index]
+        : `${titles[index]}, №${row.campaign_id}`,
+  }));
+}
+
 const INCOMPLETE = "Неполные данные: за часть дней площадка ещё не прислала цифры.";
 
 /** Раздел «Аналитика». Клиент только смотрит: управлять рекламой отсюда нельзя. */
@@ -91,7 +110,7 @@ export function AnalyticsSection({ token }: { token: string | null }) {
       withToken(`/cabinet/analytics?${query.toString()}`, token),
     );
     if (!campaignId) {
-      setCampaigns(result.campaigns.map((row) => ({ id: row.campaign_id, title: row.title })));
+      setCampaigns(campaignTitles(result.campaigns));
     }
     return result;
   }, [period, range, campaignId, token]);
@@ -323,7 +342,9 @@ export function AnalyticsSection({ token }: { token: string | null }) {
                 {data.campaigns.map((row) => (
                   <li className="cab-campaign" key={row.campaign_id}>
                     <span className="cab-campaign__head">
-                      <strong>{row.title}</strong>
+                      <strong>
+                        {campaigns.find((item) => item.id === row.campaign_id)?.title ?? row.title}
+                      </strong>
                       <span className={row.status === "launched" ? "badge badge--accent" : "badge"}>
                         {row.status_title}
                       </span>

@@ -5,10 +5,14 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ContactLink } from "@/components/client/ContactLink";
 import { Skeleton } from "@/components/client/LoadState";
 import { ApiError, apiFetch } from "@/lib/api";
+import { forgetLinkToken } from "@/lib/linkToken";
+import { goToLogin } from "@/lib/login";
 import { announceReady, insideTelegram } from "@/lib/telegram";
 
 type Screen = "loading" | "guest" | "stale" | "outside" | "closed" | "offline";
 
+// Кнопки входа ведут на форму, а не в личный кабинет: в браузере могла остаться сессия
+// другого человека, и она открылась бы без вопроса.
 const HOME = { operator: "/admin.html", client: "/cabinet.html" } as const;
 
 /** Забрать данные Telegram из адреса. Это пропуск: в адресе и в истории он не остаётся. */
@@ -63,6 +67,8 @@ export function MiniApp({ contactUrl }: { contactUrl: string | null }) {
   }, []);
 
   useEffect(() => {
+    // Ссылка из письма могла остаться от другого человека: сюда входят не по ней.
+    forgetLinkToken();
     // В строгом режиме React эффект идёт дважды, а адрес к этому моменту уже пуст.
     initData.current ??= takeInitData();
     announceReady();
@@ -111,9 +117,9 @@ export function MiniApp({ contactUrl }: { contactUrl: string | null }) {
                   Войдите по почте и подключите Telegram в разделе «Профиль». В следующий раз войдём
                   сами.
                 </p>
-                <a className="btn" href="/cabinet.html#profile">
+                <button className="btn" type="button" onClick={() => goToLogin("1", "#profile")}>
                   Войти
-                </a>
+                </button>
               </section>
             </>
           ) : null}
@@ -125,9 +131,9 @@ export function MiniApp({ contactUrl }: { contactUrl: string | null }) {
                 Данные для входа устарели. Закройте это окно и откройте приложение из бота ещё раз.
               </p>
               <p>Если не помогло, войдите по почте.</p>
-              <a className="btn" href="/cabinet.html">
+              <button className="btn" type="button" onClick={() => goToLogin()}>
                 Войти по почте
-              </a>
+              </button>
             </section>
           ) : null}
 
@@ -138,9 +144,9 @@ export function MiniApp({ contactUrl }: { contactUrl: string | null }) {
                 Откройте её кнопкой в нашем боте. В браузере войдите по почте или заполните анкету.
               </p>
               <div className="cab-actions">
-                <a className="btn btn--primary" href="/cabinet.html">
+                <button className="btn btn--primary" type="button" onClick={() => goToLogin()}>
                   Войти по почте
-                </a>
+                </button>
                 <a className="btn" href="/brief-individual.html">
                   Заполнить анкету
                 </a>
@@ -170,9 +176,9 @@ export function MiniApp({ contactUrl }: { contactUrl: string | null }) {
                 <button className="btn btn--primary" type="button" onClick={() => void enter()}>
                   Повторить
                 </button>
-                <a className="btn" href="/cabinet.html">
+                <button className="btn" type="button" onClick={() => goToLogin()}>
                   Войти по почте
-                </a>
+                </button>
               </div>
             </section>
           ) : null}

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 import { LoadError, Skeleton } from "@/components/client/LoadState";
 import { ApiError, apiFetch, type ClientConnection } from "@/lib/api";
@@ -28,19 +28,35 @@ function refusal(error: unknown): string {
     return "Нет связи с сервером. Проверьте интернет и попробуйте ещё раз.";
   }
   if (error.status === 401) return "Вход больше не действует. Обновите страницу и войдите ещё раз.";
+  if (error.status === 403) return "Личный кабинет закрыт, напишите специалисту.";
   // Тексты отказов ядро пишет для клиента, свои варианты разошлись бы с ними.
   const message = (error.detail as { message?: unknown } | undefined)?.message;
   return typeof message === "string" ? message : "Не получилось подключить. Попробуйте позже.";
 }
 
 /** Раздел «Рекламный кабинет»: состояние, ввод ключей, «Разрешить». */
-export function AccountSection({ connectResult }: { connectResult: string | null }) {
+export function AccountSection({
+  connectResult,
+  token,
+}: {
+  connectResult: string | null;
+  token: string | null;
+}) {
   const { data, setData, error, reload } = useLoad(
     useCallback(() => apiFetch<ClientConnection>("/cabinet/connection"), []),
   );
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const [done, setDone] = useState(false);
+  const keyRef = useRef<HTMLInputElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+
+  // На время проверки поля и кнопка выключены, и фокус с них слетает.
+  useEffect(() => {
+    if (busy) return;
+    if (problem) keyRef.current?.focus();
+    else if (done) titleRef.current?.focus();
+  }, [busy, problem, done]);
 
   async function sendKeys(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -85,7 +101,8 @@ export function AccountSection({ connectResult }: { connectResult: string | null
     setBusy(false);
   }
 
-  if (error instanceof ApiError && error.status === 401) {
+  // По ссылке из письма этот раздел закрыт, а без неё 401 означает конец сессии.
+  if (token && error instanceof ApiError && error.status === 401) {
     return (
       <section className="cab-card" aria-labelledby="acc-title">
         <h2 id="acc-title">Войдите по паролю</h2>
@@ -118,7 +135,9 @@ export function AccountSection({ connectResult }: { connectResult: string | null
       {data ? (
         <>
           <div aria-live="polite" data-tour="client-account-state">
-            <h2 id="acc-title">{data.title}</h2>
+            <h2 id="acc-title" ref={titleRef} tabIndex={-1}>
+              {data.title}
+            </h2>
             <p className="cab-card__sub">{data.hint}</p>
           </div>
 
@@ -175,6 +194,7 @@ export function AccountSection({ connectResult }: { connectResult: string | null
                   <label htmlFor="key-id">client_id</label>
                   <input
                     id="key-id"
+                    ref={keyRef}
                     name="client_id"
                     type="text"
                     autoComplete="off"

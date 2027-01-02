@@ -117,6 +117,13 @@ export function bankDetailsFieldErrors(error: unknown): BankDetailsFieldErrors |
   return null;
 }
 
+/** Скачать файл и дать ему адрес внутри страницы: без пропуска, в отличие от адреса ядра. */
+export async function fetchFileUrl(path: string): Promise<string> {
+  const response = await fetch(`/api/v1${path}`, { credentials: "same-origin" });
+  if (!response.ok) throw new ApiError(response.status);
+  return URL.createObjectURL(await response.blob());
+}
+
 // --- загрузка файлов -------------------------------------------------------
 
 export type UploadOptions = {
@@ -173,6 +180,8 @@ export type CabinetView = {
   referral_url: string | null;
   email_confirmed: boolean;
   tours_seen: string[];
+  /** Присланная ссылка из письма рабочая и принадлежит этому клиенту. */
+  link_valid: boolean;
 };
 
 export type ClientProgress = {
@@ -213,6 +222,7 @@ export type ClientAnalytics = Measured & {
     title: string;
     status: string;
     status_title: string;
+    started_on: string;
   })[];
   ad_accounts: {
     ad_account_id: number;

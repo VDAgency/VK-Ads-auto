@@ -3,6 +3,7 @@
 import { useState, type FormEvent } from "react";
 
 import { ApiError, apiFetch } from "@/lib/api";
+import { forgetLinkToken } from "@/lib/linkToken";
 
 const MIN_LENGTH = 8;
 
@@ -53,6 +54,7 @@ export function PasswordForm({
       });
       onSaved();
     } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 401) forgetLinkToken();
       setError(refusal(failure));
     }
     setBusy(false);
