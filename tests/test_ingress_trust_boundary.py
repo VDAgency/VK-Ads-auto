@@ -69,10 +69,17 @@ def _is_public_by_design(path: str) -> bool:
     `/api/v1/cabinet*` — клиентский кабинет (magic-link и session-cookie);
     `/api/v1/admin/*` — веб-админка оператора (зависимость `require_admin`);
     `/api/v1/site/reviews` — список роликов-отзывов: только подписи и адреса файлов;
-    `/api/v1/miniapp/auth` — вход из Telegram, данные подписаны токеном бота.
+    `/api/v1/miniapp/auth` — вход из Telegram, данные подписаны токеном бота;
+    `/api/v1/vk/callback` — возврат со страницы согласия VK, требует сессии клиента.
     """
     return (
-        path in ("/api/v1/briefs", "/api/v1/site/reviews", "/api/v1/miniapp/auth")
+        path
+        in (
+            "/api/v1/briefs",
+            "/api/v1/site/reviews",
+            "/api/v1/miniapp/auth",
+            "/api/v1/vk/callback",
+        )
         or path == "/api/v1/cabinet"
         or path.startswith("/api/v1/cabinet/")
         or path.startswith("/api/v1/admin/")

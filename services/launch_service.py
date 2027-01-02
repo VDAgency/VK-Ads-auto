@@ -1112,11 +1112,13 @@ async def launch_from_creative(
 
     channel, adapter, fallback = await _select_channel(cfg, router, vk_token)
     reason = _KOTBOT_FAILED
+    used_token = vk_token
     if fallback and cfg.vk_live_campaigns:
         # Просроченный ключ валит уже проверку связи: до боевого вызова, который
         # вернул бы 401, дело не доходит. Продлеваем и пробуем ещё раз.
         fresh_token, reason = await _restore_access(session, account_id, ad_account.id, cfg)
         if fresh_token is not None:
+            used_token = fresh_token
             channel, adapter, fallback = await _select_channel(cfg, router, fresh_token)
             reason = _VK_UNREACHABLE
 
@@ -1138,6 +1140,7 @@ async def launch_from_creative(
     async def prepare_renewing(
         platform: PlatformAdapter,
     ) -> tuple[int | None, LaunchResult, str]:
+        nonlocal used_token
         try:
             return await prepare(platform)
         except Exception as exc:
@@ -1147,6 +1150,7 @@ async def launch_from_creative(
             token, _ = await _restore_access(session, account_id, ad_account.id, cfg)
             if token is None:
                 raise
+            used_token = token
             return await prepare(_build_adapters(cfg, token)[Channel.VK_API])
 
     try:
@@ -1158,9 +1162,17 @@ async def launch_from_creative(
         # Отозванный токен — не «канал моргнул»: помечаем кабинет мёртвым сразу,
         # чтобы оператор увидел причину в списке, а не гадал по фолбэку.
         if channel is Channel.VK_API and _is_unauthorized(exc):
-            await mark_unauthorized(
-                session, account_id, ad_account.id, "VK отклонил токен при запуске"
-            )
+            # Отдельной транзакцией: ниже запись кампании блокирует клиента, а держать при
+            # этом кабинет нельзя, ввод ключей берёт их в обратном порядке.
+            async with AsyncSession(session.bind, expire_on_commit=False) as own:
+                await mark_unauthorized(
+                    own,
+                    account_id,
+                    ad_account.id,
+                    "VK отклонил токен при запуске",
+                    used_token=used_token,
+                )
+                await own.commit()
         # Канал ответил отказом (нет флоу/переавторизация/сеть): успех не имитируем —
         # готовим кампанию на заглушке и честно говорим оператору, что запуска не было.
         logger.exception("Channel %s failed during launch; falling back to stub", channel.value)

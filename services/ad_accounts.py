@@ -15,11 +15,12 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from typing import TypeVar
 
 from config.settings import Settings, get_settings
+from db.clients import lock_client
 from db.key_requests import cancel_client_requests
 from db.models import AdAccount
 from db.repositories import (
@@ -46,8 +47,10 @@ from integrations.vk_oauth import (
     request_own_account_token,
 )
 from pydantic import SecretStr
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from services.client_errors import ClientError
 from services.notifier import notify_operator
 from services.secret_box import NotConfiguredError, SecretBox, token_tail
 from services.vk_identity import (
@@ -95,6 +98,10 @@ class DuplicateAccountError(AdAccountError):
 
 class AccountBoundToOtherClientError(AdAccountError):
     """Кабинет уже закреплён за другим клиентом — перехватывать его нельзя."""
+
+
+class SharedAccountError(AdAccountError):
+    """Кабинет общий: закрепить его за клиентом может только оператор (У22)."""
 
 
 class AccountNotFoundError(AdAccountError):
@@ -157,6 +164,8 @@ class AdAccountView:
     health_checked_at: datetime | None
     health_error: str | None
     balance_rub: str | None
+    # Заполняет только `set_account_client`: сменился ли клиент на самом деле.
+    client_changed: bool = False
 
     @property
     def is_usable(self) -> bool:
@@ -217,6 +226,25 @@ async def _resolve_client_name(
     return client.full_name
 
 
+async def _lock_open_client(
+    session: AsyncSession, account_id: int, client_id: int | None
+) -> str | None:
+    """Заблокировать клиента, которому достаётся кабинет, и вернуть его имя.
+
+    Порядок блокировок везде один: клиент, кабинет, запросы ключей. Иначе два пути
+    подключения ждут друг друга. Звать после ответа VK: за это время клиента могли
+    удалить (`ClientNotFoundError`) или убрать в архив (`ClientError`).
+    """
+    if client_id is None:
+        return None
+    client = await lock_client(session, account_id, client_id)
+    if client is None:
+        raise ClientNotFoundError(str(client_id))
+    if client.archived_at is not None:
+        raise ClientError("client_archived")
+    return client.full_name
+
+
 def _box(settings: Settings) -> SecretBox:
     return SecretBox(settings.vk_ads_secret_key.get_secret_value())
 
@@ -237,6 +265,7 @@ async def add_account(
     advertiser_name: str | None = None,
     advertiser_inn: str | None = None,
     client_id: int | None = None,
+    token_expires_at: datetime | None = None,
     settings: Settings | None = None,
 ) -> AdAccountView:
     """Добавить кабинет по токену.
@@ -250,17 +279,19 @@ async def add_account(
     кабинет за клиентом, и он перестаёт быть виден чужим брифам.
 
     Бросает `InvalidTokenError`, `VkUnreachableError`, `DuplicateAccountError`,
-    `ClientNotFoundError` (указанного клиента нет у тенанта) и
-    `NotConfiguredError` (не задан ключ шифрования). Коммит — на вызывающем.
+    `ClientNotFoundError` (указанного клиента нет у тенанта), `ClientError`
+    (клиент в архиве) и `NotConfiguredError` (не задан ключ шифрования). Коммит — на вызывающем.
     """
     cfg = settings or get_settings()
     box = _box(cfg)
     if not box.configured:
         raise NotConfiguredError("VK_ADS_SECRET_KEY is empty")
-    client_name = await _resolve_client_name(session, account_id, client_id)
+    await _resolve_client_name(session, account_id, client_id)
 
     token = token.strip()
     identity = await fetch_identity(token)
+    balance = await fetch_balance(token)
+    client_name = await _lock_open_client(session, account_id, client_id)
 
     existing = await find_active_ad_account_by_external_id(
         session, account_id, identity.external_id
@@ -269,22 +300,28 @@ async def add_account(
         raise DuplicateAccountError(identity.external_id)
 
     kind = _normalize_kind(advertiser_kind)
-    row = await create_ad_account(
-        session,
-        account_id,
-        title=(title or identity.title).strip() or identity.title,
-        external_id=identity.external_id,
-        username=identity.username,
-        token_encrypted=box.encrypt(token),
-        refresh_encrypted=box.encrypt(refresh_token.strip()) if refresh_token else None,
-        token_tail=token_tail(token),
-        advertiser_kind=kind,
-        advertiser_name=advertiser_name if kind == ADVERTISER_THIRD_PARTY else None,
-        advertiser_inn=advertiser_inn if kind == ADVERTISER_THIRD_PARTY else None,
-        client_id=client_id,
-        health=HEALTH_HEALTHY,
-        balance_rub=await fetch_balance(token),
-    )
+    try:
+        async with session.begin_nested():
+            row = await create_ad_account(
+                session,
+                account_id,
+                title=(title or identity.title).strip() or identity.title,
+                external_id=identity.external_id,
+                username=identity.username,
+                token_encrypted=box.encrypt(token),
+                refresh_encrypted=box.encrypt(refresh_token.strip()) if refresh_token else None,
+                token_tail=token_tail(token),
+                advertiser_kind=kind,
+                advertiser_name=advertiser_name if kind == ADVERTISER_THIRD_PARTY else None,
+                advertiser_inn=advertiser_inn if kind == ADVERTISER_THIRD_PARTY else None,
+                client_id=client_id,
+                health=HEALTH_HEALTHY,
+                balance_rub=balance,
+                token_expires_at=token_expires_at,
+            )
+    except IntegrityError:
+        # Тот же кабинет одновременно добавил другой запрос.
+        raise DuplicateAccountError(identity.external_id) from None
     if client_id is not None:
         await cancel_client_requests(session, account_id, client_id)
     logger.info(
@@ -295,6 +332,15 @@ async def add_account(
         row.client_id,
     )
     return _view(row, client_name=client_name)
+
+
+async def _lock_active_account(
+    session: AsyncSession, account_id: int, external_id: str
+) -> AdAccount | None:
+    """Активный кабинет с этим VK-id под блокировкой: привязку решаем по свежим данным."""
+    found = await find_active_ad_account_by_external_id(session, account_id, external_id)
+    row = await lock_ad_account(session, account_id, found.id) if found is not None else None
+    return row if row is not None and row.status == "active" else None
 
 
 async def connect_account(
@@ -308,23 +354,29 @@ async def connect_account(
     expires_at: datetime | None = None,
     oauth_client_id: SecretStr | None = None,
     oauth_client_secret: SecretStr | None = None,
+    allow_shared: bool = True,
+    app_token: bool = False,
     settings: Settings | None = None,
 ) -> AdAccountView:
-    """Подключить кабинет клиента по полученным от kotbot ключам (spec 2026-12-22 §6).
+    """Подключить кабинет клиента по полученным ключам (spec 2026-12-22 §6, 2027-01-02 §6).
 
     В отличие от `add_account`, уже заведённый кабинет — не ошибка: у него
     обновляется доступ, а общий кабинет закрепляется за клиентом. Кабинет другого
     клиента не трогаем (`AccountBoundToOtherClientError`). Пришёл готовый токен без
     пары — сохранённую ранее пару не стираем: ею токен и будет обновляться.
 
+    `allow_shared=False` — общий кабинет не закреплять (`SharedAccountError`).
+    `app_token=True` — токен выпущен нашим приложением («Разрешить»): обновлять его
+    надо парой из окружения, поэтому прежняя пара кабинета стирается.
+
     `identity` — ответ VK по этому же токену; вызывающий уже сверил его с запросом.
     Незакрытые запросы ключей клиента снимаются (У8); свой вызывающий закрывает сам.
+    Клиента блокирует сама; нет его или он в архиве — `ClientNotFoundError`/`ClientError`.
     """
     cfg = settings or get_settings()
     box = _box(cfg)
     if not box.configured:
         raise NotConfiguredError("VK_ADS_SECRET_KEY is empty")
-    client_name = await _resolve_client_name(session, account_id, client_id)
 
     def seal(value: SecretStr | None) -> str | None:
         raw = value.get_secret_value() if value is not None else ""
@@ -332,30 +384,41 @@ async def connect_account(
 
     token = access_token.get_secret_value()
     balance = await fetch_balance(token)
-    row = await find_active_ad_account_by_external_id(session, account_id, identity.external_id)
+    client_name = await _lock_open_client(session, account_id, client_id)
+    row = await _lock_active_account(session, account_id, identity.external_id)
+    created: AdAccount | None = None
     if row is None:
-        row = await create_ad_account(
-            session,
-            account_id,
-            title=identity.title,
-            external_id=identity.external_id,
-            username=identity.username,
-            token_encrypted=box.encrypt(token),
-            refresh_encrypted=seal(refresh_token),
-            token_tail=token_tail(token),
-            advertiser_kind=ADVERTISER_OWNER,
-            client_id=client_id,
-            health=HEALTH_HEALTHY,
-            balance_rub=balance,
-            oauth_client_id_encrypted=seal(oauth_client_id),
-            oauth_client_secret_encrypted=seal(oauth_client_secret),
-            token_expires_at=expires_at,
-        )
-    else:
+        try:
+            async with session.begin_nested():
+                created = await create_ad_account(
+                    session,
+                    account_id,
+                    title=identity.title,
+                    external_id=identity.external_id,
+                    username=identity.username,
+                    token_encrypted=box.encrypt(token),
+                    refresh_encrypted=seal(refresh_token),
+                    token_tail=token_tail(token),
+                    advertiser_kind=ADVERTISER_OWNER,
+                    client_id=client_id,
+                    health=HEALTH_HEALTHY,
+                    balance_rub=balance,
+                    oauth_client_id_encrypted=seal(oauth_client_id),
+                    oauth_client_secret_encrypted=seal(oauth_client_secret),
+                    token_expires_at=expires_at,
+                )
+        except IntegrityError:
+            # Тот же кабинет одновременно подключил другой запрос: дальше как с готовым.
+            row = await _lock_active_account(session, account_id, identity.external_id)
+            if row is None:
+                raise
+    if row is not None:
         if row.client_id not in (None, client_id):
             raise AccountBoundToOtherClientError(str(row.id))
+        if row.client_id is None and not allow_shared:
+            raise SharedAccountError(str(row.id))
         new_pair = bool(oauth_client_id and oauth_client_secret)
-        keeps_old_pair = not new_pair and bool(row.oauth_client_secret_encrypted)
+        keeps_old_pair = not new_pair and not app_token and bool(row.oauth_client_secret_encrypted)
         if keeps_old_pair and expires_at is None:
             expires_at = datetime.now(UTC) + _TOKEN_LIFETIME
         await set_ad_account_tokens(
@@ -368,7 +431,7 @@ async def connect_account(
             token_tail=token_tail(token),
             token_expires_at=expires_at,
         )
-        if new_pair:
+        if new_pair or app_token:
             await set_ad_account_oauth_pair(
                 session,
                 account_id,
@@ -380,9 +443,11 @@ async def connect_account(
         await set_ad_account_health(
             session, account_id, row.id, HEALTH_HEALTHY, balance_rub=balance
         )
+    connected = row or created
+    assert connected is not None
     await cancel_client_requests(session, account_id, client_id)
-    logger.info("ad account connected: id=%s client_id=%s", row.id, client_id)
-    return _view(row, client_name=client_name)
+    logger.info("ad account connected: id=%s client_id=%s", connected.id, client_id)
+    return _view(connected, client_name=client_name)
 
 
 def _is_stale(row: AdAccount, ttl_minutes: int) -> bool:
@@ -470,17 +535,19 @@ async def set_account_client(
     """Изменить привязку существующего кабинета к клиенту.
 
     `client_id=None` снова делает кабинет общим. Бросает `ClientNotFoundError`,
-    если указанный клиент не найден у тенанта, и `AccountNotFoundError`, если
-    нет такого кабинета.
+    если указанный клиент не найден у тенанта, `ClientError`, если он в архиве, и
+    `AccountNotFoundError`, если нет такого кабинета.
     """
-    await _resolve_client_name(session, account_id, client_id)
-    row = await set_ad_account_client(session, account_id, ad_account_id, client_id)
+    await _lock_open_client(session, account_id, client_id)
+    row = await lock_ad_account(session, account_id, ad_account_id)
     if row is None:
         raise AccountNotFoundError(str(ad_account_id))
+    changed = row.client_id != client_id
+    await set_ad_account_client(session, account_id, ad_account_id, client_id)
     if client_id is not None and row.status == "active" and row.health != HEALTH_UNAUTHORIZED:
         await cancel_client_requests(session, account_id, client_id)
     logger.info("ad account client binding changed: id=%s client_id=%s", ad_account_id, client_id)
-    return await _view_with_client(session, account_id, row)
+    return replace(await _view_with_client(session, account_id, row), client_changed=changed)
 
 
 async def _retry_once(operation: Callable[[], Awaitable[T]], *, retry_on: type[Exception]) -> T:
@@ -512,6 +579,29 @@ async def _probe(token: str) -> tuple[str, str | None, str | None]:
         return HEALTH_ERROR, str(exc)[:255], None
 
 
+def _access_of(row: AdAccount) -> tuple[str | None, ...]:
+    """Сохранённый доступ как есть. Шифротекст новый при каждой записи, его и сравниваем."""
+    return (
+        row.token_encrypted,
+        row.refresh_encrypted,
+        row.oauth_client_id_encrypted,
+        row.oauth_client_secret_encrypted,
+    )
+
+
+async def _lock_if_unchanged(
+    session: AsyncSession, account_id: int, ad_account_id: int, used: tuple[str | None, ...]
+) -> bool:
+    """Заблокировать кабинет и проверить, что доступ тот же, с которым ходили в VK.
+
+    Пока VK отвечал, клиент мог ввести новые ключи. Ответ про старые к ним не относится:
+    записать его значило бы погасить или затереть рабочий доступ. Строка в сессии после
+    вызова свежая.
+    """
+    row = await lock_ad_account(session, account_id, ad_account_id)
+    return row is not None and _access_of(row) == used
+
+
 async def check_health(
     session: AsyncSession,
     account_id: int,
@@ -529,6 +619,8 @@ async def check_health(
     (`refresh_account_token`) и перепроверяем новым токеном; если обновление
     не удалось или новый токен тоже отклонён — честно помечаем `unauthorized`,
     без дальнейших попыток (иначе риск зациклиться на VK).
+
+    Ключи за время проверки заменили — результат отбрасываем, возвращаем свежий кабинет.
     """
     cfg = settings or get_settings()
     row = await get_ad_account(session, account_id, ad_account_id)
@@ -547,6 +639,7 @@ async def check_health(
         )
         return await _view_with_client(session, account_id, updated or row)
 
+    used = _access_of(row)
     health, error, balance = await _probe(token)
     if health == HEALTH_UNAUTHORIZED and _can_renew(row):
         try:
@@ -564,9 +657,15 @@ async def check_health(
             )
         else:
             # Не `resolve_token`: он открыл бы вторую транзакцию и ждал бы строку,
-            # которую держит эта.
+            # которую держит эта. Токена нет — кабинет за это время убрали в архив.
+            if not row.token_encrypted:
+                return await _view_with_client(session, account_id, row)
+            used = _access_of(row)
             health, error, balance = await _probe(box.decrypt(row.token_encrypted))
 
+    if not await _lock_if_unchanged(session, account_id, ad_account_id, used):
+        logger.info("ad account access replaced during the check: id=%s", ad_account_id)
+        return await _view_with_client(session, account_id, row)
     if health == HEALTH_UNAUTHORIZED:
         await mark_unauthorized(session, account_id, ad_account_id, error or "")
         return await _view_with_client(session, account_id, row)
@@ -630,7 +729,8 @@ async def refresh_account_token(
     `NotConfiguredError` (не задан `VK_ADS_SECRET_KEY`) и
     `TokenRefreshFailedError` (VK отказал — причина в `__cause__`). Успех и
     отказ различимы явно: полусостояния (обновили, но не сохранили) здесь нет,
-    сохранение — последний шаг перед возвратом.
+    сохранение — последний шаг перед возвратом. Доступ за это время заменили —
+    полученный токен не сохраняем, новые ключи важнее.
     """
     cfg = settings or get_settings()
     row = await get_ad_account(session, account_id, ad_account_id)
@@ -655,6 +755,7 @@ async def refresh_account_token(
             f"cannot decrypt refresh token of ad account {ad_account_id}"
         ) from exc
 
+    used = _access_of(row)
     try:
         new_token = await _issue_new_token(
             refresh_token, oauth_client_id, oauth_client_secret, own_pair=own_pair
@@ -664,6 +765,9 @@ async def refresh_account_token(
             f"VK refused to refresh the token of ad account {ad_account_id}"
         ) from exc
 
+    if not await _lock_if_unchanged(session, account_id, ad_account_id, used):
+        logger.info("ad account access replaced during the refresh: id=%s", ad_account_id)
+        return await _view_with_client(session, account_id, row)
     access_value = new_token.access_token.get_secret_value()
     updated = await set_ad_account_tokens(
         session,
@@ -774,16 +878,23 @@ async def resolve_default_account(
 
 
 async def mark_unauthorized(
-    session: AsyncSession, account_id: int, ad_account_id: int, reason: str
+    session: AsyncSession,
+    account_id: int,
+    ad_account_id: int,
+    reason: str,
+    *,
+    used_token: SecretStr | None = None,
 ) -> None:
     """Пометить кабинет мёртвым: ключи отклонены и продлить их не вышло.
 
     Единственное место, где появляется `unauthorized`, поэтому отсюда же оператор
     узнаёт о потере доступа, один раз, кто бы её ни заметил (У15). Блокировка
     строки нужна, чтобы две проверки сразу не сообщили дважды.
+
+    `used_token` — токен, который VK отклонил. Сейчас сохранён другой — не трогаем.
     """
     row = await lock_ad_account(session, account_id, ad_account_id)
-    if row is None:
+    if row is None or (used_token is not None and not _still_stored(row, used_token)):
         return
     lost_now = row.health != HEALTH_UNAUTHORIZED
     await set_ad_account_health(
@@ -795,6 +906,15 @@ async def mark_unauthorized(
             "работать, продлить ключи не удалось. Обновите ключи, иначе кампании этого "
             "кабинета не запустить и не остановить отсюда."
         )
+
+
+def _still_stored(row: AdAccount, token: SecretStr) -> bool:
+    if not row.token_encrypted:
+        return False
+    try:
+        return _box(get_settings()).decrypt(row.token_encrypted) == token.get_secret_value()
+    except Exception:  # noqa: BLE001 — сменился ключ шифрования: сравнить не с чем
+        return True
 
 
 async def delete_account(session: AsyncSession, account_id: int, ad_account_id: int) -> None:
@@ -855,6 +975,7 @@ __all__ = [
     "ClientNotFoundError",
     "DuplicateAccountError",
     "NoAdAccountError",
+    "SharedAccountError",
     "TokenRefreshFailedError",
     "TokenRefreshUnavailableError",
     "TokenUnavailableError",

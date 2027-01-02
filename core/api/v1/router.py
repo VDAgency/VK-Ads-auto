@@ -20,9 +20,11 @@ from core.api.v1 import (
     briefs,
     cabinet,
     cabinet_analytics,
+    cabinet_connection,
     cabinet_telegram,
     cabinets,
     campaigns,
+    client_keys,
     clients,
     invites,
     key_requests,
@@ -30,6 +32,7 @@ from core.api.v1 import (
     senler,
     site,
     stats,
+    vk_callback,
 )
 
 router = APIRouter(prefix="/api/v1", tags=["v1"])
@@ -45,11 +48,14 @@ router.include_router(analytics.admin_router)
 router.include_router(analytics.internal_router)
 router.include_router(briefs.router)
 router.include_router(cabinet.router)
+router.include_router(cabinet_connection.router)
 router.include_router(cabinet_telegram.router)
 router.include_router(cabinet_telegram.internal_router)
 router.include_router(cabinet_analytics.router)
 router.include_router(cabinets.router)
 router.include_router(campaigns.router)
+router.include_router(client_keys.admin_router)
+router.include_router(client_keys.internal_router)
 router.include_router(clients.admin_router)
 router.include_router(clients.internal_router)
 router.include_router(invites.router)
@@ -58,6 +64,7 @@ router.include_router(miniapp.router)
 router.include_router(senler.router)
 router.include_router(site.router)
 router.include_router(stats.router)
+router.include_router(vk_callback.router)
 
 
 @router.get("/ping")

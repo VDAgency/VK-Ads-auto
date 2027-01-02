@@ -20,7 +20,7 @@ import services.agency_cabinets as agency_cabinets
 from config.settings import Settings
 from cryptography.fernet import Fernet
 from db.base import Base
-from db.models import Account, Client
+from db.models import Account, AdAccount, Client
 from integrations.vk_api import (
     VkAgencyClient,
     VkAgencyClientForbidden,
@@ -189,6 +189,10 @@ def test_success_creates_client_issues_token_and_saves_account() -> None:
         assert view.advertiser_inn == "770123456789"
         assert view.external_id == "10000002"
         assert len(adapter.calls) == 1
+        # Срок токена сохранён: продление идёт заранее (spec 2027-01-02 §6.4).
+        row = await session.get(AdAccount, view.id)
+        assert row is not None and row.token_expires_at is not None
+        assert row.token_expires_at.replace(tzinfo=None) == TOKEN.expires_at.replace(tzinfo=None)
         assert adapter.calls[0]["client_name"] == "Иван Иванов"
         assert adapter.calls[0]["client_info"] == "ИНН 770123456789"
 

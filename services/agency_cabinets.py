@@ -61,6 +61,7 @@ from services.ad_accounts import (
     DuplicateAccountError,
     add_account,
 )
+from services.client_errors import ClientError
 from services.secret_box import NotConfiguredError, SecretBox
 from services.vk_identity import InvalidTokenError, VkUnreachableError
 
@@ -286,8 +287,11 @@ async def create_client_cabinet(
     if not cleaned_tax_id:
         raise AgencyMissingTaxIdError("tax_id (ИНН) is required to create a client cabinet")
 
-    if await get_client(session, account_id, client_id) is None:
+    client = await get_client(session, account_id, client_id)
+    if client is None:
         raise ClientNotFoundError(str(client_id))
+    if client.archived_at is not None:
+        raise ClientError("client_archived")
 
     box = SecretBox(cfg.vk_ads_secret_key.get_secret_value())
     if not box.configured:
@@ -335,6 +339,7 @@ async def create_client_cabinet(
             advertiser_name=full_name.strip(),
             advertiser_inn=cleaned_tax_id,
             client_id=client_id,
+            token_expires_at=token.expires_at,
             settings=cfg,
         )
     except DuplicateAccountError as exc:

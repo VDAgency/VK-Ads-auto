@@ -50,6 +50,8 @@ from services.agency_cabinets import (
     AgencyTokenIssuanceFailedError,
     create_client_cabinet,
 )
+from services.client_errors import ClientError
+from services.connection_done import on_connected
 from services.secret_box import NotConfiguredError
 from services.vk_identity import InvalidTokenError, VkUnreachableError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -79,6 +81,15 @@ class AdAccountOut(BaseModel):
     health_error: str | None
     balance_rub: str | None
     is_usable: bool
+    # Предупреждение, которое надо показать сразу после добавления.
+    note: str | None = None
+
+
+# Токен без ключей продлить нечем (spec 2027-01-02 §6.1).
+ONE_DAY_TOKEN_NOTE = (
+    "Один токен доступа проживёт сутки, потом рекламный кабинет отключится. "
+    "Чтобы доступ продлевался сам, введите пару ключей: client_id и client_secret."
+)
 
 
 class AdAccountsOut(BaseModel):
@@ -186,8 +197,15 @@ async def create_ad_account_response(session: AsyncSession, payload: AdAccountIn
         raise HTTPException(status_code=500, detail="encryption_key_missing") from None
     except ClientNotFoundError:
         raise HTTPException(status_code=422, detail="client_not_found") from None
+    except ClientError as exc:
+        raise HTTPException(status_code=409, detail=exc.code) from None
     await session.commit()
-    return to_out(view)
+    if view.client_id is not None:
+        await on_connected(session, DEFAULT_ACCOUNT_ID, view.client_id)
+    out = to_out(view)
+    if not (payload.refresh_token or "").strip():
+        out.note = ONE_DAY_TOKEN_NOTE
+    return out
 
 
 async def create_agency_cabinet_response(
@@ -229,6 +247,8 @@ async def create_agency_cabinet_response(
         raise HTTPException(status_code=422, detail="tax_id_required") from None
     except ClientNotFoundError:
         raise HTTPException(status_code=422, detail="client_not_found") from None
+    except ClientError as exc:
+        raise HTTPException(status_code=409, detail=exc.code) from None
     except NotConfiguredError:
         raise HTTPException(status_code=500, detail="encryption_key_missing") from None
     except VkOAuthNotConfigured:
@@ -291,6 +311,7 @@ async def create_agency_cabinet_response(
             },
         ) from None
     await session.commit()
+    await on_connected(session, DEFAULT_ACCOUNT_ID, payload.client_id)
     return to_out(view)
 
 
@@ -306,7 +327,11 @@ async def set_ad_account_client_response(
         raise HTTPException(status_code=404, detail="not_found") from None
     except ClientNotFoundError:
         raise HTTPException(status_code=422, detail="client_not_found") from None
+    except ClientError as exc:
+        raise HTTPException(status_code=409, detail=exc.code) from None
     await session.commit()
+    if view.client_id is not None and view.client_changed and view.is_usable:
+        await on_connected(session, DEFAULT_ACCOUNT_ID, view.client_id)
     return to_out(view)
 
 

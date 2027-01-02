@@ -651,6 +651,8 @@ def test_client_has_no_campaign_management_routes() -> None:
     assert client_paths["/api/v1/cabinet/analytics"] == {"get"}
     assert client_paths["/api/v1/cabinet/discounts"] == {"get"}
     words = ("campaign", "launch", "start", "stop", "budget", "ad-account", "apply")
+    # Согласие VK, а не запуск рекламы: слово «start» здесь законно.
+    client_paths.pop("/api/v1/cabinet/connection/oauth/start")
     for path, methods in client_paths.items():
         if methods - {"get"}:
             assert not any(word in path for word in words), path

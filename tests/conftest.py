@@ -22,6 +22,7 @@ from config.settings import get_settings
 from core.api.rate_limit import (
     _brief_limiter,
     _cabinet_auth_limiter,
+    _client_keys_limiter,
     _miniapp_limiter,
     _password_recovery_limiter,
 )
@@ -37,6 +38,7 @@ def _reset_rate_limiters() -> Iterator[None]:
     """Сбросить лимитеры перед каждым тестом — изоляция от соседних тестов."""
     _brief_limiter.reset()
     _cabinet_auth_limiter.reset()
+    _client_keys_limiter.reset()
     _password_recovery_limiter.reset()
     _miniapp_limiter.reset()
     yield
