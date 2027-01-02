@@ -1411,6 +1411,7 @@ async def stop_campaign(
     await session.refresh(campaign, with_for_update=True)
 
     external_id = campaign.external_id
+    final_stats_from: PlatformAdapter | None = None
     if external_id:
         try:
             access = (
@@ -1447,8 +1448,11 @@ async def stop_campaign(
                     "Повторите через 10 минут или проверьте рекламный кабинет VK."
                 )
         elif not _is_stub_campaign(campaign):
-            await _save_final_stats(session, account_id, campaign, platform)
+            final_stats_from = platform
     await campaign_status.transition(session, campaign, campaign_status.STOPPED)
+    if final_stats_from is not None:
+        # После статуса: номер найденной кампании и статус должны уйти одним UPDATE.
+        await _save_final_stats(session, account_id, campaign, final_stats_from)
     return campaign
 
 

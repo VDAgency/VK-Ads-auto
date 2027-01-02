@@ -185,6 +185,9 @@ async def _adopt(
                     # Закрытая оператором остаётся закрытой, остальные ждут включения.
                     await transition(own, row, STOPPED if row.status == STOPPED else PREPARED)
                     outcome = "мы её остановили, деньги не тратятся."
+            elif row.status == LAUNCHED:
+                # Статус прежний, но о запуске клиент ещё не знает: его не подтверждали.
+                client_notify.note_campaign(own, row, client_notify.CAMPAIGN_STARTED)
         await own.commit()
         client_notify.pass_recorded(own, session)
     await session.refresh(campaign)
