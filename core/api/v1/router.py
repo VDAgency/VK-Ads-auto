@@ -18,11 +18,13 @@ from core.api.v1 import (
     admin_operations,
     briefs,
     cabinet,
+    cabinet_telegram,
     cabinets,
     campaigns,
     clients,
     invites,
     key_requests,
+    miniapp,
     senler,
     site,
     stats,
@@ -31,6 +33,7 @@ from core.api.v1 import (
 router = APIRouter(prefix="/api/v1", tags=["v1"])
 router.include_router(ad_accounts.router)
 router.include_router(admin.router)
+router.include_router(admin.internal_router)
 router.include_router(admin_ad_accounts.router)
 router.include_router(admin_campaigns.router)
 router.include_router(admin_channels.router)
@@ -38,12 +41,15 @@ router.include_router(admin_data.router)
 router.include_router(admin_operations.router)
 router.include_router(briefs.router)
 router.include_router(cabinet.router)
+router.include_router(cabinet_telegram.router)
+router.include_router(cabinet_telegram.internal_router)
 router.include_router(cabinets.router)
 router.include_router(campaigns.router)
 router.include_router(clients.admin_router)
 router.include_router(clients.internal_router)
 router.include_router(invites.router)
 router.include_router(key_requests.router)
+router.include_router(miniapp.router)
 router.include_router(senler.router)
 router.include_router(site.router)
 router.include_router(stats.router)

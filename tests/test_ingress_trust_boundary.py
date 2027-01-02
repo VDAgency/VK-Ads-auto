@@ -63,15 +63,16 @@ def _caddy_path_matches(pattern: str, path: str) -> bool:
 
 
 def _is_public_by_design(path: str) -> bool:
-    """Четыре вещи, которые обязаны быть доступны из интернета, и ничего сверх них.
+    """Пять вещей, которые обязаны быть доступны из интернета, и ничего сверх них.
 
     `POST /api/v1/briefs` — приём брифа из веб-формы (у него свой rate-limit);
     `/api/v1/cabinet*` — клиентский кабинет (magic-link и session-cookie);
     `/api/v1/admin/*` — веб-админка оператора (зависимость `require_admin`);
-    `/api/v1/site/reviews` — список роликов-отзывов: только подписи и адреса файлов.
+    `/api/v1/site/reviews` — список роликов-отзывов: только подписи и адреса файлов;
+    `/api/v1/miniapp/auth` — вход из Telegram, данные подписаны токеном бота.
     """
     return (
-        path in ("/api/v1/briefs", "/api/v1/site/reviews")
+        path in ("/api/v1/briefs", "/api/v1/site/reviews", "/api/v1/miniapp/auth")
         or path == "/api/v1/cabinet"
         or path.startswith("/api/v1/cabinet/")
         or path.startswith("/api/v1/admin/")
@@ -145,6 +146,13 @@ def test_operator_paths_stay_closed() -> None:
         "/api/v1/ping",
         "/api/v1/site",
         "/api/v1/site/reviews/1",
+        "/api/v1/operator/email",  # меняет почту оператора без пароля
+        "/api/v1/operator/email/confirm",
+        "/api/v1/operator/password",  # задаёт пароль оператора без текущего
+        "/api/v1/clients/telegram-link",  # подключает любой Telegram по коду
+        "/api/v1/clients/telegram-link/preview",
+        "/api/v1/miniapp",
+        "/api/v1/miniapp/auth/1",
     ]
 
     for path in sensitive:

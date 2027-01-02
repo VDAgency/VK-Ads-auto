@@ -292,9 +292,10 @@ async def set_client_password(
 
 
 async def revoke_client_sessions(session: AsyncSession, account_id: int, client_id: int) -> bool:
-    """Отозвать доступ клиенту: сессии и все ссылки. False — клиента нет.
+    """Отозвать доступ клиенту: сессии, все ссылки и Telegram. False — клиента нет.
 
-    Отправленное письмо больше не работает, поэтому новое можно просить сразу.
+    Отправленное письмо больше не работает, поэтому новое можно просить сразу. Telegram
+    мог подключить похититель сессии: через него он вошёл бы снова.
     """
     now = datetime.now(UTC)
     result = cast(
@@ -302,7 +303,14 @@ async def revoke_client_sessions(session: AsyncSession, account_id: int, client_
         await session.execute(
             update(Client)
             .where(Client.account_id == account_id, Client.id == client_id)
-            .values(sessions_valid_from=now, links_valid_from=now, login_link_sent_at=None)
+            .values(
+                sessions_valid_from=now,
+                links_valid_from=now,
+                login_link_sent_at=None,
+                telegram_user_id=None,
+                telegram_link_hash=None,
+                telegram_link_expires_at=None,
+            )
         ),
     )
     return bool(result.rowcount)

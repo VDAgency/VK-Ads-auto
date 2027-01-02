@@ -38,9 +38,18 @@ def _boundary_timestamp(valid_from: datetime | None) -> int | None:
     return int(aware.timestamp())
 
 
-def generate_session(client_id: int, secret: str, ttl_seconds: int = DEFAULT_TTL_SECONDS) -> str:
-    """Выдать session-токен для client_id со сроком жизни."""
-    now = int(time.time())
+def generate_session(
+    client_id: int,
+    secret: str,
+    ttl_seconds: int = DEFAULT_TTL_SECONDS,
+    *,
+    issued_at: datetime | None = None,
+) -> str:
+    """Выдать session-токен для client_id со сроком жизни.
+
+    `issued_at` — время выпуска, если токен должен пережить только что поднятую границу.
+    """
+    now = int(time.time()) if issued_at is None else int(issued_at.timestamp())
     # Отметка выпуска нужна, чтобы отзыв мог отличить «выдан до» от «выдан после».
     payload = f"{_PURPOSE}:{client_id}:{now + ttl_seconds}:{now}"
     raw = f"{payload}:{_sign(payload, secret)}"

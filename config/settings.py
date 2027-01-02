@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     # Telegram-бот. На время разработки — тестовый токен; перед сдачей заменить.
     # Пустое значение = бот не сконфигурирован.
     bot_token: SecretStr = SecretStr("")
+    # Имя бота без @: из него собирается ссылка «Подключить Telegram» в личном кабинете.
+    # Пусто = кнопка отвечает, что подключение не настроено.
+    bot_username: str = ""
     # Telegram ID операторов (бот принимает команды только от них). В env —
     # список через запятую: OPERATOR_TELEGRAM_IDS=5389520473,5481870843.
     operator_telegram_ids: Annotated[frozenset[int], NoDecode] = frozenset()
@@ -142,6 +145,11 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return value.strip() or cls.model_fields[str(info.field_name)].default
         return value
+
+    @field_validator("bot_username")
+    @classmethod
+    def _strip_at(cls, value: str) -> str:
+        return value.strip().removeprefix("@")
 
     @field_validator("operator_telegram_ids", mode="before")
     @classmethod

@@ -45,6 +45,14 @@ async def _run(scenario: Callable[[AsyncClient], Awaitable[T]]) -> T:
     return result
 
 
+async def _first_password(client: AsyncClient) -> None:
+    resp = await client.post(
+        "/api/v1/operator/password",
+        json={"operator_telegram_id": 555, "password": "first-password"},
+    )
+    assert resp.status_code == 200
+
+
 def test_logout_all_without_session_rejected() -> None:
     async def scenario(client: AsyncClient) -> None:
         resp = await client.post("/api/v1/admin/logout-all")
@@ -72,11 +80,12 @@ def test_logout_all_drops_the_current_device_too() -> None:
 
 def test_password_change_keeps_the_operator_logged_in() -> None:
     async def scenario(client: AsyncClient) -> None:
+        await _first_password(client)
         token = generate_admin_session(555, _SECRET)
 
         resp = await client.post(
             "/api/v1/admin/password",
-            json={"password": "correct-horse-battery"},
+            json={"password": "correct-horse-battery", "current_password": "first-password"},
             cookies={"admin_session": token},
         )
         assert resp.status_code == 200
@@ -92,6 +101,7 @@ def test_password_change_keeps_current_device_and_drops_the_others() -> None:
     """
 
     async def scenario(client: AsyncClient) -> None:
+        await _first_password(client)
         # Две сессии одного оператора: «текущее устройство» и «другое устройство».
         current = generate_admin_session(555, _SECRET)
         other = generate_admin_session(555, _SECRET)
@@ -102,7 +112,7 @@ def test_password_change_keeps_current_device_and_drops_the_others() -> None:
 
         resp = await client.post(
             "/api/v1/admin/password",
-            json={"password": "correct-horse-battery"},
+            json={"password": "correct-horse-battery", "current_password": "first-password"},
             cookies={"admin_session": current},
         )
         assert resp.status_code == 200
