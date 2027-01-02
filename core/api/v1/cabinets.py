@@ -49,6 +49,8 @@ class StatsOut(BaseModel):
     cpc: float
     cpl: float
     is_mock: bool
+    has_data: bool = True
+    incomplete: bool = False
 
 
 class CabinetSyncOut(BaseModel):
@@ -109,6 +111,8 @@ async def cabinet_stats_response(
         cpc=view.cpc,
         cpl=view.cpl,
         is_mock=view.is_mock,
+        has_data=view.has_data,
+        incomplete=view.incomplete,
     )
 
 

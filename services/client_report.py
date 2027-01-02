@@ -1,39 +1,26 @@
-"""Мини-отчёт клиента в его кабинете (B1): свои кампании и метрики, без расхода.
+"""Мини-отчёт клиента в ответе `GET /cabinet`: его кампании с метриками за всё время.
 
-ТЗ 4.2 и критерий приёмки Блока 2: «клиентский мини-кабинет: профиль, мини-отчёт
-по его целям и статистике (read-only)». Расход клиенту не показываем ни в каком
-виде — сознательное решение проекта (клиент платит за услугу, а не за медиабюджет,
-закупочную цену видеть не должен). Поэтому поля расхода в типах отчёта нет вовсе:
-не «скрыто на фронте», а физически отсутствует в данных, которые уходят из ядра.
-
-Метрики — последний срез по кампании, а не сумма истории: переиспользуем
-`db.repositories.aggregate_cabinet_stats`, который уже решает эту задачу приёмом
-`ROW_NUMBER() OVER (PARTITION BY campaign_id ORDER BY captured_at DESC)`
-(см. `tests/test_cabinet_stats_service.py`) — VK отдаёт накопительный итог с начала
-кампании, суммировать срезы нельзя.
+Считает `services.analytics`, поэтому цифры те же, что в аналитике бота и панели.
+Расход, периоды и график клиент видит в `GET /cabinet/analytics` (D016); здесь поля
+расхода нет, форма ответа прежняя.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from db.models import Campaign
-from db.repositories import aggregate_cabinet_stats, list_client_campaigns
+from db.repositories import list_client_campaigns
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from services.brief_parser import TargetType
-from services.goals import target_title
+from services.analytics import (
+    STATUS_TITLES,
+    Measured,
+    Metrics,
+    campaign_metrics,
+    goal_title,
+    resolve_period,
+)
 from services.launch_service import uncertain_reference
-
-# Статус кампании клиенту — по-русски, не сырым кодом площадки (`Campaign.status`,
-# db/models.py). Формулировки согласованы с текстом кабинета (женский род — «кампания»).
-_STATUS_RU: dict[str, str] = {
-    "prepared": "подготовлена",
-    "launched": "запущена",
-    "moderation": "на модерации",
-    "stopped": "остановлена",
-    "failed": "ошибка запуска",
-}
 
 # Статус кампании → этап анкеты на дорожке кабинета (`STAGES`, web/app/cabinet/page.tsx).
 _STAGE_BY_CAMPAIGN: dict[str, str] = {
@@ -44,14 +31,10 @@ _STAGE_BY_CAMPAIGN: dict[str, str] = {
     "failed": "parsed",
 }
 
-# Легаси-кампании без сохранённого/распознанного `object_kind` в `spec_json` —
-# честный неопределённый ярлык вместо падения отчёта.
-_UNKNOWN_GOAL_TITLE = "Реклама"
-
 
 @dataclass(frozen=True, slots=True)
 class ClientCampaignRow:
-    """Одна кампания клиента для мини-отчёта. Поля расхода здесь нет и не будет."""
+    """Одна кампания клиента для мини-отчёта. Расхода здесь нет."""
 
     external_id: str
     goal: str
@@ -59,6 +42,9 @@ class ClientCampaignRow:
     shows: float
     clicks: float
     results: float
+    # `False` — данных нет, нули выше не измерены. `incomplete` — «неполные данные».
+    has_data: bool = True
+    incomplete: bool = False
 
     @property
     def ctr(self) -> float:
@@ -72,24 +58,6 @@ class ClientReport:
     campaigns: list[ClientCampaignRow]
 
 
-def _goal_title(campaign: Campaign) -> str:
-    """Русское название цели кампании по площадке брифа (`spec_json['object_kind']`).
-
-    `object_kind` — значение `TargetType` (`services.brief_parser`), сохранённое в
-    `CampaignSpec.object_kind` при запуске (`services.mapping.build_campaign_spec`).
-    `services.goals.target_title` — уже проверенный единый источник русских названий
-    площадок; не заводим здесь второй параллельный словарь.
-    """
-    kind = (campaign.spec_json or {}).get("object_kind")
-    if not kind:
-        return _UNKNOWN_GOAL_TITLE
-    try:
-        TargetType(kind)
-    except ValueError:
-        return _UNKNOWN_GOAL_TITLE
-    return target_title(kind)
-
-
 async def build_client_report(
     session: AsyncSession, account_id: int, client_id: int
 ) -> ClientReport:
@@ -99,21 +67,25 @@ async def build_client_report(
     `account_id`, и по `client_id`), а не постфильтром здесь.
     """
     campaigns = await list_client_campaigns(session, account_id, client_id)
+    measured = await campaign_metrics(session, account_id, campaigns, resolve_period("all"))
     rows: list[ClientCampaignRow] = []
     for campaign in campaigns:
         external_id = campaign.external_id
         # Неподтверждённой площадкой кампании для клиента нет: показов может и не быть.
         if not external_id or uncertain_reference(campaign) is not None:
             continue
-        agg = await aggregate_cabinet_stats(session, account_id, external_id)
+        part = measured.get(campaign.id, Measured())
+        metrics = part.metrics or Metrics()
         rows.append(
             ClientCampaignRow(
                 external_id=external_id,
-                goal=_goal_title(campaign),
-                status=_STATUS_RU.get(campaign.status, campaign.status),
-                shows=agg["shows"],
-                clicks=agg["clicks"],
-                results=agg["results"],
+                goal=goal_title(campaign),
+                status=STATUS_TITLES.get(campaign.status, campaign.status),
+                shows=metrics.shows,
+                clicks=metrics.clicks,
+                results=metrics.results,
+                has_data=part.metrics is not None,
+                incomplete=part.incomplete,
             )
         )
     return ClientReport(campaigns=rows)

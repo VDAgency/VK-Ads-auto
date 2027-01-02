@@ -248,6 +248,8 @@ class CabinetStats:
     cpc: float
     cpl: float
     is_mock: bool
+    has_data: bool = True
+    incomplete: bool = False
 
 
 @dataclass(frozen=True, slots=True)

@@ -1,7 +1,7 @@
 """Статистика рекламных кабинетов (команда №4) с мок-гейтом (§6–§7 spec 2026-07-15).
 
-Реальные агрегаты, если они есть; иначе, только пока мок-гейт ЯВНО открыт флагом
-`MOCK_STATS_ENABLED` (задача 2, дефект 2), — детерминированные демо-кабинеты и
+Реальные цифры считает `services.analytics`; если их нет, только пока мок-гейт ЯВНО
+открыт флагом `MOCK_STATS_ENABLED` (задача 2, дефект 2), — детерминированные демо-кабинеты и
 метрики (флаг `is_mock=True`). Без флага — честное «данных пока нет», не выдумка.
 Моки не пишутся в БД (§7): синтез на лету, seed по account_id для стабильности.
 """
@@ -13,13 +13,10 @@ from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from config.settings import get_settings
-from db.repositories import (
-    aggregate_cabinet_stats,
-    count_clients,
-    list_cabinet_campaigns,
-)
+from db.repositories import count_clients, list_cabinet_campaigns
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from services.analytics import PeriodKind, campaign_metrics, combine, resolve_period
 from services.launch_service import uncertain_reference
 from services.mock_gate import mock_enabled
 
@@ -29,6 +26,7 @@ _UNCONFIRMED_NAME = "Кампания не подтверждена VK"
 Period = Literal["all", "month", "week"]
 
 _PERIOD_DAYS: dict[Period, int | None] = {"all": None, "month": 30, "week": 7}
+_ANALYTICS_PERIOD: dict[Period, PeriodKind] = {"all": "all", "month": "30d", "week": "7d"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +51,9 @@ class StatsView:
     spent: float
     results: float
     is_mock: bool
+    # `False` — данных нет, нули выше не измерены. `incomplete` — «неполные данные».
+    has_data: bool = True
+    incomplete: bool = False
 
     @property
     def ctr(self) -> float:
@@ -90,11 +91,6 @@ def _mock_metrics(cabinet_id: str, period: Period) -> dict[str, float]:
     spent = round(clicks * 14.5, 0)
     results = round(clicks * 0.11, 0)
     return {"shows": shows, "clicks": clicks, "spent": spent, "results": results}
-
-
-def _period_since(period: Period, now: datetime) -> datetime | None:
-    days = _PERIOD_DAYS[period]
-    return None if days is None else now - timedelta(days=days)
 
 
 async def _gate_open(
@@ -167,16 +163,33 @@ async def cabinet_stats(
 ) -> StatsView:
     """Метрики кабинета за период: реальные агрегаты или демо (пока гейт открыт)."""
     now = now or datetime.now(UTC)
-    since = _period_since(period, now)
-    agg = await aggregate_cabinet_stats(session, account_id, cabinet_id, since=since)
-    has_real = agg["shows"] > 0 or agg["clicks"] > 0 or agg["spent"] > 0
-    if has_real:
-        return StatsView(cabinet_id=cabinet_id, period=period, is_mock=False, **agg)
-
     campaigns = await list_cabinet_campaigns(session, account_id)
+    own = [campaign for campaign in campaigns if campaign.external_id == cabinet_id]
+    measured = await campaign_metrics(
+        session, account_id, own, resolve_period(_ANALYTICS_PERIOD[period], now=now)
+    )
+    total = combine(measured.values())
+    metrics = total.metrics
+    if metrics is not None:
+        return StatsView(
+            cabinet_id=cabinet_id,
+            period=period,
+            shows=metrics.shows,
+            clicks=metrics.clicks,
+            spent=float(metrics.spent),
+            results=metrics.results,
+            is_mock=False,
+            incomplete=total.incomplete,
+        )
+
     if await _gate_open(session, account_id, real_count=len(campaigns), now=now):
         return StatsView(
-            cabinet_id=cabinet_id, period=period, is_mock=True, **_mock_metrics(cabinet_id, period)
+            cabinet_id=cabinet_id,
+            period=period,
+            is_mock=True,
+            has_data=True,
+            incomplete=False,
+            **_mock_metrics(cabinet_id, period),
         )
     return StatsView(
         cabinet_id=cabinet_id,
@@ -186,4 +199,6 @@ async def cabinet_stats(
         spent=0.0,
         results=0.0,
         is_mock=False,
+        has_data=False,
+        incomplete=total.incomplete,
     )

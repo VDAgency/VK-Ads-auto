@@ -101,6 +101,8 @@ class ClientCampaignItem(BaseModel):
     clicks: float
     results: float
     ctr: float
+    has_data: bool = True
+    incomplete: bool = False
 
 
 class ClientReportView(BaseModel):
@@ -363,6 +365,8 @@ async def view_cabinet(
                     clicks=row.clicks,
                     results=row.results,
                     ctr=row.ctr,
+                    has_data=row.has_data,
+                    incomplete=row.incomplete,
                 )
                 for row in report.campaigns
             ]
