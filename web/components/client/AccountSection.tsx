@@ -68,8 +68,6 @@ export function AccountSection({
       setProblem("Вставьте оба ключа: client_id и client_secret.");
       return;
     }
-    // Ключи не живут на странице дольше запроса, каким бы ни был ответ.
-    form.reset();
     setProblem("");
     setBusy(true);
     try {
@@ -79,8 +77,12 @@ export function AccountSection({
           body: JSON.stringify({ client_id: clientId, client_secret: clientSecret }),
         }),
       );
+      form.reset();
       setDone(true);
     } catch (failure) {
+      // VK показывает секрет всего 10 минут: при сбое связи взять его снова может быть негде.
+      // Отказ по самим ключам поля очищает, эта пара уже не пригодится.
+      if (failure instanceof ApiError && failure.status < 500) form.reset();
       setProblem(refusal(failure));
     }
     setBusy(false);

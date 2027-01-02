@@ -56,6 +56,7 @@ export default function AdminPage() {
   // Отказ на самом экране входа тоже приходит как 401, но там уже есть своё сообщение:
   // на вход возвращаем только из рабочей панели.
   const authRef = useRef(auth);
+  const focusBefore = useRef<HTMLElement | null>(null);
   useEffect(() => {
     authRef.current = auth;
   }, [auth]);
@@ -64,6 +65,8 @@ export default function AdminPage() {
     () =>
       onSessionExpired(() => {
         if (authRef.current !== "ok") return;
+        // Второй отказ подряд приходит уже при открытом входе: прежнее место не затираем.
+        focusBefore.current ??= document.activeElement as HTMLElement | null;
         setExpired(true);
         setLoginNotice({
           text: "Вход закончился. Войдите ещё раз, продолжите с того же места.",
@@ -72,6 +75,16 @@ export default function AdminPage() {
       }),
     [],
   );
+
+  // Панель под входом неактивна, фокус с неё слетает: ставим в поле, потом возвращаем.
+  useEffect(() => {
+    if (!expired) return;
+    document.getElementById("op-login")?.focus();
+    return () => {
+      focusBefore.current?.focus();
+      focusBefore.current = null;
+    };
+  }, [expired]);
 
   async function signInAgain() {
     const next = await adminFetch<AdminMe>("/me");

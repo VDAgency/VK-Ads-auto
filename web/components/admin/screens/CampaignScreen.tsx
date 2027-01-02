@@ -33,6 +33,23 @@ function isUncertain(error: unknown): boolean {
   return error.status >= 500 && errorCode(error) !== "platform_error";
 }
 
+/** Отметка «включение отправлено, ответа ещё не видели»: переживает обновление страницы. */
+function startMark(id: number) {
+  const key = `vk-ads-auto:starting:${id}`;
+  const safe = <T,>(work: () => T): T | null => {
+    try {
+      return work();
+    } catch {
+      return null; // Хранилище закрыто: останется предупреждение на открытой странице.
+    }
+  };
+  return {
+    left: () => safe(() => sessionStorage.getItem(key)) != null,
+    put: () => safe(() => sessionStorage.setItem(key, "1")),
+    clear: () => safe(() => sessionStorage.removeItem(key)),
+  };
+}
+
 export function CampaignScreen({ id }: { id: number }) {
   const [state, reload] = useAdminResource<StartPreview>(`/campaigns/${id}/start-preview`);
   const [all, reloadAll] = useAdminResource<{ items: CampaignRow[] }>("/campaigns");
@@ -43,6 +60,8 @@ export function CampaignScreen({ id }: { id: number }) {
   const [message, setMessage] = useState<Message>(null);
   /** Включение оборвалось: показы могут идти, что бы ни было записано у нас. */
   const [maybeRunning, setMaybeRunning] = useState(false);
+  /** То же после обновления страницы: ответа на включение здесь уже не дождаться. */
+  const [unanswered, setUnanswered] = useState(() => startMark(id).left());
 
   const back = <BackLink label="К кампаниям" href={routeHash.campaigns()} />;
   if (state.status === "loading") {
@@ -65,6 +84,7 @@ export function CampaignScreen({ id }: { id: number }) {
   const campaign = state.data;
   const row = all.status === "ready" ? all.data.items.find((item) => item.id === id) : undefined;
   const running = RUNNING_STATUSES.has(campaign.status);
+  const unsure = maybeRunning || (unanswered && !running);
   const draftOnly = campaign.blocker_code === "stub_campaign";
   const startable = STARTABLE_STATUSES.has(campaign.status) && !draftOnly;
   const conditions: [string, React.ReactNode][] = [
@@ -86,6 +106,13 @@ export function CampaignScreen({ id }: { id: number }) {
         : "не указан",
     ],
   ];
+
+  /** Ответ получен, гадать больше не о чем. */
+  function settled() {
+    startMark(id).clear();
+    setMaybeRunning(false);
+    setUnanswered(false);
+  }
 
   function refresh() {
     reload();
@@ -118,7 +145,7 @@ export function CampaignScreen({ id }: { id: number }) {
         <Facts items={conditions} />
         <Notice message={message} />
 
-        {maybeRunning ? (
+        {unsure ? (
           <p className="adm-warn" role="alert">
             <strong>Показы могут идти и тратить деньги.</strong> Чем кончилось включение,
             неизвестно. Остановите показы здесь или проверьте кампанию в рекламном кабинете VK.
@@ -155,7 +182,7 @@ export function CampaignScreen({ id }: { id: number }) {
               Включить показы
             </button>
           ) : null}
-          {running || maybeRunning ? (
+          {running || unsure ? (
             <button
               className="btn btn--danger"
               type="button"
@@ -202,19 +229,23 @@ export function CampaignScreen({ id }: { id: number }) {
           busyLabel="Включаем…"
           onClose={() => setDialog(null)}
           onConfirm={async () => {
+            startMark(id).put();
             try {
               await adminSend("POST", `/campaigns/${id}/start`);
             } catch (error) {
               // Ядро могло записать другое состояние: экран должен показать его.
               refresh();
-              if (!isUncertain(error)) throw error;
+              if (!isUncertain(error)) {
+                if (!unsure) startMark(id).clear();
+                throw error;
+              }
               setDialog(null);
               setMaybeRunning(true);
               setMessage({ text: errorText(error), ok: false });
               return;
             }
             setDialog(null);
-            setMaybeRunning(false);
+            settled();
             setMessage({
               text: "Показы включены. Сначала рекламу проверит VK, затем она начнёт показываться.",
               ok: true,
@@ -244,7 +275,7 @@ export function CampaignScreen({ id }: { id: number }) {
               throw error;
             }
             setDialog(null);
-            setMaybeRunning(false);
+            settled();
             setMessage({ text: result.message, ok: true });
             refresh();
           }}
