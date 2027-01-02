@@ -3,6 +3,7 @@ import { JetBrains_Mono, Onest } from "next/font/google";
 import type { ReactNode } from "react";
 
 import { RememberRefCode } from "@/components/RememberRefCode";
+import { SITE_NAME } from "@/lib/site";
 
 // Токены дизайн-системы — единственный источник значений (см. DESIGN.md).
 // Импортируются первыми: styles.css и надстройки зон читают их переменные.
@@ -33,8 +34,11 @@ const jetBrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "VK Ads auto",
-  description: "Автоматизация запуска рекламы в VK Ads",
+  title: SITE_NAME,
+  description: "Реклама ВКонтакте: анкета, настройка, проверка специалистом и запуск.",
+  // По умолчанию страница закрыта от поиска: панель управления, личный кабинет и
+  // анкеты. Публичные открывает publicPage() из lib/site.ts.
+  robots: { index: false, follow: false },
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {

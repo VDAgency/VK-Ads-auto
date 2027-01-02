@@ -6,7 +6,7 @@ import { BriefForm, type BriefRow } from "@/components/BriefForm";
 import "../brief.css";
 
 export const metadata: Metadata = {
-  title: "Анкета: реклама для бизнеса — Ads·auto",
+  title: "Анкета: реклама для бизнеса | VK Ads Auto",
 };
 
 const BUDGET_OPTIONS = [
@@ -320,7 +320,7 @@ export default function BriefCommunity() {
       <header className="bf-header">
         <div className="bf-header__inner">
           <Link className="bf-brand" href="/">
-            Ads<span className="bf-brand__dot">·</span>auto
+            VK Ads <span className="bf-brand__dot">Auto</span>
           </Link>
           <Link className="bf-header__back" href="/">
             На главную

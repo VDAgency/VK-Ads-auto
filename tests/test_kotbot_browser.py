@@ -18,8 +18,9 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from kotbot.adsvk_flow import text_locator
-from kotbot.browser import LAUNCH_ARGS, PlaywrightBackend
+from cryptography.fernet import Fernet
+from kotbot.adsvk_flow import FlowError, text_locator
+from kotbot.browser import LAUNCH_ARGS, FetchedFile, PlaywrightBackend
 from kotbot.config import KotbotSettings
 from kotbot.selectors import (
     CAPTCHA_MARKER_TEXT,
@@ -30,6 +31,8 @@ from kotbot.selectors import (
     VKID_PASSWORD_INPUT,
     VKID_PHONE_INPUT,
 )
+from kotbot.service import AuthError, KotbotAutomation
+from kotbot.store import CredentialStore, StateStore
 
 # Тексты экранов: маркер кабинета (залогинены) и анонимная главная.
 LOGGED_IN_TEXT = "Кабинет VK Рекламы. Создать кампанию."
@@ -96,6 +99,18 @@ class FakePage:
 
     async def screenshot(self, path: str) -> None:
         self.screenshots.append(path)
+
+    def current_url(self) -> str:
+        return self.goto_calls[-1]
+
+    async def html(self) -> str:
+        return self._screen.text
+
+    async def scroll_to_first(self, selector: str) -> None:
+        raise NotImplementedError
+
+    async def fetch(self, url: str, max_bytes: int) -> FetchedFile:
+        raise NotImplementedError
 
 
 class FakeContext:
@@ -304,16 +319,6 @@ def test_login_reports_login_failed_on_unknown_screen(tmp_path: Path) -> None:
     assert outcome.error_code == "login_failed"
 
 
-def test_login_email_strategy_is_not_scouted(tmp_path: Path) -> None:
-    # Форма входа по почте на kotbot.ru на разведке не снималась (spec §10.1):
-    # селекторы не выдумываем — честный машинный код ошибки.
-    backend, launcher, _ = _backend(tmp_path, _screens_code_required)
-    outcome = asyncio.run(backend.login("email", "user@example.com", "secret"))
-    assert outcome.status == "error"
-    assert outcome.error_code == "not_scouted"
-    assert launcher.launches == []  # браузер ради этого не поднимаем
-
-
 def test_login_rejects_unknown_strategy(tmp_path: Path) -> None:
     backend, launcher, _ = _backend(tmp_path, _screens_code_required)
     outcome = asyncio.run(backend.login("carrier-pigeon", "login", "secret"))
@@ -448,7 +453,7 @@ def test_check_session_reports_alive_session_and_refreshes_state(tmp_path: Path)
 
 def test_check_session_reports_expired_session(tmp_path: Path) -> None:
     backend, _, browser = _backend(tmp_path, lambda: [Screen(text=ANON_TEXT)])
-    check = asyncio.run(backend.check_session("email", b'{"cookies": []}'))
+    check = asyncio.run(backend.check_session("vk", b'{"cookies": []}'))
     assert check.logged_in is False
     assert check.storage_state is None
     assert browser.contexts[0].closed is True
@@ -527,3 +532,51 @@ def test_importing_backend_does_not_import_playwright() -> None:
     import kotbot.browser  # noqa: F401 — важен сам факт импорта без playwright
 
     assert "playwright" not in sys.modules
+
+
+# --- занятый браузер ----------------------------------------------------------------
+
+
+def test_second_vk_login_does_not_hang(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("kotbot.browser.LOCK_WAIT_SECONDS", 0.01)
+    backend, _, browser = _backend(tmp_path, _screens_code_required)
+    key = Fernet.generate_key().decode("ascii")
+    now = 0.0
+    automation = KotbotAutomation(
+        CredentialStore(key, str(tmp_path)),
+        StateStore(key, str(tmp_path)),
+        backend,
+        clock=lambda: now,
+    )
+
+    async def scenario() -> None:
+        nonlocal now
+        first = await automation.auth_start("vk", "+79990000000", "secret")
+        assert first.status == "code_required"
+        # Первый вход ещё ждёт код: честный отказ вместо вечного ожидания.
+        with pytest.raises(AuthError) as error:
+            await automation.auth_start("vk", "+79990000000", "secret")
+        assert error.value.code == "browser_busy"
+        assert browser.contexts[0].closed is False
+        # Срок кода вышел: брошенный вход снимается, новый начинается сразу.
+        now = 301.0
+        second = await automation.auth_start("vk", "+79990000000", "secret")
+        assert second.status == "code_required"
+        assert browser.contexts[0].closed is True
+
+    asyncio.run(asyncio.wait_for(scenario(), timeout=5))
+
+
+def test_check_session_reports_busy_browser(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("kotbot.browser.LOCK_WAIT_SECONDS", 0.01)
+    backend, _, _ = _backend(tmp_path, _screens_code_required)
+
+    async def scenario() -> str:
+        await backend.login("vk", "+79990000000", "secret")
+        with pytest.raises(FlowError) as error:
+            await backend.check_session("vk", b"{}")
+        return error.value.step
+
+    assert asyncio.run(scenario()) == "browser_busy"

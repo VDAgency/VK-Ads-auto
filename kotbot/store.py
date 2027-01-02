@@ -19,6 +19,7 @@ import json
 import os
 import stat
 from pathlib import Path
+from typing import Any
 
 from cryptography.fernet import Fernet, InvalidToken
 
@@ -128,4 +129,25 @@ class StateStore(_EncryptedFileStore):
         return self.configured and self._path(strategy).exists()
 
 
-__all__ = ["CredentialStore", "InvalidToken", "NotConfiguredError", "StateStore"]
+class JournalStore(_EncryptedFileStore):
+    """Память о действиях, которые нельзя повторить вслепую: `journal.{name}.json.enc`.
+
+    Переживает перезапуск: без неё обрыв посреди создания дал бы второй кабинет.
+    """
+
+    def __init__(self, secret_key: str, secrets_dir: str, name: str) -> None:
+        super().__init__(secret_key, secrets_dir)
+        self._path = self._dir / f"journal.{name}.json.enc"
+
+    def load(self) -> dict[str, Any]:
+        raw = self._read(self._path)
+        if raw is None:
+            return {}
+        parsed: dict[str, Any] = json.loads(raw.decode("utf-8"))
+        return parsed
+
+    def save(self, data: dict[str, Any]) -> None:
+        self._write(self._path, json.dumps(data, ensure_ascii=False).encode("utf-8"))
+
+
+__all__ = ["CredentialStore", "InvalidToken", "JournalStore", "NotConfiguredError", "StateStore"]
