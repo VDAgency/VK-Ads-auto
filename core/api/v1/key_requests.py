@@ -22,7 +22,7 @@ from integrations.vk_oauth import VkOAuthUnavailable
 from pydantic import BaseModel, ConfigDict, Field
 from services import key_requests as service
 from services.key_file_parser import MAX_FILE_BYTES, UnsupportedKeyFile
-from services.notifier import notify_operator
+from services.notifier import NotifyButton, notify_operator
 from services.secret_box import InvalidToken, NotConfiguredError
 from services.vk_identity import VkUnreachableError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -180,7 +180,7 @@ async def poll_key_requests(session: Session) -> PollOut:
         report = await service.poll(session, DEFAULT_ACCOUNT_ID)
     await session.commit()
     for notice in report.notices:
-        await notify_operator(notice)
+        await notify_operator(notice, [NotifyButton("🔑 Открыть запросы ключей", "keys")])
     return PollOut(
         messages=report.messages,
         connected=report.connected,

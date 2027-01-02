@@ -18,6 +18,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.pool import StaticPool
 
 T = TypeVar("T")
+
+
+def letter_token(body: str) -> str:
+    """Токен входа из текста письма; пусто — ссылки в письме нет."""
+    return body.partition("?token=")[2].split("\n")[0]
+
+
 Maker = async_sessionmaker[AsyncSession]
 
 

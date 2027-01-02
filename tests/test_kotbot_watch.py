@@ -22,7 +22,7 @@ class _FakeBot:
     def __init__(self) -> None:
         self.sent: list[tuple[int, str]] = []
 
-    async def send_message(self, chat_id: int, text: str) -> None:
+    async def send_message(self, chat_id: int, text: str, **_: Any) -> None:
         self.sent.append((chat_id, text))
 
 
@@ -133,7 +133,7 @@ def test_notify_failure_for_one_operator_does_not_block_others(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class _FlakyBot(_FakeBot):
-        async def send_message(self, chat_id: int, text: str) -> None:
+        async def send_message(self, chat_id: int, text: str, **_: Any) -> None:
             if chat_id == min(_OPERATORS):
                 raise RuntimeError("blocked by user")
             await super().send_message(chat_id, text)

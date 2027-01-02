@@ -65,7 +65,7 @@ async def _call(*, dry_run: bool | None = None, with_campaign: bool = True) -> t
 def test_dry_run_returns_text_and_does_not_notify() -> None:
     messages: list[str] = []
 
-    async def capture(text: str) -> None:
+    async def capture(text: str, buttons: Any = ()) -> None:
         messages.append(text)
 
     register_operator_notifier(capture)
@@ -85,7 +85,7 @@ def test_dry_run_returns_text_and_does_not_notify() -> None:
 def test_real_run_notifies_operator_exactly_once() -> None:
     messages: list[str] = []
 
-    async def capture(text: str) -> None:
+    async def capture(text: str, buttons: Any = ()) -> None:
         messages.append(text)
 
     register_operator_notifier(capture)
@@ -104,7 +104,7 @@ def test_default_without_dry_run_param_sends() -> None:
     """Без явного `dry_run` эндпоинт ведёт себя как боевой прогон n8n."""
     messages: list[str] = []
 
-    async def capture(text: str) -> None:
+    async def capture(text: str, buttons: Any = ()) -> None:
         messages.append(text)
 
     register_operator_notifier(capture)

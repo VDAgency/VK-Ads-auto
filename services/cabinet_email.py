@@ -43,8 +43,35 @@ def _body(magic_link: str) -> str:
 
 async def send_login_link(email: str, magic_link: str, *, settings: Settings | None = None) -> bool:
     """Отправить письмо со ссылкой входа. True — отправлено; False — не сконфигурирован/ошибка."""
-    cfg = settings or get_settings()
-    ok = await _support_delivery(cfg).send_email(email, _SUBJECT, _body(magic_link))
+    return await send_letter(email, _SUBJECT, _body(magic_link), settings=settings)
+
+
+async def send_letter(
+    email: str, subject: str, body: str, *, settings: Settings | None = None
+) -> bool:
+    """Отправить клиенту письмо от support@. True — отправлено; False — не настроено/ошибка."""
+    ok = await _support_delivery(settings or get_settings()).send_email(email, subject, body)
     if not ok:
-        logger.warning("cabinet login link email not sent (SMTP unconfigured or send error)")
+        logger.warning("client letter not sent (SMTP unconfigured or send error)")
     return ok
+
+
+def client_letter(text: str, cabinet_url: str, *, login_link: str | None, from_form: bool) -> str:
+    """Текст письма-уведомления.
+
+    `from_form` — письмо в ответ на анкету: адрес в неё мог вписать посторонний, поэтому
+    имени и других данных из анкеты в письме нет.
+    """
+    parts = ["Здравствуйте!", text]
+    if login_link is not None:
+        parts.append(
+            "Чтобы войти в личный кабинет и задать пароль, перейдите по ссылке:\n"
+            f"{login_link}\n\nСсылка действует 24 часа."
+        )
+    else:
+        parts.append(f"Личный кабинет:\n{cabinet_url}")
+        if from_form:
+            parts.append("Ссылку для входа мы недавно уже отправили отдельным письмом.")
+    if from_form:
+        parts.append("Если вы не заполняли анкету, просто проигнорируйте это письмо.")
+    return "\n\n".join(parts)

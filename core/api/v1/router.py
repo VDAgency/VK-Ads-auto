@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
 from core.api.v1 import (
     ad_accounts,
@@ -27,8 +27,13 @@ from core.api.v1 import (
     site,
     stats,
 )
+from core.api.v1.client_notifications import deliver_client_notifications
 
-router = APIRouter(prefix="/api/v1", tags=["v1"])
+# Доставка уведомлений клиенту подключена ко всем маршрутам сразу: действие, которое их
+# записало, может быть в любом, а без отметки в сессии зависимость ничего не делает.
+router = APIRouter(
+    prefix="/api/v1", tags=["v1"], dependencies=[Depends(deliver_client_notifications)]
+)
 router.include_router(ad_accounts.router)
 router.include_router(admin.router)
 router.include_router(admin_ad_accounts.router)

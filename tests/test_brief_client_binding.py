@@ -20,7 +20,7 @@ from services.password import hash_password
 from services.referral import generate_ref_code
 from sqlalchemy import select
 
-from tests._clients_db import Maker, with_api
+from tests._clients_db import Maker, letter_token, with_api
 from tests.test_brief_intake import VALID_INDIVIDUAL
 
 _SECRET = get_settings().secret_key.get_secret_value()
@@ -35,7 +35,12 @@ def letters(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
         sent.append((email, parse_qs(urlparse(link).query)["token"][0]))
         return True
 
+    async def fake_letter(email: str, _subject: str, body: str) -> bool:
+        sent.append((email, letter_token(body)))
+        return True
+
     monkeypatch.setattr("services.client_access.send_login_link", fake_send)
+    monkeypatch.setattr("services.client_notify.send_letter", fake_letter)
     return sent
 
 
@@ -43,7 +48,7 @@ def letters(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
 def notices() -> Any:
     texts: list[str] = []
 
-    async def sender(text: str) -> None:
+    async def sender(text: str, buttons: Any = ()) -> None:
         texts.append(text)
 
     register_operator_notifier(sender)
@@ -110,7 +115,8 @@ def test_same_phone_makes_new_client_marked_as_duplicate(
         assert len(view["briefs"]) == 1
 
     asyncio.run(with_api(scenario))
-    assert letters == []
+    # Каждому своё письмо, владельцу телефона о чужой анкете ничего не уходит.
+    assert [email for email, _ in letters] == ["owner@example.com", "stranger@example.com"]
     assert any("Возможный дубль" in text for text in notices)
 
 
@@ -140,7 +146,7 @@ def test_invited_client_gets_brief_and_contacts(letters: list[tuple[str, str]]) 
         assert client.email_confirmed_at is None
 
     asyncio.run(with_api(scenario))
-    assert letters == []
+    assert [email for email, _ in letters] == ["owner@example.com"]
 
 
 def test_invited_client_with_taken_email_keeps_card_without_it(
@@ -392,3 +398,22 @@ def test_archived_client_cannot_log_in_but_brief_is_accepted(
 def test_email_token_is_accepted_as_a_login_link() -> None:
     assert verify_token(generate_email_token(4, _SECRET), _SECRET) == 4
     assert verify_token(generate_email_token(4, _SECRET), "other") is None
+
+
+def test_double_submit_leaves_one_letter_with_a_working_link(
+    letters: list[tuple[str, str]],
+) -> None:
+    """Вторая отправка гасит ссылку из первого ответа, но письмо впускает."""
+
+    async def scenario(http: AsyncClient, maker: Maker) -> None:
+        first = await _send(http, _OWNER)
+        await asyncio.sleep(1.1)  # отметки выпуска токенов считаются в секундах
+        second = await _send(http, _OWNER)
+        assert (second["client_id"], second["cabinet_url"]) == (first["client_id"], None)
+        assert [email for email, _ in letters] == ["owner@example.com"]
+        token = parse_qs(urlparse(first["cabinet_url"]).query)["token"][0]
+        assert (await http.get("/api/v1/cabinet", params={"token": token})).status_code == 401
+        view = await http.get("/api/v1/cabinet", params={"token": letters[0][1]})
+        assert view.status_code == 200 and view.json()["email_confirmed"] is True
+
+    asyncio.run(with_api(scenario))

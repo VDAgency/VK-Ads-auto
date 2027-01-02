@@ -31,6 +31,7 @@ from services.account_settings import (
 )
 from services.ad_accounts import HEALTH_UNAUTHORIZED
 from services.client_errors import ClientError
+from services.client_notify import record_keys_needed
 
 CONNECTED = "connected"
 NEEDS_REVIEW = "review"
@@ -206,7 +207,11 @@ async def change_method(
         previous = client.connection_method or default_method
         client.connection_method = method
         client.connection_attempt += 1
-        if (method or default_method) != previous:
+        current = method or default_method
+        if current != previous:
             await cancel_client_requests(session, account_id, client_id)
         await session.flush()
+        # Сброс на «по умолчанию», который и так был «ключи от клиента», не новый выбор.
+        if current == CLIENT_KEYS and (method is not None or previous != CLIENT_KEYS):
+            await record_keys_needed(session, client)
     return await get_connection(session, account_id, client)

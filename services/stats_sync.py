@@ -43,6 +43,7 @@ from db.repositories import (
 from integrations.adapter import PlatformAdapter
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from services import client_notify
 from services.campaign_status import (
     LAUNCHED,
     PREPARED,
@@ -61,7 +62,7 @@ from services.launch_service import (
     recheck_ad_account,
     uncertain_reference,
 )
-from services.notifier import notify_operator
+from services.notifier import NotifyButton, notify_operator
 from services.stats import CampaignStats, fetch_campaign_stats
 
 logger = logging.getLogger(__name__)
@@ -93,6 +94,16 @@ def _map_platform_status(platform_status: str) -> str | None:
     return None
 
 
+_STATUS_NOTICES = {
+    LAUNCHED: "🚀 Кампания №{}: реклама запущена, показы включены.",
+    STOPPED: "⏹ Кампания №{} остановлена в VK, показы прекращены.",
+}
+
+
+def _campaigns_button(campaign: Campaign) -> NotifyButton:
+    return NotifyButton("🚀 Открыть кампании", "campaign", campaign.id)
+
+
 async def _store(
     session: AsyncSession,
     campaign: Campaign,
@@ -105,7 +116,9 @@ async def _store(
 
     `seen` — статус и внешний id до похода на площадку. Если строку за это время
     изменили (оператор остановил или включил), прочитанное устарело: не пишем.
+    О смене статуса сообщаем оператору: её сделал не он, а VK или рекламный кабинет.
     """
+    changed = False
     async with AsyncSession(session.bind, expire_on_commit=False) as own:
         row = await own.get(Campaign, campaign.id, with_for_update=True)
         if row is not None and (row.status, row.external_id) == seen:
@@ -120,9 +133,14 @@ async def _store(
                     stats.results,
                 )
             if status is not None:
-                await transition(own, row, status)
+                changed = await transition(own, row, status)
         await own.commit()
+        client_notify.pass_recorded(own, session)
     await session.refresh(campaign)
+    if changed and status in _STATUS_NOTICES:
+        await notify_operator(
+            _STATUS_NOTICES[status].format(campaign.id), [_campaigns_button(campaign)]
+        )
 
 
 async def _sync_one(session: AsyncSession, campaign: Campaign, adapter: PlatformAdapter) -> None:
@@ -158,7 +176,7 @@ async def _adopt(
                     await adapter.stop(found)
                 except Exception:  # noqa: BLE001 — номер и тревога важнее причины
                     logger.exception("adopted campaign %s could not be stopped", row.id)
-                    await transition(own, row, LAUNCHED)
+                    await transition(own, row, LAUNCHED, notify_client=False)
                     outcome = (
                         "остановить её не удалось. Показы могут идти и тратить деньги. "
                         "Остановите её здесь или в рекламном кабинете VK."
@@ -168,9 +186,13 @@ async def _adopt(
                     await transition(own, row, STOPPED if row.status == STOPPED else PREPARED)
                     outcome = "мы её остановили, деньги не тратятся."
         await own.commit()
+        client_notify.pass_recorded(own, session)
     await session.refresh(campaign)
     if fresh:
-        await notify_operator(f"🚨 Кампания №{campaign.id} нашлась в VK, номер {found}: {outcome}")
+        await notify_operator(
+            f"🚨 Кампания №{campaign.id} нашлась в VK, номер {found}: {outcome}",
+            [_campaigns_button(campaign)],
+        )
     return fresh
 
 
@@ -324,7 +346,12 @@ async def sync_campaign_stats(
     await _check_ad_accounts(session, account_id, cfg)
     await _mark_started_on_platform(session, account_id, cfg, overrides)
     campaigns = await list_active_campaigns(session, account_id)
-    return await _sync_campaigns(session, account_id, campaigns, cfg, overrides)
+    summary = await _sync_campaigns(session, account_id, campaigns, cfg, overrides)
+    # Новые, неудачные и не отправленные из-за перезапуска уведомления (У15). Своя
+    # транзакция до этого закрывается: отправка ходит в сеть.
+    await session.commit()
+    await client_notify.deliver(session, account_id, retry=True)
+    return summary
 
 
 async def sync_cabinet_stats(

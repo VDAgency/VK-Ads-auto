@@ -1,8 +1,9 @@
 """Смена статуса кампании: единственное место, где он меняется (spec 2027-01-02 §14а, У15).
 
 Запуск, включение показов, остановка и синхронизация зовут `transition`. Сюда же
-подключаются действия «при смене статуса» (уведомления клиенту): писать их в каждом
-вызывающем значило бы однажды забыть. Коммит на вызывающем.
+подключены действия «при смене статуса» (уведомления клиенту): писать их в каждом
+вызывающем значило бы однажды забыть. Коммит на вызывающем, уведомление здесь только
+записывается и уходит после коммита (`services/client_notify.py`).
 """
 
 from __future__ import annotations
@@ -13,6 +14,8 @@ from datetime import UTC, datetime
 from db.models import Campaign
 from db.repositories import set_campaign_status
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from services.client_notify import CAMPAIGN_STARTED, CAMPAIGN_STOPPED, record_campaign
 
 logger = logging.getLogger(__name__)
 
@@ -27,12 +30,17 @@ CAMPAIGN_STATUSES = frozenset({PREPARED, LAUNCHED, MODERATION, STOPPED, FAILED})
 RUNNING_STATUSES = frozenset({LAUNCHED, MODERATION})
 
 
-async def transition(session: AsyncSession, campaign: Campaign, new_status: str) -> bool:
+async def transition(
+    session: AsyncSession, campaign: Campaign, new_status: str, *, notify_client: bool = True
+) -> bool:
     """Перевести кампанию в `new_status`. `False`: статус уже такой, ничего не сделано.
 
     Дату первого включения (`launched_at`) ставит сама; повторное включение после
     остановки её не сдвигает. Возврат в `prepared` значит, что показов не было:
     предположительная дата стирается.
+
+    `notify_client=False` — статус `launched` поставлен из осторожности (остановить не
+    вышло, показы только возможны): клиенту о запуске не сообщаем.
     """
     if new_status not in CAMPAIGN_STATUSES:
         raise ValueError(f"unknown campaign status: {new_status!r}")
@@ -51,4 +59,9 @@ async def transition(session: AsyncSession, campaign: Campaign, new_status: str)
         launched_at=datetime.now(UTC) if started and campaign.launched_at is None else None,
     )
     logger.info("campaign %s status: %s -> %s", campaign.id, previous, new_status)
+    if notify_client:
+        if new_status == LAUNCHED:
+            await record_campaign(session, campaign, CAMPAIGN_STARTED)
+        elif new_status == STOPPED and previous in RUNNING_STATUSES:
+            await record_campaign(session, campaign, CAMPAIGN_STOPPED)
     return True

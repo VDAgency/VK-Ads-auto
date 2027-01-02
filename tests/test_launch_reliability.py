@@ -179,7 +179,7 @@ def _fake_vk(monkeypatch: pytest.MonkeyPatch) -> None:
 def notices() -> Iterator[list[str]]:
     sent: list[str] = []
 
-    async def sender(text: str) -> None:
+    async def sender(text: str, buttons: Any = ()) -> None:
         sent.append(text)
 
     notifier.register_operator_notifier(sender)

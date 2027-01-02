@@ -1,5 +1,8 @@
 import asyncio
+from datetime import UTC, datetime, tzinfo
+from typing import Any
 
+import pytest
 from config.settings import get_settings
 from db.models import Discount, Referral
 from db.repositories import create_client
@@ -68,13 +71,34 @@ def test_intake_with_ref_links_referral() -> None:
     assert discount_count == 1
 
 
+def test_discount_month_is_counted_in_moscow_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    """1 февраля 01:00 по Москве — на сервере ещё 31 января."""
+
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, tz: tzinfo | None = None) -> datetime:  # type: ignore[override]
+            return datetime(2027, 1, 31, 22, 0, tzinfo=UTC).astimezone(tz)
+
+    monkeypatch.setattr("services.briefs.datetime", _Clock)
+
+    async def scenario(session: AsyncSession) -> str:
+        referrer = await create_client(session, 1, "Реферер", "ref@e.com", None, None)
+        await session.flush()
+        code = generate_ref_code(referrer.id, get_settings().secret_key.get_secret_value())
+        payload = {**VALID_INDIVIDUAL, "email": "brandnew@e.com"}
+        await intake_brief(session, 1, BriefVariant.INDIVIDUAL, payload, ref_code=code)
+        return (await session.execute(select(Discount))).scalar_one().month
+
+    assert asyncio.run(_with_db(scenario)) == "2027-02"
+
+
 def _capture_operator_messages(scenario: object) -> list[str]:
     """Прогнать сценарий intake с перехватом уведомлений оператору."""
     from services.notifier import register_operator_notifier, reset_operator_notifier
 
     messages: list[str] = []
 
-    async def capture(text: str) -> None:
+    async def capture(text: str, buttons: Any = ()) -> None:
         messages.append(text)
 
     register_operator_notifier(capture)
@@ -95,7 +119,7 @@ def test_intake_with_ref_notifies_operator_about_referral() -> None:
 
     messages = _capture_operator_messages(scenario)
     joined = " ".join(messages)
-    assert "прислал бриф" in joined  # уведомление о самом брифе (Фаза 11)
+    assert "прислал анкету" in joined  # уведомление о самом брифе (Фаза 11)
     assert "привёл" in joined and "Реферер Рома" in joined  # уведомление о реферале (Фаза 10)
 
 
@@ -106,5 +130,5 @@ def test_self_serve_brief_notifies_operator_without_referral() -> None:
         await intake_brief(session, 1, BriefVariant.INDIVIDUAL, payload)
 
     messages = _capture_operator_messages(scenario)
-    assert any("прислал бриф" in m for m in messages)
+    assert any("прислал анкету" in m for m in messages)
     assert not any("привёл" in m for m in messages)  # реферала нет
