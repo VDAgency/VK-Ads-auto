@@ -56,12 +56,20 @@ _PLAIN_LINKS = (
 )
 
 
-async def lock_client(session: AsyncSession, account_id: int, client_id: int) -> Client | None:
-    """Клиент с блокировкой строки; данные перечитываются. SQLite блокировку игнорирует."""
+async def lock_client(
+    session: AsyncSession, account_id: int, client_id: int, *, allow_links: bool = False
+) -> Client | None:
+    """Клиент с блокировкой строки; данные перечитываются. SQLite блокировку игнорирует.
+
+    `allow_links` — другие транзакции могут тем временем добавлять строки со ссылкой на
+    клиента (кампании, анкеты). Без этого загрузка файла и запуск рекламы ждали бы друг
+    друга, и база оборвала бы запуск уже после создания кампании в VK. Удалению и
+    объединению нужна полная блокировка.
+    """
     stmt = (
         select(Client)
         .where(Client.account_id == account_id, Client.id == client_id)
-        .with_for_update()
+        .with_for_update(key_share=allow_links)
         .execution_options(populate_existing=True)
     )
     return (await session.execute(stmt)).scalar_one_or_none()
