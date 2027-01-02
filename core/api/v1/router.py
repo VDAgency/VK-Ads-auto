@@ -27,6 +27,7 @@ from core.api.v1 import (
     campaigns,
     client_keys,
     clients,
+    connections,
     invites,
     key_requests,
     materials,
@@ -68,6 +69,8 @@ router.include_router(client_keys.admin_router)
 router.include_router(client_keys.internal_router)
 router.include_router(clients.admin_router)
 router.include_router(clients.internal_router)
+router.include_router(connections.admin_router)
+router.include_router(connections.internal_router)
 router.include_router(invites.router)
 router.include_router(key_requests.router)
 router.include_router(miniapp.router)

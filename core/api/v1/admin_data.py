@@ -59,6 +59,7 @@ from core.api.v1.briefs import (
     BriefEditOut,
     CreativeIn,
     CreativeLaunchOut,
+    Id,
     creative_http_error,
     hashtag_http_error,
     to_card_out,
@@ -256,7 +257,7 @@ async def edit_brief(
 
 @router.post("/briefs/{brief_id}/creative", status_code=201)
 async def upload_creative(
-    brief_id: int,
+    brief_id: Id,
     data: CreativeIn,
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> CreativeLaunchOut:
@@ -355,7 +356,7 @@ async def send_invite(
 @router.get("/campaigns")
 async def campaigns(
     session: Annotated[AsyncSession, Depends(get_session)],
-    client_id: int | None = None,
+    client_id: Id | None = None,
     status: Annotated[list[CampaignStatus] | None, Query()] = None,
     page: Annotated[int | None, Query(ge=1, le=100_000)] = None,
     per_page: Annotated[int, Query(ge=1, le=100)] = CAMPAIGNS_PER_PAGE,

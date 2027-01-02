@@ -110,6 +110,8 @@ class Settings(BaseSettings):
     # Полный автомат kotbot: создание кабинета и запрос ключей с личной страницы.
     # Выключен — способ kotbot работает полуавтоматом, как раньше.
     kotbot_auto_enabled: bool = False
+    # Чат ВКонтакте с kotbot, единственный, в который автомат пишет и который читает.
+    kotbot_vk_peer_id: int | None = None
 
     # Ручной переключатель канала интеграции (`vk_api` | `kotbot`). Пусто — канал
     # выбирается по умолчанию с health-check и фолбэком (см. `ChannelRouter`).
@@ -141,7 +143,11 @@ class Settings(BaseSettings):
     smtp_support_from_name: str = "VK Ads Auto"
 
     @field_validator(
-        "site_legal_published", "site_media_dir", "operator_contact_username", mode="before"
+        "site_legal_published",
+        "site_media_dir",
+        "operator_contact_username",
+        "kotbot_vk_peer_id",
+        mode="before",
     )
     @classmethod
     def _blank_means_default(cls, value: object, info: ValidationInfo) -> object:

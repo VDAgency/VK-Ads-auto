@@ -197,27 +197,56 @@ async def _find_invite(session: AsyncSession, account_id: int, token: str) -> Br
     return invite
 
 
-async def _lock_invited_client(
-    session: AsyncSession, account_id: int, invite: BriefInvite
-) -> Client | None:
-    """Заблокировать клиента приглашения. `None` — приглашение ни за кем не закреплено.
+async def _lock_people(
+    session: AsyncSession,
+    account_id: int,
+    parsed: ParsedBrief,
+    email: str | None,
+    invite: BriefInvite | None,
+    client_id: int | None,
+) -> tuple[Client | None, set[int]]:
+    """Заблокировать всех, кого анкета может задеть: владельца, хозяина почты, дубль.
 
-    Пока ждали блокировку, клиента могли объединить с другим: тогда приглашение уже
-    указывает на основного. Клиента блокируем раньше приглашения, как и объединение.
+    Ответ: заранее известный клиент (`client_id` либо из приглашения) и id всех
+    заблокированных. Берём их по возрастанию id и раньше приглашения, как и объединение.
+    Кому достанется анкета, решает `_resolve_owner`: он ищет заново, уже под блокировкой.
     """
-    while invite.client_id is not None:
-        client = await lock_client(session, account_id, invite.client_id)
-        if client is not None:
-            return client
-        missing = invite.client_id
+    contact = parsed.contact
+    while True:
+        known_id = client_id
+        if known_id is None and invite is not None:
+            known_id = invite.client_id
+        known = await get_client(session, account_id, known_id) if known_id is not None else None
+        email_owner = await find_client_by_email(session, account_id, email) if email else None
+        duplicate = await find_client_by_phone_or_telegram(
+            session,
+            account_id,
+            contact.phone if known is None or not known.phone else None,
+            contact.telegram if known is None or not known.telegram else None,
+            exclude_id=known_id,
+        )
+        wanted = {person.id for person in (email_owner, duplicate) if person is not None}
+        if known_id is not None:
+            wanted.add(known_id)
+        locked: dict[int, Client] = {}
+        for person_id in sorted(wanted):
+            person = await lock_client(session, account_id, person_id)
+            if person is not None:
+                locked[person_id] = person
+        if known_id is None or known_id in locked:
+            return (locked[known_id] if known_id is not None else None), set(locked)
+        if client_id is not None or invite is None:
+            raise ClientError("client_not_found")
+        # Клиента приглашения объединили с другим или удалили. Отпускаем остальных и
+        # начинаем заново: иначе порядок блокировок нарушится. Ничего ещё не записано.
+        await session.rollback()
         try:
             await session.refresh(invite)
         except InvalidRequestError as exc:
-            # Клиента удалили насовсем вместе с приглашением.
+            # Удалён насовсем вместе с приглашением.
             raise InviteTokenError("not_found") from exc
-        if invite.client_id == missing:
-            return None
-    return None
+        if invite.client_id == known_id:
+            raise InviteTokenError("not_found")
 
 
 async def intake_brief(
@@ -258,34 +287,27 @@ async def intake_brief(
     parsed = parse_brief(payload, variant, require_tax_id=True)
     email = normalize_email(parsed.contact.email or "") or None
     _ensure_fits_card(parsed)
-    known: Client | None = None
-    if invite is not None and client_id is None:
-        known = await _lock_invited_client(session, account_id, invite)
-    if known is None and client_id is None and email is not None:
-        # Владельца почты тоже блокируем раньше приглашения. Кому достанется анкета,
-        # решает `_resolve_owner`: он ищет заново, уже под блокировкой.
-        email_owner = await find_client_by_email(session, account_id, email)
-        if email_owner is not None:
-            await lock_client(session, account_id, email_owner.id)
+    known, locked = await _lock_people(session, account_id, parsed, email, invite, client_id)
+    if client_id is not None and known is not None and known.archived_at is not None:
+        raise ClientError("client_archived")
     if invite is not None and not await mark_invite_received_if_sent(
         session, account_id, invite.id, contact_name=parsed.full_name
     ):
         # Одна ссылка — одна анкета: параллельная отправка успела раньше.
         raise InviteTokenError("inactive")
 
-    if client_id is not None:
-        known = await get_client(session, account_id, client_id)
-        if known is None:
-            raise ClientError("client_not_found")
-        if known.archived_at is not None:
-            raise ClientError("client_archived")
-
     is_public = client_id is None
     email_before = normalize_email(known.email or "") if known is not None else None
     owner = await _resolve_owner(session, account_id, parsed, email, known)
     client = owner.client
-    if owner.duplicate is not None:
-        client.possible_duplicate_of_id = owner.duplicate.id
+    duplicate = owner.duplicate
+    # Совпавшего в последний момент ещё не блокировали, и ждать его уже нельзя: нарушится
+    # порядок. Занят, значит его как раз объединяют: оператору сообщим, пометки не будет.
+    if duplicate is not None and (
+        duplicate.id in locked
+        or await lock_client(session, account_id, duplicate.id, skip_locked=True) is not None
+    ):
+        client.possible_duplicate_of_id = duplicate.id
     used_own_email = not owner.is_new and email is not None and email_before in (None, email)
     if is_public and used_own_email:
         # Перечитываем под блокировкой: `None` поверх устаревшего `None` SQLAlchemy не
@@ -313,7 +335,7 @@ async def intake_brief(
     session.add(brief)
     await session.flush()
     if source != OPERATOR_SOURCE:
-        await record(session, client, BRIEF_RECEIVED, brief.id)
+        await record(session, client, BRIEF_RECEIVED, brief.id, letter=is_public)
 
     await session.commit()
     await session.refresh(brief)

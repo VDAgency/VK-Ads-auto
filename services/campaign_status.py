@@ -3,7 +3,7 @@
 Запуск, включение показов, остановка и синхронизация зовут `transition`. Сюда же
 подключены действия «при смене статуса» (уведомления клиенту): писать их в каждом
 вызывающем значило бы однажды забыть. Коммит на вызывающем, уведомление здесь только
-записывается и уходит после коммита (`services/client_notify.py`).
+отмечается в строке кампании и уходит после коммита (`services/client_notify.py`).
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from db.models import Campaign
 from db.repositories import set_campaign_status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from services.client_notify import CAMPAIGN_STARTED, CAMPAIGN_STOPPED, record_campaign
+from services.client_notify import CAMPAIGN_STARTED, CAMPAIGN_STOPPED, note_campaign
 
 logger = logging.getLogger(__name__)
 
@@ -50,18 +50,22 @@ async def transition(
 
     if new_status == PREPARED:
         campaign.launched_at = None
+    notice = None
+    if notify_client and new_status == LAUNCHED:
+        notice = CAMPAIGN_STARTED
+    elif notify_client and new_status == STOPPED and previous in RUNNING_STATUSES:
+        notice = CAMPAIGN_STOPPED
+    note_campaign(session, campaign, notice)
     started = new_status in RUNNING_STATUSES and previous not in RUNNING_STATUSES
-    await set_campaign_status(
-        session,
-        campaign.account_id,
-        campaign.id,
-        new_status,
-        launched_at=datetime.now(UTC) if started and campaign.launched_at is None else None,
-    )
+    # Всё изменённое в кампании уходит одним UPDATE. Второй в той же транзакции PostgreSQL
+    # проверил бы внешние ключи заново и встал за клиентом, которого держит объединение.
+    with session.no_autoflush:
+        await set_campaign_status(
+            session,
+            campaign.account_id,
+            campaign.id,
+            new_status,
+            launched_at=datetime.now(UTC) if started and campaign.launched_at is None else None,
+        )
     logger.info("campaign %s status: %s -> %s", campaign.id, previous, new_status)
-    if notify_client:
-        if new_status == LAUNCHED:
-            await record_campaign(session, campaign, CAMPAIGN_STARTED)
-        elif new_status == STOPPED and previous in RUNNING_STATUSES:
-            await record_campaign(session, campaign, CAMPAIGN_STOPPED)
     return True
