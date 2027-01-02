@@ -5,19 +5,20 @@
 
 - `get_stats(external_id)` → срез `Stat` (через `services.stats.fetch_campaign_stats`
   и `db.repositories.save_stat`);
-- `get_status(external_id)` → актуальный статус кампании (`set_campaign_status`).
+- `get_status(external_id)` → актуальный статус кампании (`campaign_status.transition`).
 
 Адаптер берём тем же способом, что и остановка кампании
-(`launch_service.adapter_for_channel` по каналу кабинета), — ядро по-прежнему не
-знает про конкретные площадки (CLAUDE.md §1.3). Токен — кабинета САМОЙ кампании
-(`launch_service.campaign_vk_token`), а не из окружения: при нескольких
-кабинетах общий токен подставил бы чужой доступ.
+(`launch_service.campaign_access`), — ядро по-прежнему не знает про конкретные
+площадки (CLAUDE.md §1.3). Токен — кабинета САМОЙ кампании, а не из окружения: при
+нескольких кабинетах общий токен подставил бы чужой доступ.
 
 Ошибка по одной кампании не роняет синк остальных: она попадает в сводку как
-`error` и уходит в лог. Кампания без определённого кабинета (легаси без своего
-`ad_account_id` при отсутствии или неоднозначности кабинета по умолчанию)
+`error` и уходит в лог. Кампания без доступа к своему кабинету
 попадает в сводку как `skipped` — синкать её нечем токеном, но это не повод
-ронять остальные. Коммит — на вызывающем.
+ронять остальные.
+
+Сначала читаем VK, потом пишем: каждая кампания — своя короткая транзакция
+(`_store`). Общая держала бы блокировки строк весь обход, и «Остановить» ждала бы его.
 
 `sync_cabinet_stats` (задача 2, дефект 1) — та же логика, но по ОДНОМУ кабинету
 (`campaign.external_id`): используется входом оператора в кабинет в боте, чтобы
@@ -28,30 +29,45 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Literal
 
 from config.settings import Settings, get_settings
 from db.models import Campaign
 from db.repositories import (
     list_active_campaigns,
+    list_ad_accounts,
     list_cabinet_campaigns,
     save_stat,
-    set_campaign_status,
 )
 from integrations.adapter import PlatformAdapter
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from services.campaign_status import (
+    LAUNCHED,
+    PREPARED,
+    RUNNING_STATUSES,
+    STOPPED,
+    transition,
+)
 from services.launch_service import (
     MODERATION_MARKERS,
+    CampaignAccessError,
     _is_stub_campaign,
-    adapter_for_channel,
+    campaign_access,
     campaign_channel,
-    resolve_channel_vk_token,
+    created_at,
+    meant_to_start,
+    recheck_ad_account,
+    uncertain_reference,
 )
-from services.stats import fetch_campaign_stats
+from services.notifier import notify_operator
+from services.stats import CampaignStats, fetch_campaign_stats
 
 logger = logging.getLogger(__name__)
+
+# Сколько ещё искать в VK закрытую кампанию, создание которой не подтвердилось.
+_LOOKUP_PERIOD = timedelta(days=7)
 
 # Статусы площадки, означающие «кампания крутится».
 _ACTIVE_STATUSES = frozenset({"active", "launched", "running", "started"})
@@ -77,27 +93,85 @@ def _map_platform_status(platform_status: str) -> str | None:
     return None
 
 
-async def _sync_one(
+async def _store(
     session: AsyncSession,
-    account_id: int,
     campaign: Campaign,
-    adapter: PlatformAdapter,
+    seen: tuple[str, str | None],
+    *,
+    stats: CampaignStats | None = None,
+    status: str | None = None,
 ) -> None:
-    """Один цикл «метрики → срез, статус → БД» по кампании."""
+    """Записать прочитанное у площадки своей транзакцией и обновить `campaign`.
+
+    `seen` — статус и внешний id до похода на площадку. Если строку за это время
+    изменили (оператор остановил или включил), прочитанное устарело: не пишем.
+    """
+    async with AsyncSession(session.bind, expire_on_commit=False) as own:
+        row = await own.get(Campaign, campaign.id, with_for_update=True)
+        if row is not None and (row.status, row.external_id) == seen:
+            if stats is not None:
+                await save_stat(
+                    own,
+                    row.account_id,
+                    row.external_id or "",
+                    stats.shows,
+                    stats.clicks,
+                    stats.spent,
+                    stats.results,
+                )
+            if status is not None:
+                await transition(own, row, status)
+        await own.commit()
+    await session.refresh(campaign)
+
+
+async def _sync_one(session: AsyncSession, campaign: Campaign, adapter: PlatformAdapter) -> None:
+    """Один цикл «метрики и статус с площадки → БД» по кампании."""
+    seen = (campaign.status, campaign.external_id)
     external_id = campaign.external_id or ""
     stats = await fetch_campaign_stats(adapter, external_id)
-    await save_stat(
-        session,
-        account_id,
-        external_id,
-        stats.shows,
-        stats.clicks,
-        stats.spent,
-        stats.results,
-    )
     status = _map_platform_status(await adapter.get_status(external_id))
-    if status is not None and status != campaign.status:
-        await set_campaign_status(session, account_id, campaign.id, status)
+    await _store(session, campaign, seen, stats=stats, status=status)
+
+
+async def _adopt(
+    session: AsyncSession, campaign: Campaign, adapter: PlatformAdapter, reference: str
+) -> bool:
+    """Найти в VK кампанию, создание которой не подтвердилось. `False` — пока нет.
+
+    Показы не просили или оператор кампанию уже закрыл — найденную сразу гасим. Поиск
+    идёт без блокировки, под ней только сама остановка: как и в `stop_campaign`, она
+    не должна перемешаться с действием оператора.
+    """
+    seen = (campaign.status, campaign.external_id)
+    found = await adapter.find_campaign(reference)
+    if found is None:
+        return False
+    async with AsyncSession(session.bind, expire_on_commit=False) as own:
+        row = await own.get(Campaign, campaign.id, with_for_update=True)
+        fresh = row is not None and (row.status, row.external_id) == seen
+        if row is not None and fresh:
+            row.external_id = found
+            outcome = "показы идут, как и было задано при запуске."
+            if row.status == STOPPED or not meant_to_start(row):
+                try:
+                    await adapter.stop(found)
+                except Exception:  # noqa: BLE001 — номер и тревога важнее причины
+                    logger.exception("adopted campaign %s could not be stopped", row.id)
+                    await transition(own, row, LAUNCHED)
+                    outcome = (
+                        "остановить её не удалось. Показы могут идти и тратить деньги. "
+                        "Остановите её здесь или в рекламном кабинете VK."
+                    )
+                else:
+                    # Закрытая оператором остаётся закрытой, остальные ждут включения.
+                    await transition(own, row, STOPPED if row.status == STOPPED else PREPARED)
+                    outcome = "мы её остановили, деньги не тратятся."
+        await own.commit()
+    await session.refresh(campaign)
+    if fresh:
+        await notify_operator(f"🚨 Кампания №{campaign.id} нашлась в VK, номер {found}: {outcome}")
+    return fresh
 
 
 async def _adapter_for_campaign(
@@ -107,33 +181,33 @@ async def _adapter_for_campaign(
     channel_name: str,
     settings: Settings,
     overrides: Mapping[str, PlatformAdapter],
-    cache: dict[tuple[str, int | None], PlatformAdapter],
+    cache: dict[tuple[str, int | None, int | None], PlatformAdapter],
 ) -> PlatformAdapter | None:
     """Адаптер для одной кампании: подмена теста → кэш → сборка токеном её кабинета.
 
-    Кэш ключуется парой (канал, `ad_account_id`), а не одним каналом: у одного
-    канала (`vk_api`) разные кабинеты живут на разных токенах, общий кэш по
-    имени канала подсунул бы чужой доступ соседней кампании.
+    Кэш ключуется кабинетом, а не одним каналом: у одного канала (`vk_api`) разные
+    кабинеты живут на разных токенах, общий кэш по имени канала подсунул бы чужой
+    доступ соседней кампании. `cabinet_id` в ключе нужен кампаниям без
+    `ad_account_id`: их кабинет определяется по нему.
 
-    `None` — кабинет VK-кампании нельзя определить однозначно (см.
-    `resolve_channel_vk_token`): синкать её нечем токеном.
+    `None` — доступа к кабинету кампании нет (`campaign_access`): синкать нечем.
     """
     override = overrides.get(channel_name)
     if override is not None:
         return override
 
-    cache_key = (channel_name, campaign.ad_account_id)
+    cache_key = (channel_name, campaign.ad_account_id, campaign.cabinet_id)
     cached = cache.get(cache_key)
     if cached is not None:
         return cached
 
-    vk_token = await resolve_channel_vk_token(session, account_id, campaign, channel_name, settings)
-    if vk_token is None:
+    try:
+        access = await campaign_access(session, account_id, campaign, settings)
+    except CampaignAccessError as exc:
+        logger.warning("campaign %s is not synced: %s", campaign.id, exc)
         return None
-
-    adapter = adapter_for_channel(settings, channel_name, vk_token)
-    cache[cache_key] = adapter
-    return adapter
+    cache[cache_key] = access.adapter
+    return access.adapter
 
 
 async def _sync_campaigns(
@@ -148,7 +222,7 @@ async def _sync_campaigns(
     Переиспользуется `sync_campaign_stats` (весь тенант) и `sync_cabinet_stats`
     (один кабинет) — отличается только то, какие кампании в него попадают.
     """
-    cache: dict[tuple[str, int | None], PlatformAdapter] = {}
+    cache: dict[tuple[str, int | None, int | None], PlatformAdapter] = {}
     summary: dict[int, str] = {}
 
     for campaign in campaigns:
@@ -160,7 +234,13 @@ async def _sync_campaigns(
             if adapter is None:
                 summary[campaign.id] = "skipped"
                 continue
-            await _sync_one(session, account_id, campaign, adapter)
+            reference = uncertain_reference(campaign)
+            if reference and not await _adopt(session, campaign, adapter, reference):
+                summary[campaign.id] = "skipped"
+                continue
+            # Найденную и погашенную спрашивать не о чем: показов у неё нет.
+            if campaign.status in RUNNING_STATUSES:
+                await _sync_one(session, campaign, adapter)
             summary[campaign.id] = "ok"
         except Exception:  # noqa: BLE001 — одна кампания не должна ронять синк остальных
             logger.exception("stats sync failed for campaign %s", campaign.id)
@@ -179,15 +259,21 @@ async def _mark_started_on_platform(
     По умолчанию кампания создаётся незапущенной (`vk_campaign_autostart=False`), и
     оператор включает её руками в VK; остановленную там же могут возобновить. Без
     этой проверки ядро о запуске не узнаёт: клиент видит «Готово к запуску», а
-    метрики не собираются. Сбой проверки не мешает синку идущих кампаний.
+    метрики не собираются. Закрытую кампанию, которую VK не подтвердил, здесь же
+    продолжаем искать: могла появиться позже и тратить деньги.
+    Сбой проверки не мешает синку идущих кампаний.
 
     shortcut: один запрос на каждую незапущенную/остановленную кампанию; когда их
     станут сотни — спрашивать статусы пачкой.
     """
-    cache: dict[tuple[str, int | None], PlatformAdapter] = {}
+    cache: dict[tuple[str, int | None, int | None], PlatformAdapter] = {}
     for campaign in await list_cabinet_campaigns(session, account_id):
         if campaign.status not in ("prepared", "stopped") or _is_stub_campaign(campaign):
             continue
+        reference = uncertain_reference(campaign)
+        if reference and datetime.now(UTC) - created_at(campaign) > _LOOKUP_PERIOD:
+            continue
+        seen = (campaign.status, campaign.external_id)
         try:
             channel_name = await campaign_channel(session, account_id, campaign)
             adapter = await _adapter_for_campaign(
@@ -195,18 +281,27 @@ async def _mark_started_on_platform(
             )
             if adapter is None:
                 continue
+            if reference:
+                await _adopt(session, campaign, adapter, reference)
+                continue
             status = _map_platform_status(await adapter.get_status(campaign.external_id or ""))
+            if status == "launched":
+                await _store(session, campaign, seen, status=status)
         except Exception:  # noqa: BLE001 — одна кампания не должна ронять синк остальных
             logger.warning("start check failed for campaign %s", campaign.id, exc_info=True)
-            continue
-        if status == "launched":
-            await set_campaign_status(
-                session,
-                account_id,
-                campaign.id,
-                status,
-                launched_at=campaign.launched_at or datetime.now(UTC),
-            )
+
+
+async def _check_ad_accounts(session: AsyncSession, account_id: int, cfg: Settings) -> None:
+    """Проверить доступ ко всем кабинетам (У15).
+
+    Ключи, которые можно продлить, проверка продлевает сама; о потере доступа
+    сообщает `ad_accounts.mark_unauthorized`.
+    """
+    for row in await list_ad_accounts(session, account_id):
+        try:
+            await recheck_ad_account(session, account_id, row.id, cfg)
+        except Exception:  # noqa: BLE001 — один кабинет не должен ронять синк
+            logger.exception("access check failed for an ad account")
 
 
 async def sync_campaign_stats(
@@ -225,6 +320,8 @@ async def sync_campaign_stats(
     """
     cfg = settings or get_settings()
     overrides = dict(adapters or {})
+    # До кампаний: продлённые здесь ключи сразу нужны их статистике.
+    await _check_ad_accounts(session, account_id, cfg)
     await _mark_started_on_platform(session, account_id, cfg, overrides)
     campaigns = await list_active_campaigns(session, account_id)
     return await _sync_campaigns(session, account_id, campaigns, cfg, overrides)
