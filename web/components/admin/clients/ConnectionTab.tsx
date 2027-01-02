@@ -262,19 +262,7 @@ function MethodPanel({
   }
 
   if (connection.method === "client_keys") {
-    return (
-      <div className="adm-stack">
-        <p>
-          Клиент сам вводит ключи в личном кабинете, в разделе «Рекламный кабинет». Там же есть
-          подсказка по шагам. Если он прислал ключи вам, введите их здесь.
-        </p>
-        <KeysForm
-          clientId={client.id}
-          clientName={client.display_name}
-          onConnected={onConnection}
-        />
-      </div>
-    );
+    return <ClientKeysPanel client={client} onConnection={onConnection} />;
   }
 
   if (connection.method === "agency") {
@@ -286,6 +274,42 @@ function MethodPanel({
       Клиент открывает личный кабинет, раздел «Рекламный кабинет», и нажимает «Разрешить». После
       этого рекламный кабинет подключится сам.
     </p>
+  );
+}
+
+function ClientKeysPanel({
+  client,
+  onConnection,
+}: {
+  client: ClientDetail;
+  onConnection: (connection: Connection) => void;
+}) {
+  const { busy, message, run } = useAction();
+
+  async function askClient() {
+    // Просьба уходит, когда способ выбран для самого клиента, а не взят из настроек.
+    onConnection(
+      await adminSend<Connection>("PATCH", `/clients/${client.id}/connection`, {
+        method: "client_keys",
+      }),
+    );
+    return "Отправляем клиенту просьбу ввести ключи. Дошла ли она, видно вверху карточки.";
+  }
+
+  return (
+    <div className="adm-stack">
+      <p>
+        Клиент сам вводит ключи в личном кабинете, в разделе «Рекламный кабинет». Там же есть
+        подсказка по шагам. Если он прислал ключи вам, введите их здесь.
+      </p>
+      {client.connection.method_is_default ? (
+        <button className="btn" type="button" disabled={busy} onClick={() => void run(askClient)}>
+          {busy ? "Отправляем…" : "Попросить ключи у клиента"}
+        </button>
+      ) : null}
+      <Notice message={message} />
+      <KeysForm clientId={client.id} clientName={client.display_name} onConnected={onConnection} />
+    </div>
   );
 }
 
