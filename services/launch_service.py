@@ -43,7 +43,6 @@ from db.repositories import (
     lock_ad_account,
     lock_brief_for_launch,
     save_brief_object_resolution,
-    save_stat,
 )
 from integrations.adapter import CampaignPartlyStartedError, PlatformAdapter
 from integrations.channels import Channel, ChannelConfig, ChannelRouter, NoHealthyChannelError
@@ -99,7 +98,7 @@ from services.mapping import (
 from services.notifier import notify_operator
 from services.secret_box import NotConfiguredError
 from services.senler import detect_senler
-from services.stats import fetch_campaign_stats
+from services.stats import fetch_campaign_stats, store_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -1368,15 +1367,7 @@ async def _save_final_stats(
         if not any((stats.shows, stats.clicks, stats.spent, stats.results)):
             return
         async with session.begin_nested():
-            await save_stat(
-                session,
-                account_id,
-                external_id,
-                stats.shows,
-                stats.clicks,
-                stats.spent,
-                stats.results,
-            )
+            await store_snapshot(session, account_id, external_id, stats)
     except Exception:  # noqa: BLE001 — кампания уже остановлена, срез вторичен
         logger.exception("final stats snapshot failed for campaign %s", campaign.id)
 

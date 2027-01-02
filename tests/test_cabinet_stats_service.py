@@ -155,6 +155,7 @@ def test_real_aggregates_use_latest_snapshot_only() -> None:
     """VK отдаёт накопительный итог — второй срез уже включает первый, суммировать нельзя."""
 
     async def scenario(session: AsyncSession) -> tuple[float, float]:
+        await _create_campaign(session, external_id="camp-1")
         session.add(
             Stat(
                 account_id=1,
@@ -187,7 +188,17 @@ def test_real_aggregates_use_latest_snapshot_only() -> None:
 
 def test_ctr_cpc_derived() -> None:
     async def scenario(session: AsyncSession) -> tuple[float, float, bool]:
-        session.add(Stat(account_id=1, campaign_id="camp-1", shows=1000, clicks=50, spent=100))
+        await _create_campaign(session, external_id="camp-1")
+        session.add(
+            Stat(
+                account_id=1,
+                campaign_id="camp-1",
+                shows=1000,
+                clicks=50,
+                spent=100,
+                captured_at=NOW,
+            )
+        )
         await session.commit()
         view = await cabinet_stats(session, 1, "camp-1", "all", now=NOW)
         return view.ctr, view.cpc, view.is_mock
@@ -203,8 +214,17 @@ def test_ctr_cpc_derived() -> None:
 
 def test_cpl_derived() -> None:
     async def scenario(session: AsyncSession) -> float:
+        await _create_campaign(session, external_id="camp-1")
         session.add(
-            Stat(account_id=1, campaign_id="camp-1", shows=1000, clicks=50, spent=250, results=10)
+            Stat(
+                account_id=1,
+                campaign_id="camp-1",
+                shows=1000,
+                clicks=50,
+                spent=250,
+                results=10,
+                captured_at=NOW,
+            )
         )
         await session.commit()
         view = await cabinet_stats(session, 1, "camp-1", "all", now=NOW)
@@ -215,8 +235,17 @@ def test_cpl_derived() -> None:
 
 def test_cpl_zero_safe() -> None:
     async def scenario(session: AsyncSession) -> float:
+        await _create_campaign(session, external_id="camp-1")
         session.add(
-            Stat(account_id=1, campaign_id="camp-1", shows=1000, clicks=50, spent=250, results=0)
+            Stat(
+                account_id=1,
+                campaign_id="camp-1",
+                shows=1000,
+                clicks=50,
+                spent=250,
+                results=0,
+                captured_at=NOW,
+            )
         )
         await session.commit()
         view = await cabinet_stats(session, 1, "camp-1", "all", now=NOW)

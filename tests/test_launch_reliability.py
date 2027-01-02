@@ -1228,6 +1228,35 @@ def test_sync_talks_to_vk_without_an_open_write(monkeypatch: pytest.MonkeyPatch)
     assert open_writes == [False, False]
 
 
+def test_final_snapshot_keeps_the_spend_missing_from_the_reply(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """После остановки срезов больше не будет: ноль расхода остался бы навсегда."""
+
+    async def get_stats(self: FakeVk, campaign_id: str) -> dict[str, float]:
+        return {"shows": 120.0}
+
+    monkeypatch.setattr(FakeVk, "get_stats", get_stats)
+
+    async def scenario(session: AsyncSession) -> None:
+        campaign = await _campaign(session, await _account(session), status="launched")
+        session.add(
+            Stat(
+                account_id=1,
+                campaign_id=campaign.external_id or "",
+                captured_at=datetime(2026, 8, 1, tzinfo=UTC),
+                shows=100,
+                spent=50,
+            )
+        )
+        await session.commit()
+        await stop_campaign(session, 1, campaign.id, settings=_settings())
+        last = (await session.execute(select(Stat).order_by(Stat.id.desc()))).scalars().first()
+        assert last is not None and (last.shows, last.spent) == (120, 50)
+
+    _run(scenario)
+
+
 def test_sync_does_not_overwrite_a_stop_made_meanwhile(monkeypatch: pytest.MonkeyPatch) -> None:
     async def scenario(session: AsyncSession) -> None:
         campaign = await _campaign(session, await _account(session), status="launched")

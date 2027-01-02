@@ -47,6 +47,16 @@ async def _call(
     async with maker() as session:
         session.add(Account(id=1, name="default"))
         if with_stats:
+            session.add(Brief(id=1, account_id=1, variant="individual", payload={}))
+            session.add(
+                Campaign(
+                    account_id=1,
+                    brief_id=1,
+                    status="launched",
+                    objective="socialengagement",
+                    external_id="camp-1",
+                )
+            )
             session.add(Stat(account_id=1, campaign_id="camp-1", shows=1000, clicks=50, spent=100))
         if with_stub_campaign:
             session.add(Client(id=1, account_id=1, full_name="Вячеслав"))

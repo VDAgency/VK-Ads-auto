@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime
 from typing import Any, TypeVar
 
 import pytest
@@ -244,6 +245,54 @@ def test_empty_platform_stats_are_stored_as_zeroes() -> None:
     summary, shows = asyncio.run(_with_db(scenario))
     assert summary == {1: "ok"}
     assert shows == 0.0
+
+
+@pytest.mark.parametrize(
+    ("reply", "stored"),
+    [
+        ({}, None),
+        ({"shows": 0.0, "clicks": 0.0, "spent": 0.0, "goals": 0.0}, None),
+        ({"shows": 0.0}, None),
+        # Не пришёл расход и результат: берём прежние, а не ноль.
+        ({"shows": 120.0, "clicks": 6.0}, (120.0, 6.0, 50.0, 3.0)),
+        # Присланное значение пишем как есть, даже меньшее или нулевое.
+        ({"shows": 90.0, "clicks": 4.0, "spent": 0.0, "goals": 2.0}, (90.0, 4.0, 0.0, 2.0)),
+    ],
+)
+def test_poor_reply_does_not_spoil_the_totals(
+    reply: dict[str, float], stored: tuple[float, ...] | None
+) -> None:
+    adapter = _FakeAdapter(stats=reply, status="blocked")
+    real = (100.0, 5.0, 50.0, 3.0)
+
+    async def scenario(session: AsyncSession) -> tuple[list[tuple[float, ...]], str]:
+        campaign = _campaign(1)
+        session.add(campaign)
+        # Нулевой срез поверх настоящего мог остаться от прежней версии.
+        for hour, row in ((1, real), (2, (0.0, 0.0, 0.0, 0.0))):
+            shows, clicks, spent, results = row
+            session.add(
+                Stat(
+                    account_id=1,
+                    campaign_id="ext-1",
+                    captured_at=datetime(2026, 8, 1, hour, tzinfo=UTC),
+                    shows=shows,
+                    clicks=clicks,
+                    spent=spent,
+                    results=results,
+                )
+            )
+        await session.commit()
+        summary = await sync_campaign_stats(
+            session, 1, settings=_settings(), adapters={"vk_api": adapter}
+        )
+        assert summary == {1: "ok"}
+        rows = (await session.execute(select(Stat).order_by(Stat.id))).scalars().all()
+        return [(r.shows, r.clicks, r.spent, r.results) for r in rows[2:]], campaign.status
+
+    rows, status = asyncio.run(_with_db(scenario))
+    assert rows == ([stored] if stored else [])
+    assert status == "stopped"  # статус обновляется независимо от среза
 
 
 # --- обновление статуса по площадке -----------------------------------------------
