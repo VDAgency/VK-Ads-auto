@@ -22,21 +22,23 @@ from core.api.v1.cabinet_connection import require_oauth_enabled, session_client
 router = APIRouter(prefix="/vk", tags=["vk"])
 
 
-class _HideCallbackQuery(logging.Filter):
-    """Журнал запросов uvicorn пишет адрес целиком, а в нём код, по которому VK даёт токен."""
+class _HideSecretQuery(logging.Filter):
+    """Журнал запросов uvicorn пишет адрес целиком, а в нём бывает пропуск: код VK или
+    токен ссылки из письма. Параметры таких адресов не пишем."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         if isinstance(record.args, tuple):
-            record.args = tuple(
-                f"{CALLBACK_PATH}?[hidden]"
-                if isinstance(arg, str) and arg.startswith(f"{CALLBACK_PATH}?")
-                else arg
-                for arg in record.args
-            )
+            record.args = tuple(_hide(arg) if isinstance(arg, str) else arg for arg in record.args)
         return True
 
 
-logging.getLogger("uvicorn.access").addFilter(_HideCallbackQuery())
+def _hide(value: str) -> str:
+    path, found, query = value.partition("?")
+    secret = path == CALLBACK_PATH or "token" in query.lower()
+    return f"{path}?[hidden]" if found and secret else value
+
+
+logging.getLogger("uvicorn.access").addFilter(_HideSecretQuery())
 
 
 def _back(result: str) -> RedirectResponse:

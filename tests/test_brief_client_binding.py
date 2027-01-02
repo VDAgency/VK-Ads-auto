@@ -329,7 +329,13 @@ def test_letter_token_of_another_client_confirms_nothing() -> None:
         )
         foreign = generate_email_token(2, _SECRET)
         view = await http.get("/api/v1/cabinet", params={"token": foreign})
-        assert (view.json()["client_id"], view.json()["email_confirmed"]) == (1, False)
+        # Ссылка открывает личный кабинет своего владельца, а вошедшему ничего не подтверждает.
+        assert (view.json()["client_id"], view.json()["email_confirmed"]) == (2, True)
+        async with maker() as session:
+            signed_in = await session.get(Client, 1)
+            assert signed_in is not None
+            assert signed_in.email_confirmed_at is None
+            assert signed_in.password_hash is not None
 
     asyncio.run(with_api(scenario))
 

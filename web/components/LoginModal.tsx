@@ -4,11 +4,62 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Segmented } from "@/components/admin/ui/Segmented";
 import { ApiError, apiFetch } from "@/lib/api";
+import { forgetLinkToken } from "@/lib/linkToken";
 
-type LoginMode = "pw" | "link";
+/** Клиент: пароль или ссылка на почту. Администратор: вход и письмо о новом пароле. */
+type LoginMode = "pw" | "link" | "admin" | "admin-reset";
+
+const FIRST_FIELD: Record<LoginMode, string> = {
+  pw: "lm-email",
+  link: "lm-forgot-email",
+  admin: "lm-admin-login",
+  "admin-reset": "lm-admin-email",
+};
+
+const NO_CONNECTION = "Не удалось связаться с сервером. Проверьте соединение.";
+const TOO_MANY = "Слишком много попыток. Подождите немного и попробуйте снова.";
+
+/** Раздел, из которого отправили на вход: `/?login=1#account`. */
+function returnHash(): string {
+  return new URLSearchParams(location.search).has("login") ? location.hash : "";
+}
+
+/** Поле пароля с кнопкой «показать». */
+function PasswordInput({ id }: { id: string }) {
+  const [visible, setVisible] = useState(false);
+  return (
+    <div className="lp-input-wrap">
+      <input
+        id={id}
+        name="password"
+        type={visible ? "text" : "password"}
+        autoComplete="current-password"
+        placeholder="Ваш пароль"
+        required
+      />
+      <button
+        className={visible ? "lp-eye is-on" : "lp-eye"}
+        type="button"
+        aria-label={visible ? "Скрыть пароль" : "Показать пароль"}
+        aria-pressed={visible}
+        data-toggle-password={id}
+        onClick={() => setVisible((value) => !value)}
+      >
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <path
+            d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"
+            stroke="currentColor"
+            strokeWidth="1.8"
+          />
+          <circle cx="12" cy="12" r="3" stroke="currentColor" strokeWidth="1.8" />
+        </svg>
+      </button>
+    </div>
+  );
+}
 
 /**
- * Модалка входа в кабинет.
+ * Окно входа. Сначала форма клиента, вход для администратора по ссылке внизу.
  *
  * Перенос прежнего инлайнового скрипта лендинга без потерь по доступности
  * (WAI-ARIA APG): ловушка фокуса внутри карточки, Esc закрывает и возвращает
@@ -17,15 +68,16 @@ type LoginMode = "pw" | "link";
  *
  * Открывается кликом по любому элементу с `data-open-login` (они разбросаны по
  * странице: шапка, герой, финальный CTA) и автоматически при `?login=1` —
- * туда отправляет кабинет, если сессии нет.
+ * туда отправляет личный кабинет, если сессии нет. `?login=connect` — вход понадобился
+ * посреди подключения рекламного кабинета, `?login=link` — ссылка из письма не подошла.
  */
 export function LoginModal() {
   const [open, setOpen] = useState(false);
   const [mode, setMode] = useState<LoginMode>("pw");
   const [error, setError] = useState("");
-  const [showPassword, setShowPassword] = useState(false);
   const [loggingIn, setLoggingIn] = useState(false);
   const [sendingLink, setSendingLink] = useState(false);
+  const [reason, setReason] = useState<string | null>(null);
   const [linkMsg, setLinkMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const cardRef = useRef<HTMLDivElement>(null);
@@ -34,6 +86,7 @@ export function LoginModal() {
   const openModal = useCallback(() => {
     lastFocusedRef.current = document.activeElement as HTMLElement | null;
     setError("");
+    setLinkMsg(null);
     setMode("pw");
     setOpen(true);
   }, []);
@@ -61,9 +114,11 @@ export function LoginModal() {
   // Прочитать location можно только после монтирования, отсюда одно-разовый
   // setState на старте.
   useEffect(() => {
-    if (new URLSearchParams(location.search).get("login") === "1") {
+    const asked = new URLSearchParams(location.search).get("login");
+    if (asked === "1" || asked === "connect" || asked === "link") {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       openModal();
+      setReason(asked);
     }
   }, [openModal]);
 
@@ -86,8 +141,7 @@ export function LoginModal() {
   // Фокус на первое поле выбранного способа входа.
   useEffect(() => {
     if (!open) return;
-    const id = mode === "pw" ? "lm-email" : "lm-forgot-email";
-    const timer = setTimeout(() => document.getElementById(id)?.focus(), 20);
+    const timer = setTimeout(() => document.getElementById(FIRST_FIELD[mode])?.focus(), 20);
     return () => clearTimeout(timer);
   }, [open, mode]);
 
@@ -116,70 +170,126 @@ export function LoginModal() {
     }
   }
 
+  function switchMode(next: LoginMode) {
+    setMode(next);
+    setError("");
+    setLinkMsg(null);
+  }
+
+  const isAdmin = mode === "admin" || mode === "admin-reset";
+
   async function handlePasswordSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (loggingIn) return;
     setError("");
 
-    const form = event.currentTarget;
-    const email = (form.elements.namedItem("email") as HTMLInputElement).value.trim();
-    const password = (form.elements.namedItem("password") as HTMLInputElement).value;
+    const form = new FormData(event.currentTarget);
+    const login = String(form.get("login") ?? "").trim();
+    const password = String(form.get("password") ?? "");
 
-    if (!email || !password) {
-      setError("Введите email и пароль.");
+    if (!login || !password) {
+      setError(isAdmin ? "Введите email или Telegram ID и пароль." : "Введите email и пароль.");
       return;
     }
 
     setLoggingIn(true);
     try {
-      await apiFetch("/cabinet/login", {
-        method: "POST",
-        body: JSON.stringify({ email, password }),
-      });
-      location.href = "/cabinet.html";
+      if (isAdmin) {
+        await apiFetch("/admin/login", {
+          method: "POST",
+          body: JSON.stringify({ login, password }),
+        });
+        location.href = "/admin.html";
+      } else {
+        await apiFetch("/cabinet/login", {
+          method: "POST",
+          body: JSON.stringify({ email: login, password }),
+        });
+        forgetLinkToken();
+        location.href = `/cabinet.html${returnHash()}`;
+      }
       return;
     } catch (err) {
-      if (err instanceof ApiError) {
-        setError(
-          err.status === 429
-            ? "Слишком много попыток. Подождите минуту и попробуйте снова."
-            : "Неверный email или пароль.",
-        );
-      } else {
-        setError("Не удалось связаться с сервером. Проверьте соединение.");
-      }
+      if (!(err instanceof ApiError)) setError(NO_CONNECTION);
+      else if (err.status === 429) setError(TOO_MANY);
+      else if (err.status === 401) {
+        setError(isAdmin ? "Логин или пароль не подходят." : "Неверный email или пароль.");
+      } else if (err.status === 403) setError("Личный кабинет закрыт, напишите специалисту.");
+      else setError("Войти не получилось. Попробуйте чуть позже.");
     }
     setLoggingIn(false);
   }
 
   async function handleLinkSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (sendingLink) return;
 
-    const form = event.currentTarget;
-    const email = (form.elements.namedItem("email") as HTMLInputElement).value.trim();
+    const email = String(new FormData(event.currentTarget).get("email") ?? "").trim();
     setLinkMsg(null);
-    if (!email) return;
+    if (!email) {
+      setLinkMsg({ ok: false, text: "Введите email." });
+      return;
+    }
 
     setSendingLink(true);
-    let ok = false;
     try {
-      await apiFetch("/cabinet/request-link", {
+      await apiFetch(isAdmin ? "/admin/request-link" : "/cabinet/request-link", {
         method: "POST",
         body: JSON.stringify({ email }),
       });
-      ok = true;
-    } catch {
-      ok = false;
+      // Ответ намеренно не раскрывает, есть ли такой человек.
+      setLinkMsg({
+        ok: true,
+        text: isAdmin
+          ? "Если такой администратор есть, мы отправили письмо со ссылкой для нового пароля."
+          : "Если вы уже заполняли анкету с этой почтой, ссылка для входа придёт письмом. Шлём не чаще раза в 10 минут: проверьте прошлое письмо и папку «Спам».",
+      });
+    } catch (err) {
+      setLinkMsg({
+        ok: false,
+        text: err instanceof ApiError && err.status === 429 ? TOO_MANY : NO_CONNECTION,
+      });
     }
-
-    // Ответ намеренно не раскрывает, есть ли такой клиент.
-    setLinkMsg({
-      ok,
-      text: ok
-        ? "Если аккаунт с таким email есть, мы отправили ссылку для входа."
-        : "Не удалось отправить. Попробуйте позже.",
-    });
     setSendingLink(false);
   }
+
+  const passwordSubmit = (
+    <>
+      <div className="lp-modal__error" role="alert" hidden={!error}>
+        {error}
+      </div>
+      <button
+        className={
+          loggingIn
+            ? "btn btn--primary lp-modal__submit is-loading"
+            : "btn btn--primary lp-modal__submit"
+        }
+        type="submit"
+        disabled={loggingIn}
+      >
+        {loggingIn ? "Входим…" : "Войти"}
+      </button>
+    </>
+  );
+
+  const linkSubmit = (
+    <>
+      <div
+        className={linkMsg ? `lp-modal__msg ${linkMsg.ok ? "is-ok" : "is-err"}` : "lp-modal__msg"}
+        role="status"
+        hidden={!linkMsg}
+      >
+        {linkMsg?.text}
+      </div>
+      <button
+        className={sendingLink ? "btn lp-modal__submit is-loading" : "btn lp-modal__submit"}
+        type="submit"
+        disabled={sendingLink}
+      >
+        {sendingLink ? "Отправляем…" : "Прислать ссылку"}
+      </button>
+    </>
+  );
 
   return (
     <div
@@ -188,6 +298,7 @@ export function LoginModal() {
       role="dialog"
       aria-modal="true"
       aria-labelledby="lm-title"
+      aria-describedby="lm-sub"
       hidden={!open}
     >
       <div className="lp-modal__backdrop" onClick={closeModal}></div>
@@ -213,138 +324,134 @@ export function LoginModal() {
           <span className="lp-modal__badge" aria-hidden="true">
             A
           </span>
-          <span className="lp-modal__kicker">
-            <span className="lp-modal__live" aria-hidden="true"></span>Личный кабинет
-          </span>
           <h2 className="lp-modal__title" id="lm-title">
-            Вход в кабинет
+            {isAdmin ? "Вход для администратора" : "Вход в личный кабинет"}
           </h2>
-          <p className="lp-modal__sub">Как идёт ваша реклама — в одном месте.</p>
+          <p className="lp-modal__sub" id="lm-sub">
+            {isAdmin
+              ? "Панель управления рекламой и клиентами."
+              : reason === "connect"
+                ? "Войдите, чтобы закончить подключение рекламного кабинета."
+                : reason === "link"
+                  ? "Ссылка из письма не подошла: она устарела или её уже использовали. Войдите по паролю или запросите новую ссылку."
+                  : "Как идёт ваша реклама, в одном месте."}
+          </p>
         </div>
 
-        {/* Два реальных способа входа: по паролю или по ссылке на почту. */}
-        <Segmented
-          value={mode}
-          onChange={setMode}
-          ariaLabel="Способ входа"
-          options={[
-            { value: "pw", label: "По паролю" },
-            { value: "link", label: "По ссылке на почту" },
-          ]}
-        />
+        {isAdmin ? null : (
+          <Segmented
+            value={mode}
+            onChange={switchMode}
+            ariaLabel="Способ входа"
+            options={[
+              { value: "pw", label: "По паролю" },
+              { value: "link", label: "По ссылке на почту" },
+            ]}
+          />
+        )}
 
-        {/* Способ 1 — email + пароль. */}
-        <form
-          className="lp-modal__pane"
-          id="lm-form-pw"
-          noValidate
-          hidden={mode !== "pw"}
-          onSubmit={handlePasswordSubmit}
-        >
-          <div className="form-field">
-            <label htmlFor="lm-email">Email</label>
-            <input
-              id="lm-email"
-              name="email"
-              type="email"
-              autoComplete="email"
-              placeholder="you@example.com"
-              required
-            />
-          </div>
-          <div className="form-field">
-            <label htmlFor="lm-password">Пароль</label>
-            <div className="lp-input-wrap">
+        {mode === "pw" ? (
+          <form className="lp-modal__pane" key="pw" noValidate onSubmit={handlePasswordSubmit}>
+            <div className="form-field">
+              <label htmlFor="lm-email">Email</label>
               <input
-                id="lm-password"
-                name="password"
-                type={showPassword ? "text" : "password"}
-                autoComplete="current-password"
-                placeholder="Ваш пароль"
+                id="lm-email"
+                name="login"
+                type="email"
+                autoComplete="email"
+                placeholder="you@example.com"
                 required
               />
-              <button
-                className={showPassword ? "lp-eye is-on" : "lp-eye"}
-                type="button"
-                aria-label={showPassword ? "Скрыть пароль" : "Показать пароль"}
-                aria-pressed={showPassword}
-                data-toggle-password="lm-password"
-                onClick={() => setShowPassword((value) => !value)}
-              >
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                  <path
-                    d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z"
-                    stroke="currentColor"
-                    strokeWidth="1.8"
-                  />
-                  <circle cx="12" cy="12" r="3" stroke="currentColor" strokeWidth="1.8" />
-                </svg>
-              </button>
             </div>
-          </div>
-          <div className="lp-modal__error" id="lm-error" role="alert" hidden={!error}>
-            {error}
-          </div>
-          <button
-            className={
-              loggingIn
-                ? "btn btn--primary lp-modal__submit is-loading"
-                : "btn btn--primary lp-modal__submit"
-            }
-            id="lm-login"
-            type="submit"
-            disabled={loggingIn}
-          >
-            {loggingIn ? "Входим…" : "Войти"}
-          </button>
-        </form>
+            <div className="form-field">
+              <label htmlFor="lm-password">Пароль</label>
+              <PasswordInput id="lm-password" />
+            </div>
+            {passwordSubmit}
+          </form>
+        ) : null}
 
-        {/* Способ 2 — ссылка для входа на почту (первый вход / забытый пароль). */}
-        <form
-          className="lp-modal__pane"
-          id="lm-form-link"
-          noValidate
-          hidden={mode !== "link"}
-          onSubmit={handleLinkSubmit}
-        >
-          <p className="lp-modal__hint">
-            Пришлём ссылку для входа на вашу почту — подойдёт, если вы ещё не задавали пароль или
-            забыли его.
-          </p>
-          <div className="form-field">
-            <label htmlFor="lm-forgot-email">Email</label>
-            <input
-              id="lm-forgot-email"
-              name="email"
-              type="email"
-              autoComplete="email"
-              placeholder="you@example.com"
-              required
-            />
-          </div>
-          <div
-            className={
-              linkMsg ? `lp-modal__msg ${linkMsg.ok ? "is-ok" : "is-err"}` : "lp-modal__msg"
-            }
-            id="lm-forgot-msg"
-            role="status"
-            hidden={!linkMsg}
-          >
-            {linkMsg?.text}
-          </div>
-          <button
-            className={sendingLink ? "btn lp-modal__submit is-loading" : "btn lp-modal__submit"}
-            id="lm-forgot-send"
-            type="submit"
-            disabled={sendingLink}
-          >
-            {sendingLink ? "Отправляем…" : "Прислать ссылку"}
-          </button>
-        </form>
+        {/* Ссылка на почту: первый вход или забытый пароль. */}
+        {mode === "link" ? (
+          <form className="lp-modal__pane" key="link" noValidate onSubmit={handleLinkSubmit}>
+            <p className="lp-modal__hint">
+              Пришлём ссылку для входа. Подойдёт, если вы ещё не задавали пароль или забыли его.
+            </p>
+            <div className="form-field">
+              <label htmlFor="lm-forgot-email">Email</label>
+              <input
+                id="lm-forgot-email"
+                name="email"
+                type="email"
+                autoComplete="email"
+                placeholder="you@example.com"
+                required
+              />
+            </div>
+            {linkSubmit}
+          </form>
+        ) : null}
 
-        <p className="lp-modal__foot">
-          Ещё не заполняли анкету? <a href="/brief-individual.html">Заполнить анкету&nbsp;→</a>
-        </p>
+        {mode === "admin" ? (
+          <form className="lp-modal__pane" key="admin" noValidate onSubmit={handlePasswordSubmit}>
+            <div className="form-field">
+              <label htmlFor="lm-admin-login">Email или Telegram ID</label>
+              <input
+                id="lm-admin-login"
+                name="login"
+                type="text"
+                autoComplete="username"
+                autoCapitalize="off"
+                required
+              />
+            </div>
+            <div className="form-field">
+              <label htmlFor="lm-admin-password">Пароль</label>
+              <PasswordInput id="lm-admin-password" />
+            </div>
+            {passwordSubmit}
+            <button
+              className="lp-modal__link"
+              type="button"
+              onClick={() => switchMode("admin-reset")}
+            >
+              Забыли пароль?
+            </button>
+          </form>
+        ) : null}
+
+        {mode === "admin-reset" ? (
+          <form className="lp-modal__pane" key="reset" noValidate onSubmit={handleLinkSubmit}>
+            <p className="lp-modal__hint">
+              Пришлём письмо со ссылкой, по ней зададите новый пароль.
+            </p>
+            <div className="form-field">
+              <label htmlFor="lm-admin-email">Email администратора</label>
+              <input id="lm-admin-email" name="email" type="email" autoComplete="email" required />
+            </div>
+            {linkSubmit}
+            <button className="lp-modal__link" type="button" onClick={() => switchMode("admin")}>
+              Вернуться ко входу
+            </button>
+          </form>
+        ) : null}
+
+        <div className="lp-modal__foot">
+          {isAdmin ? (
+            <button className="lp-modal__link" type="button" onClick={() => switchMode("pw")}>
+              Вход для клиентов
+            </button>
+          ) : (
+            <>
+              <p>
+                Ещё не заполняли анкету? <a href="/brief-individual.html">Заполнить анкету</a>
+              </p>
+              <button className="lp-modal__link" type="button" onClick={() => switchMode("admin")}>
+                Вход для администратора
+              </button>
+            </>
+          )}
+        </div>
       </div>
     </div>
   );
