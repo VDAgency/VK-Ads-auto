@@ -116,6 +116,7 @@ export type AdminMe = {
   operator_id: number;
   email: string | null;
   password_set: boolean;
+  tours_seen: string[];
 };
 
 export type Overview = { clients: number; pending: number; recent: number; campaigns: number };

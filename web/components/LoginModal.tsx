@@ -187,7 +187,7 @@ export function LoginModal() {
     const password = String(form.get("password") ?? "");
 
     if (!login || !password) {
-      setError(isAdmin ? "Введите email или Telegram ID и пароль." : "Введите email и пароль.");
+      setError(isAdmin ? "Введите почту или Telegram ID и пароль." : "Введите почту и пароль.");
       return;
     }
 
@@ -211,7 +211,7 @@ export function LoginModal() {
       if (!(err instanceof ApiError)) setError(NO_CONNECTION);
       else if (err.status === 429) setError(TOO_MANY);
       else if (err.status === 401) {
-        setError(isAdmin ? "Логин или пароль не подходят." : "Неверный email или пароль.");
+        setError(isAdmin ? "Логин или пароль не подходят." : "Неверная почта или пароль.");
       } else if (err.status === 403) setError("Личный кабинет закрыт, напишите специалисту.");
       else setError("Войти не получилось. Попробуйте чуть позже.");
     }
@@ -225,7 +225,7 @@ export function LoginModal() {
     const email = String(new FormData(event.currentTarget).get("email") ?? "").trim();
     setLinkMsg(null);
     if (!email) {
-      setLinkMsg({ ok: false, text: "Введите email." });
+      setLinkMsg({ ok: false, text: "Введите почту." });
       return;
     }
 
@@ -348,7 +348,7 @@ export function LoginModal() {
         {mode === "pw" ? (
           <form className="lp-modal__pane" key="pw" noValidate onSubmit={handlePasswordSubmit}>
             <div className="form-field">
-              <label htmlFor="lm-email">Email</label>
+              <label htmlFor="lm-email">Почта</label>
               <input
                 id="lm-email"
                 name="login"
@@ -373,7 +373,7 @@ export function LoginModal() {
               Пришлём ссылку для входа. Подойдёт, если вы ещё не задавали пароль или забыли его.
             </p>
             <div className="form-field">
-              <label htmlFor="lm-forgot-email">Email</label>
+              <label htmlFor="lm-forgot-email">Почта</label>
               <input
                 id="lm-forgot-email"
                 name="email"
@@ -390,7 +390,7 @@ export function LoginModal() {
         {mode === "admin" ? (
           <form className="lp-modal__pane" key="admin" noValidate onSubmit={handlePasswordSubmit}>
             <div className="form-field">
-              <label htmlFor="lm-admin-login">Email или Telegram ID</label>
+              <label htmlFor="lm-admin-login">Почта или Telegram ID</label>
               <input
                 id="lm-admin-login"
                 name="login"
@@ -421,7 +421,7 @@ export function LoginModal() {
               Пришлём письмо со ссылкой, по ней зададите новый пароль.
             </p>
             <div className="form-field">
-              <label htmlFor="lm-admin-email">Email администратора</label>
+              <label htmlFor="lm-admin-email">Почта администратора</label>
               <input id="lm-admin-email" name="email" type="email" autoComplete="email" required />
             </div>
             {linkSubmit}

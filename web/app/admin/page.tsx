@@ -15,9 +15,11 @@ import { HelpScreen } from "@/components/admin/screens/HelpScreen";
 import { LaunchScreen } from "@/components/admin/screens/LaunchScreen";
 import { OverviewScreen } from "@/components/admin/screens/OverviewScreen";
 import { SettingsScreen } from "@/components/admin/screens/SettingsScreen";
+import { PANEL_TOURS } from "@/components/tour/hints";
+import { TourHost } from "@/components/tour/TourHost";
 import { adminFetch, adminSend, onSessionExpired, type AdminMe } from "@/lib/adminApi";
 import { ApiError } from "@/lib/api";
-import { parseRoute, type Route } from "@/lib/adminRoute";
+import { parseRoute, routeHash, type Route } from "@/lib/adminRoute";
 
 import "./admin.css";
 
@@ -157,6 +159,15 @@ export default function AdminPage() {
         <SettingsScreen tab={page.tab} me={me} onMeChange={loadMe} />
       ) : null}
       {page.name === "help" ? <HelpScreen topic={filter.get("topic")} /> : null}
+      <TourHost
+        tours={PANEL_TOURS}
+        screen={page.name}
+        home={{ screen: "overview", hash: routeHash.overview() }}
+        scope="admin"
+        userId={me.operator_id}
+        seen={me.tours_seen}
+        helpHref={`${routeHash.help()}?topic=${route.screen}`}
+      />
     </AdminShell>
   );
 }

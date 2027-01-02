@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from "react";
 
+import { TourButton } from "@/components/tour/TourButtons";
 import { routeHash, type Screen } from "@/lib/adminRoute";
 
 export const SECTIONS: { screen: Screen; label: string; hash: string }[] = [
@@ -95,36 +96,11 @@ export function AdminShell({
             <h1 className="adm-page-title" tabIndex={-1} ref={titleRef}>
               {label}
             </h1>
-            {active !== "help" ? (
-              <a
-                className="adm-help-link"
-                href={`${routeHash.help()}?topic=${active}`}
-                aria-label={`Помощь по разделу «${label}»`}
-                title="Помощь по разделу"
-                data-tour="tour-button"
-              >
-                <QuestionIcon />
-              </a>
-            ) : null}
+            {active !== "help" ? <TourButton tour="tour-button" /> : null}
           </div>
           {children}
         </main>
       </div>
     </div>
-  );
-}
-
-export function QuestionIcon() {
-  return (
-    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-      <circle cx="12" cy="12" r="9.5" stroke="currentColor" strokeWidth="1.8" />
-      <path
-        d="M9.4 9.3a2.7 2.7 0 1 1 4 2.4c-.9.5-1.4 1-1.4 1.9"
-        stroke="currentColor"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-      />
-      <circle cx="12" cy="16.7" r="1.1" fill="currentColor" />
-    </svg>
   );
 }

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, type ReactNode } from "react";
 
+import { TourRestart } from "@/components/tour/TourButtons";
 import { routeHash } from "@/lib/adminRoute";
 
 import { SurfacesReference } from "../SurfacesReference";
@@ -137,6 +138,7 @@ export function HelpScreen({ topic }: { topic: string | null }) {
 
   return (
     <div className="adm-guide" ref={ref}>
+      <TourRestart />
       {TOPICS.map((item) => (
         <section key={item.key}>
           <h2 tabIndex={-1} data-topic={item.key}>

@@ -1,0 +1,163 @@
+/* ==========================================================================
+   tour.css — подсказки поверх панели управления и личного кабинета.
+   Затемнение рисует тень вокруг подсветки: один элемент вместо четырёх шторок.
+   ========================================================================== */
+
+.tour {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  overflow: visible;
+  color: var(--ink);
+}
+.tour::backdrop {
+  background: none;
+}
+/* Подсвечивать нечего: затемняем страницу целиком. */
+.tour:has(.tour__hole[hidden]) {
+  background: rgba(23, 21, 18, 0.55);
+}
+
+.tour__hole {
+  position: fixed;
+  top: 0;
+  left: 0;
+  border-radius: var(--radius);
+  box-shadow: 0 0 0 200vmax rgba(23, 21, 18, 0.55);
+}
+.tour__hole::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border: 3px solid var(--accent-on-dark);
+  border-radius: inherit;
+  animation: tour-ring var(--dur) var(--ease-out);
+}
+
+.tour__card {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: min(22rem, calc(100vw - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  padding: var(--space-5);
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lift);
+}
+@media (max-width: 639px) {
+  .tour__card {
+    width: calc(100vw - 24px);
+    padding: var(--space-4);
+  }
+}
+.tour__text {
+  animation: tour-text var(--dur) var(--ease-out);
+}
+.tour__text p {
+  margin: 0;
+  font-size: var(--fs-sm);
+  line-height: var(--lh-base);
+}
+.tour__title {
+  margin: 0 0 var(--space-2);
+  font-size: var(--fs-lg);
+  line-height: var(--lh-snug);
+  text-wrap: balance;
+}
+.tour__text .tour__count {
+  margin-top: var(--space-2);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.tour__more {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  font-size: var(--fs-sm);
+}
+.tour__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+.tour__actions .btn {
+  padding-inline: var(--space-4);
+}
+.tour__skip {
+  min-height: 2.75rem;
+  margin-right: auto;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+  cursor: pointer;
+}
+@media (hover: hover) and (pointer: fine) {
+  .tour__skip:hover {
+    color: var(--ink);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+}
+
+@keyframes tour-ring {
+  from {
+    opacity: 0;
+    transform: scale(1.03);
+  }
+}
+@keyframes tour-text {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+/* Общее правило в styles.css сжимает анимации, но первый кадр со сдвигом остаётся. */
+@media (prefers-reduced-motion: reduce) {
+  .tour__hole::after,
+  .tour__text {
+    animation: none;
+  }
+}
+
+/* --- «?» ------------------------------------------------------------------ */
+.tour-help {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+@media (hover: hover) and (pointer: fine) {
+  .tour-help:hover {
+    color: var(--accent-strong);
+    background: var(--accent-soft);
+  }
+}
+/* Контакт и «?» держатся вместе у правого края шапки личного кабинета. */
+.cab-header__inner .cab-contact {
+  margin-left: auto;
+}
+.adm-guide > .btn {
+  margin-bottom: var(--space-6);
+}

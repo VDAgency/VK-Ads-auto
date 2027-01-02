@@ -7,6 +7,7 @@ import { LoadError, Skeleton } from "@/components/client/LoadState";
 import { PasswordForm } from "@/components/client/PasswordForm";
 import { ReferralBlock } from "@/components/client/ReferralBlock";
 import { TelegramBlock } from "@/components/client/TelegramBlock";
+import { TourRestart } from "@/components/tour/TourButtons";
 import { ApiError, apiFetch, withToken, type CabinetView, type ClientDiscount } from "@/lib/api";
 import { useLoad } from "@/lib/useLoad";
 
@@ -173,7 +174,8 @@ export function ProfileSection({
       {view.referral_url ? <ReferralBlock url={view.referral_url} /> : null}
       <BankDetailsBlock token={token} />
 
-      <div className="cab-exit">
+      <div className="cab-exit cab-actions">
+        <TourRestart />
         <button className="btn" type="button" onClick={onLogout}>
           Выйти из личного кабинета
         </button>

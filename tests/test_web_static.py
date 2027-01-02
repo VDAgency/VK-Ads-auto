@@ -990,3 +990,23 @@ def test_extensionless_path_serves_html_file() -> None:
 def test_unknown_extensionless_path_is_not_found() -> None:
     client = TestClient(create_app())
     assert client.get("/no-such-page").status_code == 404
+
+
+def test_tour_hints_point_to_existing_elements() -> None:
+    """Подсказка на пропавший элемент молча пропускается, поэтому опечатку ловим здесь."""
+    web = Path(__file__).parent.parent / "web"
+    hints = (web / "components/tour/hints.ts").read_text(encoding="utf-8")
+    targets = set(re.findall(r'target: "([^"]+)"', hints))
+    assert len(targets) > 40
+    code = "\n".join(
+        path.read_text(encoding="utf-8")
+        for folder in ("app", "components")
+        for path in (web / folder).rglob("*.tsx")
+    )
+    known = set(re.findall(r'(?:data-tour|tour)="([^"]+)"', code))
+    # Пункты меню собираются из названия раздела: `nav-${item.screen}`.
+    shell = (web / "components/admin/AdminShell.tsx").read_text(encoding="utf-8")
+    known |= {f"nav-{name}" for name in re.findall(r'screen: "(\w+)"', shell)}
+    client = (web / "components/client/CabinetApp.tsx").read_text(encoding="utf-8")
+    known |= {f"client-nav-{name}" for name in re.findall(r'\{ id: "(\w+)"', client)}
+    assert targets <= known, targets - known

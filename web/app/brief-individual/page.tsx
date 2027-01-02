@@ -86,10 +86,10 @@ const ROWS: BriefRow[] = [
     maxLength: 254,
     label: "E-mail",
     type: "email",
-    placeholder: "your@email.ru",
+    placeholder: "name@mail.ru",
     autoComplete: "email",
     required: true,
-    error: "Укажите email",
+    error: "Укажите почту",
   },
   {
     kind: "input",

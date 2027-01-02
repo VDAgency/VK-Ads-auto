@@ -6,7 +6,7 @@ import { useAction } from "@/lib/adminAction";
 import { adminSend, errorText } from "@/lib/adminApi";
 import { ApiError } from "@/lib/api";
 
-import { QuestionIcon } from "./AdminShell";
+import { QuestionIcon } from "../tour/QuestionIcon";
 import { AuthCard } from "./AuthCard";
 import { LoginHelp } from "./LoginHelp";
 import { Notice } from "./ui/Notice";
