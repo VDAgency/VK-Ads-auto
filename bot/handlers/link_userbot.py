@@ -36,21 +36,23 @@ router.message.filter(OperatorOnly())
 router.callback_query.filter(OperatorOnly())
 
 _MOCK_NOTICE = (
-    "🧪 Демо: юзер-бот ещё не подключён к серверу.\n"
-    "Шаги авторизации показаны для ознакомления — реальная привязка появится "
-    "после настройки сервиса доставки."
+    "ℹ️ Пробный режим: отправка через ваш Telegram на сервере ещё не настроена. Шаги можно "
+    "посмотреть, но подключения не будет."
 )
 _ERROR_HINT = {
-    "phone_code_invalid": "Неверный код. Попробуйте ещё раз командой /link_userbot.",
-    "password_invalid": "Неверный пароль. Повторите: /link_userbot.",
+    "phone_code_invalid": "⚠️ Неверный код. Начните подключение заново.",
+    "password_invalid": "⚠️ Неверный пароль. Начните подключение заново.",
 }
-_UNAVAILABLE = "Сервис юзербота недоступен, попробуйте позже."
+_AUTH_FAILED = "⚠️ Войти не получилось. Начните подключение заново."
+_UNAVAILABLE = "Сервис отправки в Telegram недоступен, попробуйте позже."
 _SIGNING_IN = "⏳ Вхожу в Telegram, это может занять до двух минут…"
 _TEXT_CODE_WARNING = (
-    "⚠️ Сообщение удалено. Код нельзя отправлять текстом: Telegram видит его в "
-    "исходящем сообщении и блокирует вход, даже если код верный. Если вы "
-    "отправили именно код — он уже не сработает: начните заново (/link_userbot) "
-    "и наберите код кнопками."
+    "⚠️ Сообщение удалено. Код нельзя отправлять текстом: Telegram заметит его и заблокирует "
+    "вход, даже если код верный. Если вы отправили именно код, он уже не сработает: нажмите "
+    "«Отмена» и начните подключение заново."
+)
+_CONNECTED = (
+    "✅ Telegram-аккаунт подключён. Анкеты в Telegram теперь уходят клиентам от вашего имени."
 )
 
 # Код Telegram — 5 цифр; запас на будущее, но не даём набирать бесконечно.
@@ -81,9 +83,7 @@ async def start_link(event: Message | CallbackQuery, state: FSMContext) -> None:
     if not api_client.userbot_configured():
         screen.note(event, _MOCK_NOTICE)
         await state.set_state(LinkUserbot.entering_phone)
-        await screen.show(
-            event, "Демо-режим. Введите номер телефона (формат +7...):", back="nav:settings"
-        )
+        await screen.show(event, "Введите номер телефона (формат +7...):", back="nav:settings")
         return
 
     try:
@@ -94,7 +94,7 @@ async def start_link(event: Message | CallbackQuery, state: FSMContext) -> None:
     if health.authorized:
         await screen.show(
             event,
-            f"Ваш юзер-бот уже подключён (номер {health.phone}).",
+            f"✅ Ваш Telegram-аккаунт уже подключён (номер {health.phone}).",
             back="nav:settings",
             private=True,
         )
@@ -121,7 +121,7 @@ async def enter_phone(message: Message, state: FSMContext) -> None:
         await state.set_state(LinkUserbot.entering_code)
         await screen.show(
             message,
-            "Демо: код никуда не отправлялся. Наберите любые цифры кнопками:",
+            "Пробный режим: код никуда не отправлялся. Наберите любые цифры кнопками:",
             reply_markup=code_keypad(),
         )
         return
@@ -179,7 +179,7 @@ async def code_button(callback: CallbackQuery, state: FSMContext) -> None:
 
     if action == "cancel":
         await state.clear()
-        await screen.show(callback, "Отменено. Начать заново: /link_userbot")
+        await screen.show(callback, "Подключение отменено.")
         return
 
     if action == "ok":
@@ -210,7 +210,7 @@ async def _submit_code(callback: CallbackQuery, state: FSMContext, secrets: dict
         )
     except UserbotAuthError as exc:
         await state.clear()
-        await screen.show(callback, _ERROR_HINT.get(exc.code, f"Ошибка авторизации: {exc.code}"))
+        await screen.show(callback, _ERROR_HINT.get(exc.code, _AUTH_FAILED))
         return
     except UserbotUnavailable:
         await state.clear()
@@ -220,11 +220,12 @@ async def _submit_code(callback: CallbackQuery, state: FSMContext, secrets: dict
     if needs_password:
         await state.set_state(LinkUserbot.entering_password)
         await screen.show(
-            callback, "Включена 2FA. Введите пароль сообщением (мы сразу удалим его из чата):"
+            callback,
+            "🔒 У вас включён облачный пароль Telegram. Пришлите его, сообщение я сразу удалю.",
         )
         return
     await state.clear()
-    await screen.show(callback, "✅ Юзер-бот подключён.")
+    await screen.show(callback, _CONNECTED)
 
 
 @router.message(LinkUserbot.entering_password, F.text)
@@ -246,11 +247,11 @@ async def enter_password(message: Message, state: FSMContext) -> None:
         await api_client.userbot_submit_password(message.from_user.id, password)
     except UserbotAuthError as exc:
         await state.clear()
-        await screen.show(message, _ERROR_HINT.get(exc.code, f"Ошибка авторизации: {exc.code}"))
+        await screen.show(message, _ERROR_HINT.get(exc.code, _AUTH_FAILED))
         return
     except UserbotUnavailable:
         await state.clear()
         await screen.show(message, _UNAVAILABLE)
         return
     await state.clear()
-    await screen.show(message, "✅ Юзер-бот подключён.")
+    await screen.show(message, _CONNECTED)

@@ -123,7 +123,7 @@ def test_failed_username_not_occupied(monkeypatch: pytest.MonkeyPatch) -> None:
     text = message.answers[0]
     assert "пользователь не найден" in text
     assert "текст-фолбэк" in text
-    assert "/send_brief" in text
+    assert "попробуйте ещё раз" in text
     assert state.state is None
 
 
@@ -132,7 +132,7 @@ def test_failed_sender_not_authorized_hints_link(monkeypatch: pytest.MonkeyPatch
         monkeypatch,
         _invite("failed", "telegram", fallback="текст", error="sender_not_authorized"),
     )
-    assert "/link_userbot" in message.answers[0]
+    assert "«⚙️ Настройки»" in message.answers[0]
 
 
 def test_failed_email_smtp(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -141,7 +141,7 @@ def test_failed_email_smtp(monkeypatch: pytest.MonkeyPatch) -> None:
         _invite("failed", "email", fallback="текст", error="smtp_unreachable"),
         contact="ivan@mail.ru",
     )
-    assert "SMTP" in message.answers[0]
+    assert "не отправляются" in message.answers[0]
 
 
 # --- Ошибки взаимодействия с ядром ---------------------------------------------
@@ -177,7 +177,7 @@ def _run_start(monkeypatch: pytest.MonkeyPatch, authorized: bool | None) -> _Fak
 
 def test_banner_when_session_not_linked(monkeypatch: pytest.MonkeyPatch) -> None:
     message = _run_start(monkeypatch, authorized=False)
-    assert any("юзербот не подключён" in a for a in message.answers)
+    assert any("не подключён" in a for a in message.answers)
 
 
 def test_no_banner_when_authorized(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -192,7 +192,7 @@ def test_banner_explains_network_block(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     message = _FakeMessage("/send_brief")
     asyncio.run(send_brief.start_send_brief(message, _FakeState()))
-    assert any("Перепривязка не поможет" in a for a in message.answers)
+    assert any("заново не нужно" in a for a in message.answers)
 
 
 def test_no_banner_when_state_unknown(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -69,7 +69,7 @@ def test_surfaces_help_groups_by_goal_and_flags_creative() -> None:
     for title in goal_titles().values():
         assert title in text, title
     # Оператор должен видеть, где картинку просить не нужно.
-    assert "креатив не нужен" in text
+    assert "картинка не нужна" in text
 
 
 def test_card_view_reports_whether_a_creative_is_needed() -> None:

@@ -93,5 +93,11 @@ async def show_pending(event: Message | CallbackQuery) -> None:
     except CoreUnavailable:
         await screen.show(event, "Сервис временно недоступен, попробуйте позже.", back=_BACK)
         return
-    keyboard = recent_briefs_keyboard(_recent_buttons(recent))
-    await screen.show(event, _render(pending, recent, datetime.now(_MSK)), keyboard, back=_BACK)
+    await screen.show(
+        event,
+        _render(pending, recent, datetime.now(_MSK)),
+        recent_briefs_keyboard(_recent_buttons(recent)),
+        here="go:pending",
+        back=_BACK,
+        howto="pending",
+    )

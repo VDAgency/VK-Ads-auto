@@ -87,7 +87,7 @@ async def got_contact(message: Message, state: FSMContext) -> None:
     offer = offer_email(result.status, result.channel, result.error, result.fallback_email)
     if offer is None:
         await state.clear()
-        await screen.show(message, _render_result(contact_raw, result))
+        await screen.show(message, render_invite_result(contact_raw, result))
         return
     await _offer_email_fallback(message, state, contact_raw, result, offer)
 
@@ -109,7 +109,7 @@ async def _offer_email_fallback(
 ) -> None:
     """Показать предложение отправить бриф письмом. Отправку начинает оператор."""
     await state.update_data(fallback_shown=True)
-    text = _render_result(contact, result)
+    text = render_invite_result(contact, result)
     if offer.email:
         await state.set_state(SendBrief.offering_email)
         await state.update_data(fallback_email=offer.email)
@@ -181,10 +181,10 @@ async def _create_email_invite(
         await screen.show(message, _CORE_DOWN)
         return
     await state.clear()
-    await screen.show(message, _render_result(email, result))
+    await screen.show(message, render_invite_result(email, result))
 
 
-def _render_result(contact: str, result: InviteCreated) -> str:
+def render_invite_result(contact: str, result: InviteCreated) -> str:
     """Текст оператору по трём сценариям §8.1 спеки."""
     if result.status == "sent" and result.channel in _CHANNEL_LABEL:
         label = _CHANNEL_LABEL[result.channel]
@@ -196,7 +196,7 @@ def _render_result(contact: str, result: InviteCreated) -> str:
         )
     reason = _failure_reason(result)
     return (
-        f"⚠️ {reason} Проверьте контакт и попробуйте ещё раз (/send_brief), "
+        f"⚠️ {reason} Проверьте контакт и попробуйте ещё раз, "
         f"либо отправьте вручную:\n\n{result.fallback_text}"
     )
 

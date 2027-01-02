@@ -22,9 +22,14 @@ from bot.dialog import ArrivalIsolation, CallbackGuard, MessageGuard
 from bot.handlers import (
     ad_accounts,
     admin,
+    analytics,
     brief_card,
+    campaigns,
+    clients,
+    connection,
     creative,
     fallback,
+    guest,
     key_requests,
     link_kotbot,
     link_userbot,
@@ -34,10 +39,8 @@ from bot.handlers import (
     send_brief,
     senler,
     set_password,
+    settings,
     start,
-    stats,
-    stop_campaign,
-    stranger,
     surfaces,
     userbot_status,
 )
@@ -63,14 +66,17 @@ def routers() -> list[Router]:
         start.router,
         menu.router,
         help_handler.router,
+        clients.router,
+        connection.router,
         send_brief.router,
         pending.router,
         brief_card.router,
         creative.router,
-        stats.router,
-        stop_campaign.router,
+        campaigns.router,
+        analytics.router,
         admin.router,
         set_password.router,
+        settings.router,
         link_userbot.router,
         link_kotbot.router,
         ad_accounts.router,
@@ -82,8 +88,8 @@ def routers() -> list[Router]:
         notify_go.router,
         # Непонятный текст и неизвестные кнопки — после всех операторских роутеров.
         fallback.router,
-        # Визитка для чужих — последней: ловит только не-операторские апдейты.
-        stranger.router,
+        # Меню клиентов и незнакомцев — последним: ловит только не-операторские апдейты.
+        guest.router,
     ]
 
 

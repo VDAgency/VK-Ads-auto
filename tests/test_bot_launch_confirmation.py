@@ -99,7 +99,7 @@ def test_card_contains_client_object_goal_budget_and_cabinet() -> None:
     assert "10 000 ₽" in text
     assert "месяц" in text
     assert "Кабинет Ромашки" in text
-    assert "10000003" in text
+    assert "10000003" not in text
 
 
 def test_card_missing_fields_show_a_placeholder_not_a_crash() -> None:
@@ -122,8 +122,8 @@ def test_shared_cabinet_is_marked_as_common() -> None:
 
     text = creative.render_launch_confirmation(card, account, "Подписчики")
 
-    assert "Кабинет общий — доступен любому клиенту." in text
-    assert "Проверьте, что запускаете с нужного счёта." in text
+    assert "Рекламный кабинет общий, доступен любому клиенту." in text
+    assert "Проверьте, что деньги спишутся с нужного счёта." in text
 
 
 def test_bound_cabinet_names_the_client() -> None:
@@ -133,7 +133,7 @@ def test_bound_cabinet_names_the_client() -> None:
 
     text = creative.render_launch_confirmation(card, account, "Подписчики")
 
-    assert "закреплён за этим клиентом: Иван Петров" in text
+    assert "закреплён за клиентом: Иван Петров" in text
 
 
 def test_card_shows_the_recognized_surface() -> None:
@@ -197,20 +197,19 @@ def test_balance_shown_when_above_daily_budget() -> None:
     text = creative.render_launch_confirmation(_card(), account, "Подписчики")
 
     assert "💳 Баланс кабинета: 5000.00 ₽" in text
-    assert "меньше дневного бюджета" not in text
+    assert "меньше, чем нужно на день" not in text
 
 
 def test_balance_below_daily_budget_warns_but_does_not_block() -> None:
-    """Баланса меньше дневного бюджета брифа — спокойное предупреждение, но
+    """Баланса меньше, чем нужно на день брифа — спокойное предупреждение, но
     карточка по-прежнему строится (запуск ничем не блокируется)."""
     account = _account(balance_rub="100.00")
 
     text = creative.render_launch_confirmation(_card(), account, "Подписчики")
 
     assert "💳 Баланс кабинета: 100.00 ₽" in text
-    assert "меньше дневного бюджета" in text
-    assert "агентский аккаунт" in text  # ведёт к действию, а не грозит сбоем
-    assert "решение за вами" in text.lower() or "не влияет" in text
+    assert "меньше, чем нужно на день" in text
+    assert "Создать кампанию можно" in text  # ведёт к действию, а не грозит сбоем
 
 
 def test_balance_unknown_omits_the_line() -> None:
@@ -235,7 +234,7 @@ def test_balance_not_warned_when_budget_needs_discussion() -> None:
     text = creative.render_launch_confirmation(card, account, "Подписчики")
 
     assert "💳 Баланс кабинета: 1.00 ₽" in text
-    assert "меньше дневного бюджета" not in text
+    assert "меньше, чем нужно на день" not in text
 
 
 # --- «Без креатива»: запуск ждёт подтверждения, сквозной сценарий ----------------

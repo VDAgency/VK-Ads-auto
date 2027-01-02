@@ -12,7 +12,6 @@ from typing import Any
 
 import pytest
 import services.cabinet_stats as cabinet_stats_module
-from bot import api_client
 from config.settings import get_settings
 from core.api import v1
 from core.api.v1.router import router as v1_router
@@ -475,22 +474,6 @@ def test_old_answers_tell_no_data_from_zero() -> None:
         ]
 
     asyncio.run(with_api(scenario, admin=True))
-
-
-def test_bot_reads_the_core_answer(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Бот разворачивает ответ в датакласс: незнакомое поле уронило бы экран."""
-
-    async def scenario(http: AsyncClient, maker: Maker) -> None:
-        async with maker() as session:
-            await _campaign(session, "1")
-
-        async def get(path: str, params: dict[str, Any] | None = None) -> Any:
-            return (await http.get(f"/api/v1{path}", params=params)).json()
-
-        monkeypatch.setattr(api_client, "_get", get)
-        assert (await api_client.get_cabinet_stats("1", "week")).has_data is False
-
-    asyncio.run(with_api(scenario))
 
 
 # --- маршруты -----------------------------------------------------------------------

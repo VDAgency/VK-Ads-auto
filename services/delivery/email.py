@@ -20,9 +20,9 @@ _TIMEOUT = 20.0
 _SUBJECT = "Анкета для запуска рекламы"
 
 _ERROR_MESSAGES = {
-    "smtp_recipient_refused": "Email: адрес отклонён сервером.",
-    "smtp_auth": "SMTP: ошибка авторизации.",
-    "smtp_unreachable": "SMTP недоступен, попробуйте позже.",
+    "smtp_recipient_refused": "Такой почты нет или она не принимает письма.",
+    "smtp_auth": "Почта для отправки не настроена, нужна помощь администратора.",
+    "smtp_unreachable": "Письма сейчас не отправляются, попробуйте позже.",
 }
 
 
@@ -113,4 +113,4 @@ class SmtpDelivery:
 
 def human_message(error_code: str) -> str:
     """Русский текст ошибки для показа оператору."""
-    return _ERROR_MESSAGES.get(error_code, "Email: неизвестная ошибка.")
+    return _ERROR_MESSAGES.get(error_code, "Письмо не отправилось.")

@@ -564,7 +564,7 @@ def test_confirmation_card_warns_when_budget_below_surface_minimum() -> None:
     assert "ниже минимума" in text
     assert "Сообщество ВКонтакте" in text.split("ниже минимума")[1]
     assert "100 ₽" in text
-    assert "Запуск будет отклонён" in text
+    assert "VK не примет кампанию" in text
 
 
 def test_confirmation_card_silent_when_budget_meets_the_minimum() -> None:

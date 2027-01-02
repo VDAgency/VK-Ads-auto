@@ -10,7 +10,7 @@ from __future__ import annotations
 from aiogram import F, Router
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from services.edit_parser import parse_edits
 
 from bot import api_client, screen
@@ -25,10 +25,15 @@ from bot.api_client import (
     CreativeRejected,
 )
 from bot.handlers.creative import (
+    NO_CABINETS,
+    NO_LIVE_CABINETS,
+    brief_keyboard,
+    connect_keyboard,
     create_cabinet_or_report,
     offer_cabinet_creation,
     offer_relaunch_without_creative,
     render_launch_confirmation,
+    show_created,
 )
 from bot.keyboards import (
     ad_account_pick_keyboard,
@@ -45,11 +50,11 @@ router.callback_query.filter(OperatorOnly())
 
 _UNAVAILABLE = "Сервис временно недоступен, попробуйте позже."
 _NOT_FOUND = "Анкета не найдена."
-_VARIANT_RU = {"individual": "физлицо", "community": "сообщество"}
+_VARIANT_RU = {"individual": "частное лицо", "community": "бизнес"}
 _STATUS_RU = {
     "received": "принята",
     "prepared": "готова к запуску",
-    "launched": "запущена",
+    "launched": "реклама создана",
     "failed": "ошибка запуска",
 }
 _EDIT_PROMPT = (
@@ -59,16 +64,8 @@ _EDIT_PROMPT = (
 _EDIT_UNPARSED = (
     "Не понял правки. Формат: «номер.значение», каждая с новой строки.\nНапример:\n1. Иван Петров"
 )
-_LAUNCHING = "⏳ Запускаю рекламу. Это может занять несколько минут, дождитесь ответа."
-_ASK_CABINET = "В каком рекламном кабинете запускаем кампанию?"
-_NO_CABINETS = (
-    "⚠️ Ни одного рекламного кабинета не добавлено — запускать некуда.\n"
-    "Добавьте кабинет командой /cabinets и повторите."
-)
-_NO_LIVE_CABINETS = (
-    "⚠️ Ни один кабинет сейчас не годится: VK не принимает их токены.\n"
-    "Откройте /cabinets, проверьте кабинеты и обновите токен."
-)
+_LAUNCHING = "⏳ Создаю кампанию. Это может занять несколько минут, дождитесь ответа."
+_ASK_CABINET = "В каком рекламном кабинете создаём кампанию?"
 
 
 def _render_card(card: BriefCard) -> str:
@@ -86,8 +83,9 @@ def _render_card(card: BriefCard) -> str:
     if card.surface_title:
         # Клиент пишет площадку словами; показываем, как её понял разбор, — ошибка
         # в поле видна до запуска, а не после.
-        lines.append(f"🎯 Площадка: {card.surface_title} (список — /surfaces)")
-    lines.append("🖼 Креатив: " + ("загружен" if card.has_creative else "не загружен"))
+        lines.append(f"🎯 Площадка: {card.surface_title}")
+        lines.append("Все площадки: «🚀 Реклама», «🎯 Куда можно вести рекламу»")
+    lines.append("🖼 Картинка или видео: " + ("есть" if card.has_creative else "пока нет"))
     return "\n".join(lines)
 
 
@@ -95,9 +93,20 @@ async def _send_card(message: Message, card: BriefCard, remark: str = "") -> Non
     await screen.show(
         message,
         _render_card(card) + remark,
-        brief_card_keyboard(card.brief_id, needs_creative=card.surface_needs_creative),
+        brief_card_keyboard(
+            card.brief_id,
+            needs_creative=card.surface_needs_creative,
+            client_id=card.client_id,
+        ),
+        here=f"brief:{card.brief_id}",
         back="go:pending",
+        howto="brief",
     )
+
+
+def _try_again(brief_id: int) -> InlineKeyboardMarkup:
+    """Состав рекламных кабинетов изменился на ходу: выбрать заново."""
+    return buttons(("💼 Выбрать рекламный кабинет", f"launch:{brief_id}"))
 
 
 async def _launch_and_report(
@@ -128,15 +137,17 @@ async def _launch_and_report(
     except CabinetChoiceRequired as exc:
         # Ядро не смогло само выбрать кабинет (кабинетов нет либо их несколько) —
         # такое возможно, если состав кабинетов изменился прямо во время запуска.
-        text = _NO_CABINETS if exc.reason == "no_ad_account" else _ASK_CABINET
-        await screen.show(message, text)
+        if exc.reason == "no_ad_account":
+            await screen.show(message, NO_CABINETS, connect_keyboard(None))
+        else:
+            await screen.show(message, _ASK_CABINET, _try_again(brief_id))
     except CampaignAlreadyExists:
         await offer_relaunch_without_creative(message, brief_id, ad_account_id)
     except CreativeRejected as exc:
         # Тот же вид отказа, что в сценарии с креативом (`bot/handlers/creative.py:
         # send_creative`, ревью операторского опыта §2.3) — единый стиль тревожных
         # сообщений бота, а не два разных текста для одной и той же причины.
-        await screen.show(message, f"⚠️ {exc.reason}")
+        await screen.show(message, f"⚠️ {exc.reason}", brief_keyboard(brief_id))
     except CoreUnavailable:
         # Повтор без `allow_relaunch`: ответ мог потеряться уже после создания кампании.
         await screen.show(
@@ -145,7 +156,7 @@ async def _launch_and_report(
             launch_retry_keyboard(f"nocre_confirm:{brief_id}:{ad_account_id}", "nocre_cancel"),
         )
     else:
-        await screen.show(message, result.message)
+        await show_created(message, result)
 
 
 async def _show_launch_confirmation(
@@ -161,7 +172,7 @@ async def _show_launch_confirmation(
     """
     text = (
         render_launch_confirmation(card, account, card.launch_goal_title)
-        + "\n\nНажмите «🚀 Запустить», чтобы кампания без креатива ушла в VK."
+        + "\n\nКампания создастся с выключенными показами, деньги тратиться не начнут."
     )
     await screen.show(
         message,
@@ -226,10 +237,10 @@ async def _continue_launch_without_creative(
     создан либо оператор выбрал вручную)."""
     usable = [item for item in accounts if item.is_usable]
     if not accounts:
-        await screen.show(message, _NO_CABINETS)
+        await screen.show(message, NO_CABINETS, connect_keyboard(card.client_id))
         return
     if not usable:
-        await screen.show(message, _NO_LIVE_CABINETS)
+        await screen.show(message, NO_LIVE_CABINETS, connect_keyboard(card.client_id))
         return
 
     if len(usable) == 1:
@@ -241,7 +252,7 @@ async def _continue_launch_without_creative(
             message,
             _ASK_CABINET,
             reply_markup=ad_account_pick_keyboard(
-                [(item.id, f"{item.title} (id {item.external_id})") for item in usable],
+                [(item.id, item.title) for item in usable],
                 # Свой action, отличный от `launch:{id}` в creative.py — иначе
                 # выбор кабинета уедет в сценарий загрузки креатива (ловушка из ТЗ).
                 f"nocre:{card.brief_id}",
@@ -329,7 +340,7 @@ async def picked_cabinet_for_launch(callback: CallbackQuery) -> None:
         if account is None:
             # Кабинет пропал из списка между показом клавиатуры и нажатием — редкая
             # гонка; переспрашиваем, а не гадаем с заглушкой в карточке подтверждения.
-            await screen.show(callback.message, _ASK_CABINET)
+            await screen.show(callback.message, _ASK_CABINET, _try_again(brief_id))
         else:
             await _show_launch_confirmation(callback.message, card, account)
     await screen.ack(callback)

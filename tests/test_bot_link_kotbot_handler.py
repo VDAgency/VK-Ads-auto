@@ -103,7 +103,7 @@ def test_mock_mode_start_shows_notice_and_keyboard(monkeypatch: pytest.MonkeyPat
     state = _FakeState()
     asyncio.run(link_kotbot.start_link(message, state))
 
-    assert any("Демо" in a for a in message.answers)
+    assert any("Пробный режим" in a for a in message.answers)
     assert state.state == LinkKotbot.choosing_strategy
     assert message.answer_kwargs[-1].get("reply_markup") is not None
 
@@ -133,7 +133,7 @@ def test_mock_mode_full_flow_no_network(monkeypatch: pytest.MonkeyPatch) -> None
     asyncio.run(link_kotbot.enter_password(password_msg, state))
 
     assert password_msg.deleted  # секрет стёрт даже в демо
-    assert any("Демо" in a for a in password_msg.answers)
+    assert any("Пробный режим" in a for a in password_msg.answers)
     assert state.state is None
     assert called == []  # в сеть ничего не уходило
 
@@ -151,7 +151,7 @@ def test_choose_vk_strategy_prompts_login(monkeypatch: pytest.MonkeyPatch) -> No
 
     assert state.data["strategy"] == "vk"
     assert state.state == LinkKotbot.entering_login
-    assert any("VK" in e for e in screen.answers)
+    assert any("ВКонтакте" in e for e in screen.answers)
 
 
 def test_cancel_clears_state(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -163,7 +163,7 @@ def test_cancel_clears_state(monkeypatch: pytest.MonkeyPatch) -> None:
     asyncio.run(link_kotbot.choose_strategy(_FakeCallback("kotbot:cancel", screen), state))
 
     assert state.state is None
-    assert any("Отменено" in e for e in screen.answers)
+    assert any("отменён" in e for e in screen.answers)
 
 
 def test_unknown_strategy_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -221,7 +221,7 @@ def test_code_required_moves_to_code_step(monkeypatch: pytest.MonkeyPatch) -> No
     assert state.state == LinkKotbot.entering_code
     assert step_secrets.get(_OPERATOR_ID) == {"attempt_id": "att-1"}
     assert any("код" in a.lower() for a in message.answers)
-    assert any("удалим" in a for a in message.answers)
+    assert any("удалю" in a for a in message.answers)
 
 
 def _code_state() -> _FakeState:
@@ -315,9 +315,9 @@ def test_redact_helper_hides_value() -> None:
     "code,expected",
     [
         ("invalid_credentials", "Неверный логин или пароль"),
-        ("captcha_required", "капчу"),
-        ("not_configured", "KOTBOT_SECRET_KEY"),
-        ("not_implemented", "K-PR3"),
+        ("captcha_required", "не робот"),
+        ("not_configured", "ещё не настроен"),
+        ("not_implemented", "пока не работает"),
     ],
 )
 def test_start_error_hints(monkeypatch: pytest.MonkeyPatch, code: str, expected: str) -> None:
@@ -359,7 +359,7 @@ def test_code_error_hints(monkeypatch: pytest.MonkeyPatch, code: str, expected: 
     assert state.state is None
 
 
-def test_unknown_error_code_still_shown(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_unknown_error_code_is_not_shown(monkeypatch: pytest.MonkeyPatch) -> None:
     _configured(monkeypatch, True)
 
     async def fake_start(strategy: str, login: str, password: str) -> KotbotAuthResult:
@@ -370,7 +370,7 @@ def test_unknown_error_code_still_shown(monkeypatch: pytest.MonkeyPatch) -> None
     message = _FakeMessage("p@ss")
     asyncio.run(link_kotbot.enter_password(message, state))
 
-    assert any("flow_failed:login" in a for a in message.answers)
+    assert message.answers and not any("flow_failed" in a for a in message.answers)
 
 
 # --- Недоступность сервиса --------------------------------------------------------------

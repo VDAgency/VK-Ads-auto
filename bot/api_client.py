@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import contextlib
 from dataclasses import dataclass
-from typing import Any, Literal, cast
+from typing import Any
 
 import httpx
 from config.settings import get_settings
@@ -86,14 +86,6 @@ class CampaignAlreadyExists(RuntimeError):
     (`BriefCard.campaign_status`, `api_client.get_brief`), а не из этой ошибки:
     ядро не дублирует данные в 409-детали (строковый код, как у прочих отказов).
     """
-
-
-class CampaignNotFound(RuntimeError):
-    """Ядро не нашло кампанию (404) — показать оператору «кампания не найдена»."""
-
-
-class CampaignStopFailed(RuntimeError):
-    """Площадка/канал не приняли остановку (502) — это не «ядро лежит»."""
 
 
 class UserbotUnavailable(RuntimeError):
@@ -201,55 +193,6 @@ class CreativeResult:
     campaign_status: str
     campaign_id: int
     message: str
-
-
-@dataclass(frozen=True, slots=True)
-class CampaignStopped:
-    """Итог остановки кампании (зеркало `CampaignStopOut` ядра).
-
-    `external_id is None` — кампании не было на площадке: статус сменили у себя,
-    останавливать во внешней системе было нечего.
-    """
-
-    campaign_id: int
-    status: str
-    external_id: str | None
-
-
-@dataclass(frozen=True, slots=True)
-class CabinetItem:
-    """Карточка кабинета (зеркало `CabinetItem` ядра)."""
-
-    id: str
-    name: str
-    status: str
-    launched_at: str
-    is_mock: bool
-
-
-# Исход синка кабинета (зеркало `CabinetSyncOutcome`/`CabinetSyncOut.outcome`
-# ядра, A3): `"updated"` — что-то реально синкнулось; `"nothing_to_update"` —
-# кампания не запущена, синкать было нечего (норма, не сбой); `"failed"` —
-# настоящая ошибка синка. См. `sync_cabinet_stats` ниже.
-CabinetSyncOutcome = Literal["updated", "nothing_to_update", "failed"]
-
-
-@dataclass(frozen=True, slots=True)
-class CabinetStats:
-    """Метрики кабинета за период (зеркало `StatsOut` ядра)."""
-
-    cabinet_id: str
-    period: str
-    shows: float
-    clicks: float
-    spent: float
-    results: float
-    ctr: float
-    cpc: float
-    cpl: float
-    is_mock: bool
-    has_data: bool = True
-    incomplete: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -402,28 +345,25 @@ def _creative_reject_reason(detail: Any) -> str:
         missing = detail.get("missing")
         if missing:
             return (
-                "Бриф заполнен не полностью — не хватает полей: "
+                "В анкете не хватает ответов: "
                 + ", ".join(str(item) for item in missing)
-                + ". Внесите правки и повторите."
+                + ". Впишите их в анкету и повторите."
             )
     if detail == "goal_not_supported":
-        return "Эта цель рекламы ещё не реализована. Доступны «Подписчики» и «Заявки — лид-форма»."
+        return "Эта цель рекламы пока недоступна. Выберите другую."
     if detail == "senler_not_connected":
         return (
-            "К сообществу не подключён чат-бот Senler — заявки будет некому обрабатывать. "
-            "Проверьте подключение и повторите запуск."
+            "К сообществу не подключён чат-бот Senler, отвечать на заявки будет некому. "
+            "Подключите его в «⚙️ Настройки» и повторите."
         )
     if detail == "term_not_set":
         return (
-            "Срок рекламы не распознан, поэтому дневной лимит и дату окончания не посчитать. "
-            "Впишите срок в анкету, например «2 недели» или «10 дней», и повторите запуск."
+            "Непонятно, сколько дней показывать рекламу. Впишите срок в анкету, например "
+            "«2 недели» или «10 дней», и повторите."
         )
     if detail == "budget_below_minimum":
-        return (
-            "Дневной бюджет ниже минимума площадки — VK не примет такую кампанию. "
-            "Увеличьте бюджет в анкете."
-        )
-    return "Креатив не принят. Проверьте файл и текст."
+        return "Бюджет на день ниже минимума VK. Увеличьте бюджет в анкете."
+    return "Файл или текст не приняты. Проверьте их и пришлите ещё раз."
 
 
 # Человеческий текст по кодам `hashtags_*` ядра (`services/hashtags.py::HashtagError`,
@@ -457,23 +397,23 @@ def _cabinet_reject_reason(detail: str) -> str:
     """
     if detail == "ad_account_client_mismatch":
         return (
-            "Этот кабинет закреплён за другим клиентом — деньги спишутся не с того "
-            "счёта. Выберите кабинет, закреплённый за клиентом этой анкеты, либо общий."
+            "Этот рекламный кабинет закреплён за другим клиентом, деньги спишутся не с того "
+            "счёта. Выберите кабинет этого клиента или общий."
         )
     if detail == "advertiser_mismatch":
         return (
-            "Конечный рекламодатель кабинета не совпадает с клиентом анкеты "
-            "(разошёлся ИНН). Выберите другой кабинет либо проверьте анкету."
+            "ИНН рекламного кабинета не совпадает с ИНН в анкете. Выберите другой кабинет или "
+            "проверьте анкету."
         )
     return (
-        "Рекламный кабинет недоступен: токен стёрт или кабинет удалён. "
-        "Выберите другой кабинет или добавьте его заново через /cabinets."
+        "Рекламный кабинет недоступен: он удалён или его ключи больше не подходят. "
+        "Выберите другой или подключите этот заново."
     )
 
 
 async def upload_creative(
     brief_id: int,
-    media_b64: str,
+    media_b64: str | None,
     media_type: str,
     width: int,
     height: int,
@@ -483,6 +423,7 @@ async def upload_creative(
     goal: str | None = None,
     hashtags: str | None = None,
     allow_relaunch: bool = False,
+    material_id: int | None = None,
 ) -> CreativeResult:
     """`POST /briefs/{id}/creative`: отправить креатив (триггер запуска РК).
 
@@ -500,7 +441,8 @@ async def upload_creative(
     url = f"{_base_url()}/api/v1/briefs/{brief_id}/creative"
     payload: dict[str, Any] = {
         "media_b64": media_b64,
-        "media_type": media_type,
+        "media_type": media_type or None,
+        "material_id": material_id,
         "width": width,
         "height": height,
         "title": title,
@@ -594,72 +536,6 @@ async def launch_brief(
         campaign_id=int(data["campaign_id"]),
         message=str(data["message"]),
     )
-
-
-async def stop_campaign(campaign_id: int) -> CampaignStopped:
-    """`POST /campaigns/{id}/stop`: остановить кампанию на площадке.
-
-    404 → `CampaignNotFound`; 502 (канал не принял остановку) → `CampaignStopFailed`;
-    прочие 5xx и сеть → `CoreUnavailable`.
-    """
-    url = f"{_base_url()}/api/v1/campaigns/{campaign_id}/stop"
-    try:
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-            response = await client.post(url)
-    except (httpx.HTTPError, httpx.TransportError) as exc:
-        raise CoreUnavailable(str(exc)) from exc
-    if response.status_code == 404:
-        raise CampaignNotFound(str(campaign_id))
-    if response.status_code == 502:
-        raise CampaignStopFailed(str(campaign_id))
-    if response.status_code >= 500:
-        raise CoreUnavailable(f"core {response.status_code}")
-    payload = response.json()
-    return CampaignStopped(
-        campaign_id=int(payload["campaign_id"]),
-        status=str(payload["status"]),
-        external_id=payload.get("external_id"),
-    )
-
-
-async def get_cabinets() -> list[CabinetItem]:
-    """Список рекламных кабинетов (реальные или демо)."""
-    payload = await _get("/cabinets")
-    return [CabinetItem(**item) for item in payload.get("items", [])]
-
-
-async def get_cabinet_stats(cabinet_id: str, period: str) -> CabinetStats:
-    """Метрики кабинета за период (`all`/`month`/`week`)."""
-    payload = await _get(f"/cabinets/{cabinet_id}/stats", {"period": period})
-    return CabinetStats(**payload)
-
-
-async def sync_cabinet_stats(cabinet_id: str) -> CabinetSyncOutcome:
-    """`POST /cabinets/{id}/stats/sync`: обновить метрики кабинета перед показом.
-
-    Не поднимает `CoreUnavailable`: синк — необязательный шаг перед чтением
-    (задача 2, дефект 1). Сбой синка (сеть, ошибка площадки) не должен ронять
-    весь экран статистики — хендлер сам решает, как честно об этом сказать
-    оператору, а данные всё равно читаются из БД отдельным вызовом.
-
-    Три исхода (A3), не булев успех/провал: ретранслируем `outcome` из ответа
-    ядра (`CabinetSyncOut.outcome`). Сетевой сбой самого запроса, 4xx/5xx или
-    незнакомое/отсутствующее поле `outcome` — честно `"failed"`: не знаем, что
-    случилось с данными, имитировать успех нельзя (CLAUDE.md §7).
-    """
-    url = f"{_base_url()}/api/v1/cabinets/{cabinet_id}/stats/sync"
-    try:
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-            response = await client.post(url)
-    except (httpx.HTTPError, httpx.TransportError):
-        return "failed"
-    if response.status_code >= 400:
-        return "failed"
-    payload: dict[str, Any] = response.json()
-    outcome = payload.get("outcome")
-    if outcome in ("updated", "nothing_to_update", "failed"):
-        return cast("CabinetSyncOutcome", outcome)
-    return "failed"
 
 
 # Создание инвайта включает доставку (userbot до 15с / SMTP до 20с) — таймаут
@@ -1000,12 +876,11 @@ async def list_ad_accounts(client_id: int | None = None) -> list[AdAccountItem]:
 
 
 _AD_ACCOUNT_ERRORS = {
-    "invalid_token": "VK не принял этот токен. Проверьте, что скопирован весь `access_token`.",
-    "duplicate_account": "Такой кабинет уже добавлен.",
+    "invalid_token": "VK не принял этот ключ доступа. Проверьте, что он скопирован целиком.",
+    "duplicate_account": "Такой рекламный кабинет уже добавлен.",
     "vk_unreachable": "VK сейчас не отвечает. Попробуйте ещё раз через минуту.",
     "encryption_key_missing": (
-        "На сервере не задан ключ шифрования VK_ADS_SECRET_KEY — "
-        "без него токен негде хранить. Нужна помощь администратора."
+        "Сервер не может сохранить ключ: не хватает настройки. Нужна помощь администратора."
     ),
     "client_not_found": "Такого клиента нет — обновите список и попробуйте снова.",
 }
@@ -1046,7 +921,9 @@ async def add_ad_account(
         with contextlib.suppress(ValueError):
             detail = str(response.json().get("detail", ""))
         raise AdAccountRejected(
-            _AD_ACCOUNT_ERRORS.get(detail, "Не получилось добавить кабинет, проверьте токен.")
+            _AD_ACCOUNT_ERRORS.get(
+                detail, "Не получилось добавить рекламный кабинет, проверьте ключ доступа."
+            )
         )
     if response.status_code >= 500:
         raise CoreUnavailable(f"core {response.status_code}")
@@ -1066,29 +943,27 @@ _AGENCY_CABINET_TIMEOUT = httpx.Timeout(60.0)
 # токен — только путать.
 _AGENCY_CABINET_ERRORS = {
     "agency_disabled": (
-        "Автоматическое создание кабинетов пока выключено — агентский доступ VK "
-        "ещё не подтверждён. Заведите кабинет вручную (/cabinets) или обратитесь "
-        "к администратору."
+        "Создание через агентство пока недоступно: VK ещё не подтвердил агентство. "
+        "Выберите другой способ в карточке клиента, «🔌 Подключение»."
     ),
     "tax_id_required": (
-        "У клиента не указан ИНН — без него кабинет не завести. Дособерите ИНН "
-        "правкой анкеты и повторите."
+        "У клиента не указан ИНН, без него рекламный кабинет не создать. Впишите ИНН в "
+        "анкету и повторите."
     ),
     "client_not_found": (
         "Такого клиента не нашли — возможно, анкета изменилась. Обновите карточку "
         "анкеты и попробуйте снова."
     ),
     "encryption_key_missing": (
-        "Не получилось создать кабинет из-за технической настройки на сервере. "
+        "Не получилось создать рекламный кабинет: на сервере не хватает настройки. "
         "Нужна помощь администратора."
     ),
     "vk_oauth_not_configured": (
         "Доступ агентства к VK ещё не настроен. Обратитесь к администратору."
     ),
     "vk_agency_not_confirmed": (
-        "VK не подтвердил агентский статус аккаунта — автоматически кабинет не "
-        "завести. Заведите кабинет вручную (/cabinets) или обратитесь к "
-        "администратору."
+        "VK ещё не подтвердил агентство, поэтому создать рекламный кабинет так нельзя. "
+        "Выберите другой способ в карточке клиента, «🔌 Подключение»."
     ),
     "vk_rejected_client_data": (
         "VK отклонил данные клиента при создании кабинета. Проверьте ФИО и ИНН "
@@ -1118,7 +993,7 @@ _AGENCY_CABINET_FALLBACK = (
     # неопознанный код может однажды прикрыть как раз половинчатый провал, и
     # совет повторить в этом случае вреден — ветка уже наступала на эти грабли
     # (см. `cabinet_duplicate`/`cabinet_client_gone` ниже, у которых тот же принцип).
-    "Кабинет создать не получилось. Обратитесь к администратору."
+    "Рекламный кабинет создать не получилось. Нужна помощь администратора."
 )
 _AGENCY_CABINET_KNOWN_STATUS = (400, 403, 404, 409, 422, 500, 502, 503)
 
@@ -1148,28 +1023,26 @@ def _agency_cabinet_reject_reason(detail: Any) -> str:
         error_code = str(detail.get("error", ""))
         if error_code == "token_issuance_failed":
             return (
-                "Клиента в VK завели, но подключить кабинет к системе не получилось."
+                "Клиента в VK создали, но подключить рекламный кабинет не получилось."
                 + note
-                + " Обратитесь к администратору — донастроить нужно вручную."
+                + " Повторять не нужно: обратитесь к администратору."
             )
         if error_code == "cabinet_persist_failed":
             return (
-                "Кабинет в VK создан, но сохранить его в системе не получилось."
+                "Рекламный кабинет в VK создан, но сохранить его у нас не получилось."
                 + note
-                + " Обратитесь к администратору — донастроить нужно вручную."
+                + " Повторять не нужно: обратитесь к администратору."
             )
         if error_code == "cabinet_duplicate":
             return (
-                "Клиента в VK завели, но кабинет с таким номером в системе уже есть "
-                "— похоже на дубль."
+                "Клиента в VK создали, но такой рекламный кабинет у нас уже есть."
                 + note
                 + " Повторная попытка не поможет: обратитесь к администратору, "
                 "разбираться нужно вручную."
             )
         if error_code == "cabinet_client_gone":
             return (
-                "Клиента в VK завели, но клиент, для которого заводили кабинет, за "
-                "это время пропал — привязывать не к кому."
+                "Клиента в VK создали, но карточку этого клиента у нас за это время удалили."
                 + note
                 + " Повторная попытка не поможет: обратитесь к администратору, "
                 "разбираться нужно вручную."
@@ -1296,8 +1169,7 @@ class CommunityTokenNotFound(RuntimeError):
 # совсем другой) — тот же приём, что `_AD_ACCOUNT_ERRORS`/`add_ad_account`.
 _COMMUNITY_TOKEN_ERRORS = {
     "encryption_key_missing": (
-        "На сервере не задан ключ шифрования VK_ADS_SECRET_KEY — "
-        "без него токен негде хранить. Нужна помощь администратора."
+        "Сервер не может сохранить ключ: не хватает настройки. Нужна помощь администратора."
     ),
 }
 
@@ -1320,7 +1192,7 @@ async def add_community_token(token: str) -> CommunityTokenResult:
             error_detail = str(response.json().get("detail", ""))
         raise CommunityTokenRejected(
             _COMMUNITY_TOKEN_ERRORS.get(
-                error_detail, "Внутренняя ошибка сервера, попробуйте ещё раз позже."
+                error_detail, "Сервер не смог сохранить ключ, попробуйте ещё раз позже."
             )
         )
     if response.status_code == 422:
@@ -1329,10 +1201,10 @@ async def add_community_token(token: str) -> CommunityTokenResult:
             detail = response.json().get("detail")
         if detail == "community_unreachable":
             raise CommunityTokenRejected(
-                "VK не подтвердил токен — проверьте, что он не истёк и выпущен "
-                "именно для сообщества клиента, и попробуйте ещё раз."
+                "VK не принял ключ. Проверьте, что он создан в сообществе клиента и скопирован "
+                "целиком, и попробуйте ещё раз."
             )
-        raise CommunityTokenRejected("Проверьте токен и попробуйте ещё раз.")
+        raise CommunityTokenRejected("Проверьте ключ и попробуйте ещё раз.")
     if response.status_code >= 500:
         raise CoreUnavailable(f"core {response.status_code}")
     data = response.json()
@@ -1463,33 +1335,3 @@ async def set_operator_password(operator_telegram_id: int, password: str) -> Non
         raise WeakPassword(reason)
     if response.status_code >= 400:
         raise CoreUnavailable(f"core {response.status_code}")
-
-
-@dataclass(frozen=True, slots=True)
-class CampaignItem:
-    """Кампания в списке «Остановить» (`GET /admin/campaigns`)."""
-
-    id: int
-    client_name: str | None
-    status: str
-
-
-async def list_campaigns(operator_telegram_id: int) -> list[CampaignItem]:
-    """`GET /admin/campaigns`: кампании оператора, свежие первыми."""
-    url = f"{_base_url()}/api/v1/admin/campaigns"
-    try:
-        async with httpx.AsyncClient(
-            timeout=_TIMEOUT, cookies=_admin_auth_cookies(operator_telegram_id)
-        ) as client:
-            response = await client.get(url)
-            response.raise_for_status()
-    except (httpx.HTTPError, httpx.TransportError) as exc:
-        raise CoreUnavailable(str(exc)) from exc
-    return [
-        CampaignItem(
-            id=int(item["id"]),
-            client_name=item.get("client_name"),
-            status=str(item["status"]),
-        )
-        for item in response.json().get("items", [])
-    ]

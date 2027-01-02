@@ -99,5 +99,5 @@ def test_unlink_rejects_empty_input() -> None:
     message, state = _FakeMessage("   "), _FakeState()
     state.state = UnlinkCommunityToken.entering_reference
     asyncio.run(senler.got_reference(message, state))
-    assert "Пустое" in message.answers[0]
+    assert "нужен адрес" in message.answers[0]
     assert state.state == UnlinkCommunityToken.entering_reference

@@ -20,7 +20,7 @@ from bot.keyboards import buttons
 
 logger = logging.getLogger(__name__)
 
-REAUTH_MESSAGE = "🔐 kotbot требует повторной авторизации — выполните /link_kotbot"
+REAUTH_MESSAGE = "🔐 kotbot просит войти заново. Нажмите кнопку ниже."
 
 # Кеш агрегата: True/False — знаем состояние, None — неизвестно (недоступен/не опрошен).
 _healthy: bool | None = None

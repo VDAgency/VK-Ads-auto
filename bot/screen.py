@@ -13,12 +13,18 @@
         await screen.show(callback, "Как зовут клиента?", back="go:clients", howto="add_client")
 
 Правила:
-- `back` — callback_data родительского экрана. Не задан: берётся у текущего экрана,
-  поэтому шагам и ошибкам внутри сценария его указывать не нужно. Кнопки «⬅️ Назад» и
-  «🏠 Главное меню» добавляются сами; обе прерывают ввод (`bot/dialog.py`).
+- `here` — callback_data, по которой открывается сам этот экран. Такие экраны
+  складываются в путь, и «Назад» ведёт на предыдущий из них, откуда бы ни пришли;
+  `back` тогда нужен, только если путь пуст (экран открыли из уведомления). После `~`
+  в callback_data идёт вид того же экрана (страница, период): `go:clients~active:2`.
+- `back` — callback_data родительского экрана. Не задан: экран с `here`, с которого
+  начали, иначе родитель текущего, поэтому шагам и ошибкам внутри сценария его указывать
+  не нужно. Кнопки «⬅️ Назад» и «🏠 Главное меню» добавляются сами; обе прерывают ввод
+  (`bot/dialog.py`).
 - Префиксы `nav:` (разделы) и `go:` (вход в функцию) тоже прерывают ввод.
 - `howto="ключ"` — кнопка «❔ Как это сделать», тексты в `bot/help_content.py: HOWTO`.
-  Возврат перерисовывает тот же шаг, состояние диалога не меняется.
+  Возврат перерисовывает тот же шаг, состояние диалога не меняется. На шаге диалога
+  инструкция подставляется сама (`STEP_HOWTO`), `howto=""` её убирает.
 - `private=True` — на экране секрет (код входа, ссылка со входом): текст не
   сохраняется в Redis. С `howto` не сочетается.
 - `note(event, "…")` — строка над следующим экраном этого же нажатия.
@@ -53,6 +59,8 @@ from aiogram.fsm.storage.base import BaseStorage, StorageKey
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
+from bot.help_content import STEP_HOWTO
+
 logger = logging.getLogger(__name__)
 
 MENU_CD: Final = "nav:menu"
@@ -71,14 +79,15 @@ OPENING_PREFIXES: Final = (
     "go:",
     "help:",
     "brief:",
-    "cabinet:",
-    "stats:",
     "keys:open:",
 )
 STALE: Final = "Экран устарел"
 
 _BUSY = "⏳ Минутку, выполняю…"
 _REPEATED = "🔁 Снова то же самое.\n\n"
+
+# Сколько экранов назад помнит «Назад».
+_TRAIL_LIMIT = 12
 
 # Лимит Telegram — 4096 единиц UTF-16; запас нужен на строку с номером страницы.
 _PAGE_LIMIT = 4000
@@ -230,6 +239,26 @@ def _page_view(view: dict[str, Any]) -> tuple[str, InlineKeyboardMarkup]:
     return text, InlineKeyboardMarkup(inline_keyboard=[turn, *rows])
 
 
+def _walk(trail: list[str], here: str) -> list[str]:
+    """Путь с учётом нового экрана: возврат на пройденный экран обрезает путь до него."""
+    if here == MENU_CD:
+        return [here]
+    slots = [step.split("~")[0] for step in trail]
+    slot = here.split("~")[0]
+    if slot in slots:
+        trail = trail[: slots.index(slot)]
+    return [*trail, here][-_TRAIL_LIMIT:]
+
+
+async def _step_howto(bot: Bot, chat_id: int) -> str | None:
+    """Инструкция текущего шага диалога: в личном чате номер чата равен номеру человека."""
+    try:
+        state = await _storage.get_state(StorageKey(bot.id, chat_id, chat_id))
+    except Exception:  # noqa: BLE001 — см. `_load`
+        return None
+    return STEP_HOWTO.get(state or "")
+
+
 async def _render(
     target: Message | CallbackQuery,
     record: dict[str, Any],
@@ -317,6 +346,8 @@ async def busy(target: Message | CallbackQuery, text: str = _BUSY) -> None:
             "parse_mode": None,
             "markup": {"inline_keyboard": []},
             "back": record.get("back"),
+            "here": record.get("here"),
+            "trail": record.get("trail"),
             "private": False,
         }
         await _render(target, record, view, busy=True)
@@ -330,6 +361,7 @@ async def show(
     reply_markup: InlineKeyboardMarkup | None = None,
     *,
     parse_mode: str | None = None,
+    here: str | None = None,
     back: str | None = None,
     howto: str | None = None,
     private: bool = False,
@@ -344,7 +376,14 @@ async def show(
     bot, chat_id, _, _ = _place(target)
     async with _locks[chat_id]:
         record = await _load(bot, chat_id)
-        back = back or record.get("back") or MENU_CD
+        trail = list(record.get("trail") or [])
+        if here:
+            trail = _walk(trail, here)
+            back = trail[-2] if len(trail) > 1 else back or MENU_CD
+        else:
+            back = back or record.get("here") or record.get("back") or MENU_CD
+        if howto is None and not private and nav:
+            howto = await _step_howto(bot, chat_id)
         rows = list(reply_markup.inline_keyboard) if reply_markup else []
         if howto:
             rows.append([_button(BTN_HOWTO, HOWTO_PREFIX + howto)])
@@ -362,6 +401,8 @@ async def show(
                 "parse_mode": parse_mode,
                 "markup": InlineKeyboardMarkup(inline_keyboard=rows).model_dump(exclude_none=True),
                 "back": back if nav else None,
+                "here": here,
+                "trail": trail,
                 "private": private,
             },
         )
@@ -416,6 +457,8 @@ async def open_howto(callback: CallbackQuery, text: str) -> None:
                 "parse_mode": parse_mode,
                 "markup": markup.model_dump(exclude_none=True),
                 "back": record.get("back"),
+                "here": record.get("here"),
+                "trail": record.get("trail"),
                 "private": False,
                 "resume": record,
             },

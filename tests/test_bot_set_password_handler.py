@@ -109,10 +109,10 @@ def test_password_is_never_echoed_back(monkeypatch: pytest.MonkeyPatch) -> None:
     assert all(PASSWORD not in answer for answer in message.answers)
 
 
-def test_success_tells_user_id_and_links_to_prefilled_login(
+def test_success_links_to_prefilled_login(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Форма входа просит user ID — кроме этого ответа, узнать его оператору негде."""
+    """Номер входа подставляет ссылка: в тексте его нет (в сообщении только кнопка)."""
 
     async def fake_set(operator_telegram_id: int, password: str) -> None:
         return None
@@ -121,9 +121,10 @@ def test_success_tells_user_id_and_links_to_prefilled_login(
     message, state = _FakeMessage(PASSWORD), _FakeState()
     asyncio.run(set_password.got_password(message, state))
     answer = message.answers[-1]
-    assert f"user ID: <code>{_OPERATOR_ID}</code>" in answer
-    assert f"/admin.html#user_id={_OPERATOR_ID}" in answer
-    assert message.answer_kwargs[-1]["parse_mode"] == "HTML"
+    assert str(_OPERATOR_ID) not in answer
+    markup = message.answer_kwargs[-1]["reply_markup"]
+    urls = [button.url for row in markup.inline_keyboard for button in row if button.url]
+    assert [url.partition(".html")[2] for url in urls] == [f"#user_id={_OPERATOR_ID}"]
 
 
 def test_password_is_redacted_in_logs(
@@ -148,10 +149,7 @@ def test_success_confirms_and_links_to_the_web_cabinet(monkeypatch: pytest.Monke
     monkeypatch.setattr("bot.api_client.set_operator_password", fake_set)
     message, state = _FakeMessage(PASSWORD), _FakeState()
     asyncio.run(set_password.got_password(message, state))
-    assert any("admin.html" in answer for answer in message.answers)
-    assert any(
-        "user id" in answer.lower() and "пароль" in answer.lower() for answer in message.answers
-    )
+    assert "Пароль сохранён" in message.answers[-1]
     assert state.cleared is True
 
 
@@ -165,7 +163,7 @@ def test_empty_password_asks_again_without_calling_core(monkeypatch: pytest.Monk
     monkeypatch.setattr("bot.api_client.set_operator_password", fake_set)
     message, state = _FakeMessage("   "), _FakeState()
     asyncio.run(set_password.got_password(message, state))
-    assert any("Пустое сообщение" in answer for answer in message.answers)
+    assert any("нужен пароль" in answer for answer in message.answers)
     assert called is False
 
 

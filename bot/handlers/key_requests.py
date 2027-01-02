@@ -32,9 +32,9 @@ router.callback_query.filter(OperatorOnly())
 _UNAVAILABLE = "Сервис временно недоступен, попробуйте позже."
 _ASK_CABINET = (
     "🔑 Запрос ключей у kotbot\n\n"
-    "Пришлите номер кабинета клиента — так, как он показан в kotbot. Например:\n"
+    "Пришлите номер рекламного кабинета клиента, как он показан в kotbot. Например:\n"
     "<code>a1b2c3d4e5@agency_client</code> или <code>12345678</code>\n\n"
-    "Если кабинета ещё нет, сначала создайте его в kotbot."
+    "Если кабинета ещё нет, откройте карточку клиента, «🔌 Подключение»: бот создаст его сам."
 )
 _ASK_KEYS = (
     "Пришлите ключи от kotbot: файл (.docx, .txt, .json) или текст с client_id и client_secret.\n\n"
@@ -56,6 +56,8 @@ _NO_CHATS = (
     "там любое сообщение и подключите чат ещё раз."
 )
 _STATUS = {
+    "creating": "⏳ создаём рекламный кабинет",
+    "create_failed": "⚠️ не удалось создать, повторите из карточки клиента",
     "draft": "📝 не отправлен",
     "sent": "⏳ ждём ответ kotbot",
     "review": "❓ нужно ваше решение",
@@ -71,13 +73,13 @@ def _button(text: str, data: str) -> InlineKeyboardButton:
 def _request_keyboard(item: KeyRequestItem) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     if item.status == "done":
-        return InlineKeyboardMarkup(
-            inline_keyboard=[[_button("📄 Открыть анкету и запустить", f"brief:{item.brief_id}")]]
-        )
+        if item.brief_id is not None:
+            rows.append([_button("📄 Открыть анкету и запустить", f"brief:{item.brief_id}")])
+        return InlineKeyboardMarkup(inline_keyboard=rows)
     if item.status == "draft":
         if item.channel == "vk_chat":
             rows.append([_button("📨 Отправить в чат kotbot", f"keys:send:{item.id}")])
-        rows.append([_button("✅ Я отправил(а) сам(а)", f"keys:sent:{item.id}")])
+        rows.append([_button("✅ Я отправила", f"keys:sent:{item.id}")])
     if item.status == "review":
         rows.append(
             [
@@ -92,10 +94,11 @@ def _request_keyboard(item: KeyRequestItem) -> InlineKeyboardMarkup:
 
 
 def _render_request(item: KeyRequestItem) -> str:
+    brief = f" · анкета №{item.brief_id}" if item.brief_id is not None else ""
     lines = [
-        f"🔑 <b>Ключи кабинета {escape(item.cabinet_ref)}</b>",
-        f"Клиент: {escape(item.client_name or 'без имени')} · анкета №{item.brief_id}",
-        f"Состояние: {_STATUS.get(item.status, item.status)}",
+        f"🔑 <b>Ключи кабинета {escape(item.cabinet_ref or 'без номера')}</b>",
+        f"Клиент: {escape(item.client_name or 'без имени')}{brief}",
+        f"Состояние: {_STATUS.get(item.status, 'в работе')}",
     ]
     if item.status == "draft":
         hint = (
@@ -105,19 +108,20 @@ def _render_request(item: KeyRequestItem) -> str:
         )
         lines += ["", hint, f"<code>{escape(item.message_text)}</code>"]
     elif item.status == "sent":
-        lines += ["", "Если ответа не будет сутки, напомню."]
+        silence = "30 минут" if item.channel == "vk_personal" else "сутки"
+        lines += ["", f"Если ответа не будет {silence}, напомню."]
     elif item.status == "review":
         lines += [
             "",
             f"Ключи открывают другой кабинет: «{escape(item.found_title or '')}», "
             f"№ {escape(item.found_external_id or '')}.",
-            "Это точно кабинет этого клиента? Если нет, реклама уйдёт за чужой счёт.",
+            "Это точно рекламный кабинет этого клиента? Если нет, реклама уйдёт за чужой счёт.",
         ]
     elif item.status == "done":
         lines += [
             "",
-            f"Кабинет «{escape(item.found_title or '')}» подключён и закреплён за клиентом. "
-            "Проверьте анкету, загрузите креатив и запускайте.",
+            f"Рекламный кабинет «{escape(item.found_title or '')}» подключён и закреплён за "
+            "клиентом. Можно создавать рекламу.",
         ]
     if item.last_error:
         lines += ["", f"⚠️ {escape(item.last_error)}"]
@@ -129,7 +133,13 @@ async def _show_request(message: Message, item: KeyRequestItem) -> None:
         await screen.show(message, "✖ Запрос снят.", back="go:keys")
         return
     await screen.show(
-        message, _render_request(item), _request_keyboard(item), parse_mode="HTML", back="go:keys"
+        message,
+        _render_request(item),
+        _request_keyboard(item),
+        parse_mode="HTML",
+        here=f"go:key:{item.id}",
+        back="go:keys",
+        howto="kotbot_keys",
     )
 
 
@@ -137,17 +147,15 @@ def _render_list(items: list[KeyRequestItem], chat: ChatItem | None) -> str:
     lines = ["🔑 <b>Запросы ключей у kotbot</b>", ""]
     if items:
         lines += [
-            f"• {escape(item.cabinet_ref)} — {escape(item.client_name or 'без имени')}: "
-            f"{_STATUS.get(item.status, item.status)}"
+            f"• {escape(item.cabinet_ref or 'без номера')} — "
+            f"{escape(item.client_name or 'без имени')}: {_STATUS.get(item.status, 'в работе')}"
             for item in items
         ]
     else:
-        lines.append(
-            "Запросов нет. Новый создаётся из карточки анкеты: «👥 Клиенты» → «📥 Анкеты»."
-        )
+        lines.append("Запросов нет. Новый создаётся в карточке клиента: «🔌 Подключение».")
     lines.append("")
     if chat is None or chat.peer_id is None:
-        lines.append("Чат: не подключён — тексты отправляете вы, файлы присылаете сюда.")
+        lines.append("Чат сообщества не подключён.")
     else:
         lines.append(f"Чат: «{escape(chat.peer_title or '')}» — отправляю и проверяю сам.")
         if chat.last_error:
@@ -159,7 +167,7 @@ def _list_keyboard(items: list[KeyRequestItem], chat: ChatItem | None) -> Inline
     rows = [
         [
             _button(
-                f"{item.client_name or 'без имени'} · {item.cabinet_ref}"[:60],
+                f"{item.client_name or 'без имени'} · {item.cabinet_ref or 'без номера'}"[:60],
                 f"keys:open:{item.id}",
             )
         ]
@@ -190,7 +198,9 @@ async def keys_command(event: Message | CallbackQuery, state: FSMContext) -> Non
         _render_list(items, chat),
         _list_keyboard(items, chat),
         parse_mode="HTML",
+        here="go:keys",
         back="nav:clients",
+        howto="kotbot_keys",
     )
 
 
@@ -252,7 +262,11 @@ async def open_request(callback: CallbackQuery) -> None:
         return
     item = next((row for row in items if row.id == request_id), None)
     if item is None:
-        await screen.show(callback.message, "Этот запрос уже закрыт. Список: /keys.")
+        await screen.show(
+            callback.message,
+            "Этот запрос уже закрыт.",
+            back="go:keys",
+        )
         return
     await _show_request(callback.message, item)
 

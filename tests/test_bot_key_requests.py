@@ -228,7 +228,7 @@ def test_router_is_private_and_does_not_shadow_commands() -> None:
         assert any(isinstance(f.callback, OperatorOnly) for f in observer._handler.filters or [])
     names = [router.name for router in routers()]
     for name in ("ad_accounts", "pending", "senler", "surfaces"):
-        assert names.index(name) < names.index("key_requests") < names.index("stranger")
+        assert names.index(name) < names.index("key_requests") < names.index("guest")
 
 
 @pytest.mark.parametrize(
