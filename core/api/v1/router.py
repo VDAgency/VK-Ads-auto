@@ -18,11 +18,13 @@ from core.api.v1 import (
     admin_operations,
     briefs,
     cabinet,
+    cabinet_progress,
     cabinets,
     campaigns,
     clients,
     invites,
     key_requests,
+    materials,
     senler,
     site,
     stats,
@@ -38,12 +40,19 @@ router.include_router(admin_data.router)
 router.include_router(admin_operations.router)
 router.include_router(briefs.router)
 router.include_router(cabinet.router)
+router.include_router(cabinet_progress.cabinet_router)
+router.include_router(cabinet_progress.admin_router)
+router.include_router(cabinet_progress.internal_router)
 router.include_router(cabinets.router)
 router.include_router(campaigns.router)
 router.include_router(clients.admin_router)
 router.include_router(clients.internal_router)
 router.include_router(invites.router)
 router.include_router(key_requests.router)
+router.include_router(materials.public_router)
+router.include_router(materials.cabinet_router)
+router.include_router(materials.admin_router)
+router.include_router(materials.internal_router)
 router.include_router(senler.router)
 router.include_router(site.router)
 router.include_router(stats.router)

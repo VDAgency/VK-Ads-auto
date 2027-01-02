@@ -173,6 +173,30 @@ def _campaigns_of(account_id: int, client_id: int) -> ColumnElement[bool]:
     )
 
 
+async def search_campaigns(
+    session: AsyncSession,
+    account_id: int,
+    *,
+    client_id: int | None = None,
+    statuses: Sequence[str] | None = None,
+    limit: int | None = None,
+    offset: int = 0,
+) -> tuple[list[Campaign], int]:
+    """Страница кампаний (свежие первыми) и сколько их всего под фильтром."""
+    conditions = [Campaign.account_id == account_id]
+    if client_id is not None:
+        conditions.append(_campaigns_of(account_id, client_id))
+    if statuses:
+        conditions.append(Campaign.status.in_(statuses))
+    total = (
+        await session.execute(select(func.count()).select_from(Campaign).where(*conditions))
+    ).scalar_one()
+    stmt = select(Campaign).where(*conditions).order_by(Campaign.id.desc()).offset(offset)
+    if limit is not None:
+        stmt = stmt.limit(limit)
+    return list((await session.execute(stmt)).scalars().all()), int(total)
+
+
 async def list_ad_objects(
     session: AsyncSession, account_id: int
 ) -> list[tuple[int | None, str, str | None]]:

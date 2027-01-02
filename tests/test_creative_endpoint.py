@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, TypeVar
@@ -18,6 +19,7 @@ from db.models import Account, Brief, Client
 from db.repositories import get_creative_for_brief
 from db.session import get_session
 from httpx import ASGITransport, AsyncClient
+from PIL import Image
 from pydantic import SecretStr
 from services.ad_accounts import add_account
 from services.vk_identity import VkIdentity
@@ -356,3 +358,32 @@ def test_upload_creative_hashtags_over_dzen_text_slot_is_rejected() -> None:
     result = asyncio.run(_with_client(scenario, payload=payload))
     assert result["status"] == 422
     assert result["detail"] == "hashtags_text_too_long"
+
+
+def test_launch_with_client_material(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Материал клиента проходит настоящий запуск и остаётся записан в креативе."""
+    monkeypatch.setattr("services.materials.MIN_FREE_BYTES", 0)
+    monkeypatch.setattr(
+        "services.materials.get_settings", lambda: _settings(creatives_dir=str(tmp_path))
+    )
+    picture = io.BytesIO()
+    Image.new("RGB", (800, 800)).save(picture, format="PNG")
+
+    async def scenario(client: AsyncClient) -> None:
+        uploaded = await client.post("/api/v1/clients/1/materials", content=picture.getvalue())
+        assert uploaded.status_code == 201, uploaded.text
+        resp = await client.post(
+            "/api/v1/briefs/1/creative", json={"material_id": uploaded.json()["id"]}
+        )
+        assert resp.status_code == 201, resp.text
+        assert resp.json()["campaign_status"] == "prepared"
+
+    async def after(session: AsyncSession) -> None:
+        creative = await get_creative_for_brief(session, 1, 1)
+        assert creative is not None
+        assert creative.material_id == 1
+        paths.append(creative.file_path)
+
+    paths: list[str] = []
+    asyncio.run(_with_client(scenario, after=after))
+    assert Path(paths[0]).read_bytes() == picture.getvalue()

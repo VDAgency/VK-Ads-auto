@@ -19,7 +19,7 @@ import pytest
 from aiogram.fsm.storage.memory import MemoryStorage
 from bot import screen, step_secrets
 from config.settings import get_settings
-from core.api.rate_limit import _brief_limiter, _cabinet_auth_limiter
+from core.api.rate_limit import _brief_limiter, _cabinet_auth_limiter, _materials_limiter
 
 # Telegram ID, которым во множестве тестов подделывают admin-сессию/логин
 # (`generate_admin_session(555, ...)`) — сложившаяся конвенция тестов, не
@@ -29,9 +29,10 @@ _FAKE_ADMIN_TELEGRAM_ID = 555
 
 @pytest.fixture(autouse=True)
 def _reset_rate_limiters() -> Iterator[None]:
-    """Сбросить оба лимитера перед каждым тестом — изоляция от соседних тестов."""
+    """Сбросить лимитеры перед каждым тестом — изоляция от соседних тестов."""
     _brief_limiter.reset()
     _cabinet_auth_limiter.reset()
+    _materials_limiter.reset()
     yield
 
 

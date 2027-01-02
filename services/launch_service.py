@@ -988,6 +988,7 @@ async def launch_from_creative(
     goal: str | None = None,
     allow_relaunch: bool = False,
     resolve_object: ObjectResolver = resolve_vk_object,
+    material_id: int | None = None,
 ) -> LaunchOutcome:
     """Сохранить креатив, разложить бриф и создать кампанию. Коммит — на вызывающем.
 
@@ -1012,6 +1013,9 @@ async def launch_from_creative(
     которого уже есть незавершённая кампания на боевом канале (spec §F). Без
     него второй такой запуск отклоняется `CampaignAlreadyExistsError` —
     см. `_check_no_active_campaign`.
+
+    `material_id` — материал клиента, из которого взят креатив: записывается в
+    `Creative`, и клиент такой материал уже не удалит.
 
     `resolve_object` — резолвер числового id объекта по короткому адресу (spec
     §D), инжектируемый, чтобы тесты не ходили в сеть; по умолчанию
@@ -1108,6 +1112,7 @@ async def launch_from_creative(
                 file_path=file_path,
                 title=title,
                 body=body,
+                material_id=material_id,
             )
         )
 

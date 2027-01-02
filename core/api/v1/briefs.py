@@ -6,11 +6,11 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 from db.session import get_session
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
+from pydantic import BaseModel, model_validator
 from services.ad_accounts import (
     AccountNotFoundError,
     AmbiguousAdAccountError,
@@ -37,6 +37,7 @@ from services.launch_service import (
     TermNotSetError,
     UnsupportedGoalError,
 )
+from services.materials import upload_token_for
 from services.secret_box import NotConfiguredError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -66,12 +67,15 @@ class BriefOut(BaseModel):
 
     `cabinet_url` — авто-переброс в кабинет (magic-link). `None` — ссылка на вход
     отправлена письмом (`services/briefs.py::intake_brief`).
+    `upload_token` — пропуск на час для `POST /briefs/materials`: до 10 файлов к этой
+    анкете. `None` — анкета совпала с существующим клиентом по почте.
     """
 
     brief_id: int
     client_id: int
     status: str
     cabinet_url: str | None
+    upload_token: str | None = None
 
 
 class BriefClientOut(BaseModel):
@@ -161,10 +165,14 @@ class CreativeIn(BaseModel):
 
     `width`/`height` — для валидации изображения (у бота они из Telegram; для видео
     не используются). `media_b64` декодируется, размер берётся по факту байтов.
+
+    Вместо файла можно передать `material_id` — материал клиента этой анкеты; тогда
+    `media_b64`, `media_type` и размеры не нужны.
     """
 
-    media_b64: str
-    media_type: Literal["photo", "video"]
+    media_b64: str | None = None
+    media_type: Literal["photo", "video"] | None = None
+    material_id: int | None = None
     width: int = 0
     height: int = 0
     title: str = ""
@@ -179,6 +187,14 @@ class CreativeIn(BaseModel):
     # См. `LaunchIn.allow_relaunch` — то же поле, тот же смысл, для пути с креативом.
     allow_relaunch: bool = False
 
+    @model_validator(mode="after")
+    def _one_source(self) -> Self:
+        if (self.media_b64 is None) == (self.material_id is None):
+            raise ValueError("either media_b64 or material_id is required")
+        if self.media_b64 is not None and self.media_type is None:
+            raise ValueError("media_type is required")
+        return self
+
 
 class CreativeLaunchOut(BaseModel):
     """Итог приёма креатива и подготовки/запуска кампании."""
@@ -192,6 +208,8 @@ def creative_http_error(exc: CreativeError) -> HTTPException:
     """Маппинг `CreativeError` в HTTP-ответ (общий для бота и админки)."""
     if exc.code == "media_too_large":
         return HTTPException(status_code=413, detail="media_too_large")
+    if exc.code == "material_not_found":
+        return HTTPException(status_code=404, detail=exc.code)
     if exc.code == "invalid":
         return HTTPException(status_code=422, detail={"issues": exc.issues})
     return HTTPException(status_code=422, detail=exc.code)
@@ -269,6 +287,7 @@ async def submit_brief(
         client_id=brief.client_id,
         status=brief.status,
         cabinet_url=response_login_link(brief.client_id) if link_allowed else None,
+        upload_token=await upload_token_for(session, brief, is_new=link_allowed),
     )
 
 
@@ -389,6 +408,7 @@ async def upload_creative(
             media_type=data.media_type,
             width=data.width,
             height=data.height,
+            material_id=data.material_id,
             title=data.title,
             body=data.body,
             hashtags=data.hashtags,
