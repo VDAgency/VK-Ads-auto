@@ -1073,10 +1073,10 @@ async def launch_from_creative(
 
     # Блокировка строки брифа (no-op на SQLite) держит проверку и создание кампании
     # в одной транзакции: два одновременных запуска по одному брифу не должны оба
-    # проскочить проверку параллельно (spec §F, гонка двух запросов). Возвращаемая
-    # строка намеренно не используется — сам факт блокировки и есть эффект, `brief`
-    # выше уже разобран для запуска.
-    await lock_brief_for_launch(session, account_id, brief_id)
+    # проскочить проверку параллельно (spec §F, гонка двух запросов). `None` —
+    # бриф удалили вместе с клиентом, пока шла подготовка.
+    if await lock_brief_for_launch(session, account_id, brief_id) is None:
+        raise BriefNotFoundError(str(brief_id))
     await _check_no_active_campaign(session, account_id, brief_id, allow_relaunch=allow_relaunch)
 
     try:
@@ -1419,6 +1419,7 @@ async def stop_campaign(
     await session.refresh(campaign, with_for_update=True)
 
     external_id = campaign.external_id
+    final_stats_from: PlatformAdapter | None = None
     if external_id:
         try:
             access = (
@@ -1455,8 +1456,11 @@ async def stop_campaign(
                     "Повторите через 10 минут или проверьте рекламный кабинет VK."
                 )
         elif not _is_stub_campaign(campaign):
-            await _save_final_stats(session, account_id, campaign, platform)
+            final_stats_from = platform
     await campaign_status.transition(session, campaign, campaign_status.STOPPED)
+    if final_stats_from is not None:
+        # После статуса: номер найденной кампании и статус должны уйти одним UPDATE.
+        await _save_final_stats(session, account_id, campaign, final_stats_from)
     return campaign
 
 

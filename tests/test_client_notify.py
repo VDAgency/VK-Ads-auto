@@ -11,8 +11,11 @@ import pytest
 from db.models import AdAccount, Brief, Campaign, Client, ClientNotification
 from httpx import AsyncClient
 from services import client_notify
+from services.account_settings import set_default_method
+from services.brief_parser import BriefVariant
+from services.briefs import intake_brief
 from services.campaign_status import transition
-from services.clients import archive_client, create_by_operator
+from services.clients import archive_client, create_by_operator, get_card
 from services.connections import change_method
 from services.stats_sync import sync_campaign_stats
 from sqlalchemy import select
@@ -106,12 +109,14 @@ async def _move(session: AsyncSession, status: str) -> None:
     await session.commit()
 
 
-def test_campaign_events_go_once_even_after_restart(outbox: _Outbox) -> None:
+def test_last_message_always_matches_the_campaign(outbox: _Outbox) -> None:
+    """Пропускаем только повтор того же вида подряд (У15)."""
+
     async def scenario(session: AsyncSession, maker: Maker) -> None:
-        for status in ("launched", "stopped", "launched", "stopped"):
+        for status in ("launched", "stopped", "launched", "moderation", "launched", "stopped"):
             await _move(session, status)
             await client_notify.deliver(session, 1)
-        await client_notify.deliver(session, 1, retry=True)
+            await client_notify.deliver(session, 1, retry=True)
         rows = await _rows(maker)
         assert [(r.kind, r.entity_id, r.channel, r.status) for r in rows] == [
             ("campaign_started", 5, "telegram", "sent"),
@@ -119,10 +124,28 @@ def test_campaign_events_go_once_even_after_restart(outbox: _Outbox) -> None:
         ]
 
     _run(scenario, _client(telegram_user_id=_TELEGRAM_ID), _campaign())
-    assert [chat for chat, _, _ in outbox.telegram] == [_TELEGRAM_ID, _TELEGRAM_ID]
+    assert [text.partition(".")[0] for _, text, _ in outbox.telegram] == [
+        "Реклама запущена",
+        "Реклама остановлена",
+        "Реклама снова запущена",
+        "Реклама остановлена",
+    ]
+    assert {chat for chat, _, _ in outbox.telegram} == {_TELEGRAM_ID}
     button = outbox.telegram[0][2]["inline_keyboard"][0][0]
     assert button["url"].endswith("/cabinet.html")
     assert outbox.letters == []
+
+
+def test_stop_and_start_before_the_delivery_are_silent(outbox: _Outbox) -> None:
+    async def scenario(session: AsyncSession, maker: Maker) -> None:
+        await _move(session, "launched")
+        await client_notify.deliver(session, 1)
+        await _move(session, "stopped")
+        await _move(session, "launched")
+        await client_notify.deliver(session, 1, retry=True)
+
+    _run(scenario, _client(), _campaign())
+    assert [subject for _, subject, _ in outbox.letters] == ["Реклама запущена"]
 
 
 def test_moderation_is_not_a_start(outbox: _Outbox) -> None:
@@ -130,6 +153,7 @@ def test_moderation_is_not_a_start(outbox: _Outbox) -> None:
         await _move(session, "moderation")
         assert await _rows(maker) == []
         await _move(session, "launched")
+        await client_notify.deliver(session, 1)
         assert [r.kind for r in await _rows(maker)] == ["campaign_started"]
 
     _run(scenario, _client(), _campaign())
@@ -140,6 +164,7 @@ def test_campaign_absent_in_vk_is_silent(outbox: _Outbox, external_id: str | Non
     async def scenario(session: AsyncSession, maker: Maker) -> None:
         await _move(session, "launched")
         await _move(session, "stopped")
+        await client_notify.deliver(session, 1, retry=True)
         assert await _rows(maker) == []
 
     _run(scenario, _client(), _campaign(external_id))
@@ -151,6 +176,7 @@ def test_precautionary_launched_is_not_reported(outbox: _Outbox) -> None:
         assert campaign is not None
         await transition(session, campaign, "launched", notify_client=False)
         await session.commit()
+        await client_notify.deliver(session, 1, retry=True)
         assert await _rows(maker) == []
 
     _run(scenario, _client(), _campaign())
@@ -218,13 +244,155 @@ def test_retry_delivers_after_recovery(outbox: _Outbox) -> None:
     assert len(outbox.letters) == 2
 
 
-def test_client_without_contacts_is_marked_failed(outbox: _Outbox) -> None:
+def test_failed_recording_does_not_undo_the_status(
+    outbox: _Outbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(*_: Any) -> bool:
+        raise RuntimeError("database is down")
+
     async def scenario(session: AsyncSession, maker: Maker) -> None:
+        with monkeypatch.context() as patch:
+            patch.setattr(client_notify, "add_campaign_notification", broken)
+            await _move(session, "launched")
+            await client_notify.deliver(session, 1)
+        async with maker() as other:
+            campaign = await other.get(Campaign, 5)
+            assert campaign is not None and campaign.status == "launched"
+        assert await _rows(maker) == []
+        await client_notify.deliver(session, 1, retry=True)
+
+    _run(scenario, _client(), _campaign())
+    assert len(outbox.letters) == 1
+
+
+@pytest.mark.parametrize("contact", [{"email": "late@example.com"}, {"telegram_user_id": 777}])
+def test_client_without_contacts_gets_it_once_a_contact_appears(
+    outbox: _Outbox, contact: dict[str, Any]
+) -> None:
+    async def scenario(session: AsyncSession, maker: Maker) -> None:
+        await change_method(session, 1, 1, "client_keys")
         await _move(session, "launched")
-        await client_notify.deliver(session, 1)
-        assert [(r.status, r.last_error) for r in await _rows(maker)] == [("failed", "no_contact")]
+        for _ in range(5):
+            await client_notify.deliver(session, 1, retry=True)
+        assert [(r.status, r.last_error, r.attempts) for r in await _rows(maker)] == [
+            ("failed", "no_contact", 0),
+            ("failed", "no_contact", 0),
+        ]
+        async with maker() as other:
+            client = await other.get(Client, 1)
+            assert client is not None
+            for name, value in contact.items():
+                setattr(client, name, value)
+            await other.commit()
+        await client_notify.deliver(session, 1, retry=True)
+        assert [r.status for r in await _rows(maker)] == ["sent", "sent"]
 
     _run(scenario, _client(email=None, phone="+79990000001"), _campaign())
+    assert len(outbox.letters) + len(outbox.telegram) == 2
+
+
+def test_contactless_clients_do_not_block_the_queue(
+    outbox: _Outbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(client_notify, "_BATCH", 1)
+
+    async def scenario(session: AsyncSession, maker: Maker) -> None:
+        session.add(Client(id=2, account_id=1, phone="+79990000002"))
+        await session.flush()
+        for client_id in (2, 1):
+            await change_method(session, 1, client_id, "client_keys")
+        await session.commit()
+        for _ in range(2):
+            await client_notify.deliver(session, 1, retry=True)
+
+    _run(scenario, _client())
+    assert [to for to, _, _ in outbox.letters] == ["owner@example.com"]
+
+
+def test_exhausted_attempts_end_as_failed(outbox: _Outbox) -> None:
+    async def scenario(session: AsyncSession, maker: Maker) -> None:
+        past = int((datetime.now(UTC) - timedelta(minutes=1)).timestamp())
+        session.add(
+            ClientNotification(
+                account_id=1,
+                client_id=1,
+                kind="brief_received",
+                entity_id=3,
+                channel="email",
+                status="pending",
+                attempts=3,
+                last_error=f"until {past}",
+            )
+        )
+        await session.commit()
+        await client_notify.deliver(session, 1, retry=True)
+        assert [r.status for r in await _rows(maker)] == ["failed"]
+
+    _run(scenario, _client())
+    assert outbox.letters == []
+
+
+def test_card_shows_the_undelivered_message_that_still_matters(outbox: _Outbox) -> None:
+    async def scenario(session: AsyncSession, maker: Maker) -> None:
+        async def shown() -> tuple[str, str]:
+            async with maker() as other:
+                row = (await get_card(other, 1, 1)).last_notification
+            assert row is not None
+            return row.kind, row.status
+
+        outbox.email_ok = False
+        await change_method(session, 1, 1, "client_keys")
+        await session.commit()
+        await client_notify.deliver(session, 1)
+        outbox.email_ok = True
+        await _move(session, "launched")
+        await client_notify.deliver(session, 1)
+        assert await shown() == ("keys_needed", "failed")
+        # Ключи больше не нужны: недоставленная просьба о них ничего не значит.
+        await change_method(session, 1, 1, "kotbot")
+        await session.commit()
+        assert await shown() == ("campaign_started", "sent")
+
+    _run(scenario, _client(), _campaign())
+
+
+def test_later_brief_letter_covers_the_failed_one(outbox: _Outbox) -> None:
+    async def scenario(session: AsyncSession, maker: Maker) -> None:
+        for entity_id, status in ((3, "failed"), (4, "sent")):
+            session.add(
+                ClientNotification(
+                    account_id=1,
+                    client_id=1,
+                    kind="brief_received",
+                    entity_id=entity_id,
+                    channel="email",
+                    status=status,
+                    attempts=3,
+                )
+            )
+            await session.flush()
+        await session.commit()
+        row = (await get_card(session, 1, 1)).last_notification
+        assert row is not None and row.status == "sent"
+
+    _run(scenario, _client())
+
+
+@pytest.mark.parametrize("default", ["kotbot", "client_keys"])
+def test_keys_are_not_asked_after_the_method_changed(outbox: _Outbox, default: str) -> None:
+    """Способ без своего выбора берётся из настроек, номер попытки при этом тот же."""
+
+    async def scenario(session: AsyncSession, maker: Maker) -> None:
+        await set_default_method(session, 1, "client_keys")
+        client = await session.get(Client, 1)
+        assert client is not None
+        await client_notify.record_keys_needed(session, client)
+        await set_default_method(session, 1, default)
+        await session.commit()
+        await client_notify.deliver(session, 1, retry=True)
+
+    _run(scenario, _client())
+    assert len(outbox.letters) == (default == "client_keys")
 
 
 def test_hourly_sync_picks_up_intent_lost_in_a_crash(outbox: _Outbox) -> None:
@@ -279,7 +447,7 @@ def test_outdated_event_is_dropped_and_can_happen_again(outbox: _Outbox) -> None
 
     _run(scenario, _client(), _campaign())
     subjects = [subject for _, subject, _ in outbox.letters]
-    assert subjects == ["Реклама запущена", "Реклама остановлена", "Реклама запущена"]
+    assert subjects == ["Реклама запущена", "Реклама остановлена", "Реклама снова запущена"]
 
 
 def test_archived_client_gets_nothing(outbox: _Outbox) -> None:
@@ -291,6 +459,7 @@ def test_archived_client_gets_nothing(outbox: _Outbox) -> None:
         await client_notify.deliver(session, 1, retry=True)
         assert await _rows(maker) == []
         await _move(session, "launched")
+        await client_notify.deliver(session, 1, retry=True)
         assert await _rows(maker) == []
 
     _run(scenario, _client(), _campaign())
@@ -341,7 +510,7 @@ def test_other_tenant_is_not_touched(outbox: _Outbox) -> None:
     async def scenario(session: AsyncSession, maker: Maker) -> None:
         await _move(session, "launched")
         await client_notify.deliver(session, 2, retry=True)
-        assert [r.attempts for r in await _rows(maker)] == [0]
+        assert await _rows(maker) == []
 
     _run(scenario, _client(), _campaign())
     assert outbox.letters == []
@@ -376,6 +545,58 @@ def test_new_client_confirms_email_by_the_brief_letter(outbox: _Outbox) -> None:
         assert last == {"kind": "brief_received", "channel": "email", "status": "sent"}
 
     asyncio.run(with_api(scenario))
+
+
+def _linked() -> Client:
+    return _client(
+        email="new@example.com",
+        email_confirmed_at=datetime.now(UTC),
+        telegram_user_id=_TELEGRAM_ID,
+    )
+
+
+def test_promised_link_comes_by_letter_even_with_telegram(outbox: _Outbox) -> None:
+    """Страница анкеты обещает ссылку на почту, сообщение в Telegram её не заменяет."""
+
+    async def scenario(http: AsyncClient, maker: Maker) -> None:
+        async with maker() as session:
+            session.add(_linked())
+            await session.commit()
+        assert (await _post(http))["cabinet_url"] is None
+        assert [(r.channel, r.status) for r in await _rows(maker)] == [("email", "sent")]
+
+    asyncio.run(with_api(scenario))
+    assert len(outbox.telegram) == 1
+    ((to, _, letter),) = outbox.letters
+    assert to == "new@example.com" and letter_token(letter)
+
+
+def test_failed_promised_letter_is_retried_without_telegram(outbox: _Outbox) -> None:
+    outbox.email_ok = False
+
+    async def scenario(http: AsyncClient, maker: Maker) -> None:
+        async with maker() as session:
+            session.add(_linked())
+            await session.commit()
+        await _post(http)
+        assert [r.status for r in await _rows(maker)] == ["failed"]
+        outbox.email_ok = True
+        async with maker() as session:
+            await client_notify.deliver(session, 1, retry=True)
+        assert [r.status for r in await _rows(maker)] == ["sent"]
+
+    asyncio.run(with_api(scenario))
+    assert (len(outbox.telegram), len(outbox.letters)) == (1, 2)
+    assert letter_token(outbox.letters[-1][2])
+
+
+def test_form_of_a_signed_in_client_needs_no_letter(outbox: _Outbox) -> None:
+    async def scenario(session: AsyncSession, maker: Maker) -> None:
+        await intake_brief(session, 1, BriefVariant.INDIVIDUAL, VALID_INDIVIDUAL, client_id=1)
+        await client_notify.deliver(session, 1)
+
+    _run(scenario, _linked())
+    assert (len(outbox.telegram), outbox.letters) == (1, [])
 
 
 def test_brief_letter_without_link_when_it_was_just_requested(outbox: _Outbox) -> None:

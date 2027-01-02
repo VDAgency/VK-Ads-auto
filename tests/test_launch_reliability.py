@@ -21,7 +21,16 @@ from config.settings import Settings
 from core.app import create_app
 from cryptography.fernet import Fernet
 from db.base import Base
-from db.models import Account, AdAccount, Brief, Cabinet, Campaign, Client, Stat
+from db.models import (
+    Account,
+    AdAccount,
+    Brief,
+    Cabinet,
+    Campaign,
+    Client,
+    ClientNotification,
+    Stat,
+)
 from db.session import get_session
 from httpx import ASGITransport, AsyncClient
 from integrations.adapter import (
@@ -1121,6 +1130,26 @@ def test_sync_adopts_an_uncertain_campaign_once_found(
     _run(scenario)
     assert ("stop" in _actions()) is (before == "stopped" or not autostart)
     assert len(notices) == 1 and "777" in notices[0] and phrase in notices[0]
+
+
+@pytest.mark.parametrize("autostart", [False, True])
+def test_client_learns_about_an_adopted_running_campaign(
+    monkeypatch: pytest.MonkeyPatch, autostart: bool
+) -> None:
+    """Показы найденной кампании идут: клиенту сообщаем. Погашенной: нет."""
+    monkeypatch.setattr(FakeVk, "found", "777")
+
+    async def scenario(session: AsyncSession) -> None:
+        campaign = await _uncertain(session, autostart=autostart)
+        session.add(Client(id=50, account_id=1, email="owner@example.com"))
+        await session.flush()
+        campaign.client_id = 50
+        await session.commit()
+        await sync_campaign_stats(session, 1, settings=_settings())
+        kinds = (await session.execute(select(ClientNotification.kind))).scalars().all()
+        assert kinds == (["campaign_started"] if autostart else [])
+
+    _run(scenario)
 
 
 def test_sync_stops_looking_for_an_old_closed_campaign() -> None:

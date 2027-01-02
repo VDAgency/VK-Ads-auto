@@ -12,8 +12,11 @@ from collections.abc import Awaitable, Callable
 import pytest
 from db.base import Base
 from db.models import Account, AdAccount, Brief, Campaign, Client
+from db.repositories import lock_brief_for_launch
+from services.clients import merge_clients
 from services.launch_service import CampaignStartError, start_campaign, stop_campaign
 from services.stats_sync import sync_campaign_stats
+from sqlalchemy import select
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -224,5 +227,70 @@ def test_operator_stop_and_adoption_do_not_clash(
             campaign = await session.get(Campaign, campaign_id)
             assert campaign is not None
             assert (campaign.external_id, campaign.status) == ("777", "stopped")
+
+    _run(scenario)
+
+
+def test_merge_of_the_client_during_a_launch_keeps_the_campaign() -> None:
+    """Объединение ждёт запуск. Иначе база оборвала бы его уже после кампании в VK."""
+
+    async def scenario(maker: Maker) -> None:
+        async with maker() as session:
+            session.add(Client(id=2, account_id=1, full_name="Он же", email="d@example.com"))
+            await session.flush()
+            session.add(
+                Brief(
+                    id=20, account_id=1, client_id=2, variant="individual", payload={}, status="new"
+                )
+            )
+            await session.commit()
+
+        async def merge() -> None:
+            async with maker() as session:
+                await merge_clients(session, 1, 1, 2)
+                await session.commit()
+
+        async with maker() as launch:
+            await lock_brief_for_launch(launch, 1, 20)
+            merging = asyncio.create_task(merge())
+            await asyncio.sleep(1)
+            assert not merging.done()
+            launch.add(
+                Campaign(account_id=1, brief_id=20, client_id=2, objective="x", external_id="vk-20")
+            )
+            await launch.commit()
+        await merging
+        async with maker() as session:
+            stmt = select(Campaign.client_id).where(Campaign.external_id == "vk-20")
+            assert (await session.execute(stmt)).scalar_one() == 1
+
+    _run(scenario)
+
+
+def test_launch_waiting_for_a_merge_sees_the_new_owner() -> None:
+    async def scenario(maker: Maker) -> None:
+        async with maker() as session:
+            session.add(Client(id=2, account_id=1, full_name="Он же", email="d@example.com"))
+            await session.flush()
+            session.add(
+                Brief(
+                    id=20, account_id=1, client_id=2, variant="individual", payload={}, status="new"
+                )
+            )
+            await session.commit()
+
+        async def lock() -> int | None:
+            async with maker() as session:
+                brief = await lock_brief_for_launch(session, 1, 20)
+                assert brief is not None
+                return brief.client_id
+
+        async with maker() as merging:
+            await merge_clients(merging, 1, 1, 2)
+            launch = asyncio.create_task(lock())
+            await asyncio.sleep(1)
+            assert not launch.done()
+            await merging.commit()
+        assert await launch == 1
 
     _run(scenario)

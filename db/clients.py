@@ -57,7 +57,12 @@ _PLAIN_LINKS = (
 
 
 async def lock_client(
-    session: AsyncSession, account_id: int, client_id: int, *, allow_links: bool = False
+    session: AsyncSession,
+    account_id: int,
+    client_id: int,
+    *,
+    allow_links: bool = False,
+    skip_locked: bool = False,
 ) -> Client | None:
     """Клиент с блокировкой строки; данные перечитываются. SQLite блокировку игнорирует.
 
@@ -65,14 +70,25 @@ async def lock_client(
     клиента (кампании, анкеты). Без этого загрузка файла и запуск рекламы ждали бы друг
     друга, и база оборвала бы запуск уже после создания кампании в VK. Удалению и
     объединению нужна полная блокировка.
+    `skip_locked` — не ждать: занятого другим запросом не возвращаем.
     """
     stmt = (
         select(Client)
         .where(Client.account_id == account_id, Client.id == client_id)
-        .with_for_update(key_share=allow_links)
+        .with_for_update(key_share=allow_links, skip_locked=skip_locked)
         .execution_options(populate_existing=True)
     )
     return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def list_marked_duplicates(
+    session: AsyncSession, account_id: int, client_id: int
+) -> list[int]:
+    """Клиенты с пометкой «возможный дубль» этого клиента."""
+    stmt = select(Client.id).where(
+        Client.account_id == account_id, Client.possible_duplicate_of_id == client_id
+    )
+    return list((await session.execute(stmt)).scalars())
 
 
 async def find_client_by_phone_or_telegram(
