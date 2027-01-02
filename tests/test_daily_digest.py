@@ -101,10 +101,10 @@ def test_render_digest_groups_by_cabinet_with_totals() -> None:
     report = DigestReport(rows=rows, day=date(2026, 9, 19))
     text = render_digest(report)
 
-    assert "Кабинет «Кабинет 1»" in text
-    assert "Кабинет «Кабинет 2»" in text
-    assert text.index("Кабинет «Кабинет 1»") < text.index("Кампания A")
-    assert text.index("Кабинет «Кабинет 2»") < text.index("Кампания B")
+    assert "Рекламный кабинет «Кабинет 1»" in text
+    assert "Рекламный кабинет «Кабинет 2»" in text
+    assert text.index("Рекламный кабинет «Кабинет 1»") < text.index("Кампания A")
+    assert text.index("Рекламный кабинет «Кабинет 2»") < text.index("Кампания B")
     assert "Итого: расход 300 ₽, результатов 12." in text
 
 

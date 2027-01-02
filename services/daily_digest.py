@@ -194,7 +194,7 @@ def render_digest(report: DigestReport) -> str:
     total_results = 0.0
     for cabinet, rows in by_cabinet.items():
         lines.append("")
-        lines.append(f"Кабинет «{cabinet}»:")
+        lines.append(f"Рекламный кабинет «{cabinet}»:")
         for row in rows:
             stale_mark = " (данные не обновились)" if row.stale else ""
             cpc = _format_ratio(row.cpc, bool(row.clicks), " ₽")

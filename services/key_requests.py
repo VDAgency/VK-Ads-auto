@@ -829,12 +829,12 @@ async def _assign_access(
     balance = f" Баланс: {view.balance_rub} ₽." if view.balance_rub else ""
     warning = f"\n⚠️ {row.last_error}" if row.last_error else ""
     ready = (
-        f"\nМожно запускать: откройте /keys, проверьте бриф №{row.brief_id} и загрузите креатив."
+        f"\nДальше проверьте анкету №{row.brief_id} и добавьте фото или видео."
         if row.brief_id is not None
         else ""
     )
     report.notices.append(
-        f"🔑 Кабинет {label} клиента «{client}»: ключи получены, кабинет подключён.{balance}"
+        f"🔑 Рекламный кабинет {label} клиента «{client}» подключён, ключи получены.{balance}"
         f"{ready}{warning}"
     )
     return row

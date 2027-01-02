@@ -135,7 +135,7 @@ def test_automatic_chain_ends_with_a_cabinet_ready_to_launch(notices: list[str])
 
         polled = await client.post(f"{URL}/poll")
         assert polled.json()["connected"] == 1
-        assert len(notices) == 1 and "Можно запускать" in notices[0]
+        assert len(notices) == 1 and "Дальше проверьте анкету" in notices[0]
 
         cabinets = await client.get("/api/v1/ad-accounts", params={"client_id": 100})
         (cabinet,) = cabinets.json()["items"]
