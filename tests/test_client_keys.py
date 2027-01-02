@@ -549,19 +549,23 @@ def test_consent_does_not_take_shared_account(vk: _Vk, oauth_on: None) -> None:
     _run(scenario)
 
 
-def test_access_log_hides_consent_code() -> None:
+@pytest.mark.parametrize(
+    ("path", "query"),
+    [(CALLBACK, "code=code-secret&state=s"), ("/api/v1/cabinet", "x=1&token=code-secret")],
+)
+def test_access_log_hides_secrets_of_the_address(path: str, query: str) -> None:
     record = logging.LogRecord(
         "uvicorn.access",
         logging.INFO,
         "",
         0,
         '%s - "%s %s HTTP/%s" %d',
-        ("ip", "GET", f"{CALLBACK}?code=code-secret&state=s", "1.1", 303),
+        ("ip", "GET", f"{path}?{query}", "1.1", 303),
         None,
     )
     assert logging.getLogger("uvicorn.access").filter(record)
     assert "code-secret" not in record.getMessage()
-    assert CALLBACK in record.getMessage()
+    assert path in record.getMessage()
 
 
 def test_exchange_sends_documented_form() -> None:
