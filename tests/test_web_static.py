@@ -43,12 +43,28 @@ def test_landing_has_brand_and_hero_headline() -> None:
     client = TestClient(create_app())
     body = client.get("/").text
     # Бренд лендинга и заголовок героя.
-    assert 'Ads<span class="lp-brand__dot">·</span>auto' in body
+    assert 'VK Ads <span class="lp-brand__dot">Auto</span>' in body
     assert "Реклама ВКонтакте для новых подписчиков" in body
 
 
+# Разделы публичного сайта: адреса без `.html`, так они указаны в меню и карте сайта.
+_SITE_PAGES = ["/uslugi", "/keisy", "/ob-agentstve", "/kak-rabotaem", "/kontakty"]
+_LEGAL_PAGES = ["/politika", "/soglasie", "/oferta", "/vozvrat"]
+
+
+def _flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in ("true", "1", "yes", "on")
+
+
+# Собранный фронт проверяем с теми же переменными, с которыми его собирали.
+_LEGAL_ON = _flag("SITE_LEGAL_PUBLISHED")
+_LEGAL_PREVIEW = _LEGAL_ON and _flag("SITE_LEGAL_PREVIEW")
+_CASES_ON = _flag("SITE_CASES_PUBLISHED")
+_OUT = Path(__file__).parent.parent / "web" / "out"
+
 _CLIENT_PAGES = [
     "/",
+    *_SITE_PAGES,
     "/brief-individual.html",
     "/brief-community.html",
     "/cabinet.html",
@@ -120,10 +136,9 @@ def test_landing_labels_reviews_as_course_reviews() -> None:
     assert "Отзывы учеников её курса" in client.get("/").text
 
 
-def test_landing_footer_omits_provider_when_not_configured() -> None:
-    """Без переменных сборки в подвале нет ни ИНН, ни пустой строки."""
-    if os.environ.get("LEGAL_ENTITY_NAME") and os.environ.get("LEGAL_ENTITY_INN"):
-        pytest.skip("фронт собран с реквизитами исполнителя")
+@pytest.mark.skipif(_LEGAL_ON, reason="фронт собран с опубликованными документами")
+def test_landing_footer_omits_provider_when_not_published() -> None:
+    """Без флага в подвале нет ни ИНН, ни пустой строки."""
     client = TestClient(create_app())
     footer = client.get("/").text.split("<footer", 1)[1].split("</footer>", 1)[0]
     assert "Независимый сервис" in footer
@@ -132,20 +147,35 @@ def test_landing_footer_omits_provider_when_not_configured() -> None:
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="нужен Node")
-def test_legal_entity_needs_both_name_and_inn() -> None:
-    """Реквизиты показываем только целиком. Данные вымышленные: репозиторий публичный."""
-    name, inn = "ИП Иванова Мария Петровна", "000000000000"
+def test_legal_entity_is_gated_by_the_flag() -> None:
+    """Реквизиты видны только при включённом флаге и только целиком.
+
+    Включённый флаг без реквизитов обязан остановить сборку и назвать, чего не хватает.
+    Данные вымышленные: репозиторий публичный.
+    """
+    full = {
+        "LEGAL_ENTITY_NAME": " ИП Тестов Тест Тестович ",
+        "LEGAL_ENTITY_INN": "000000000000",
+        "LEGAL_ENTITY_OGRNIP": "000000000000000",
+        "LEGAL_ENTITY_ADDRESS": "г. Тестов",
+    }
+    on = {"SITE_LEGAL_PUBLISHED": "true"}
     cases = [
-        {"LEGAL_ENTITY_NAME": f" {name} ", "LEGAL_ENTITY_INN": f"{inn} "},
-        {"LEGAL_ENTITY_NAME": name},
-        {"LEGAL_ENTITY_INN": inn},
-        {"LEGAL_ENTITY_NAME": name, "LEGAL_ENTITY_INN": "  "},
+        full,
+        {**full, "SITE_LEGAL_PUBLISHED": "false"},
+        {**full, "SITE_LEGAL_PUBLISHED": ""},
+        {**full, **on},
+        {**full, "SITE_LEGAL_PUBLISHED": " True "},
+        {**full, **on, "LEGAL_ENTITY_INN": "  "},
+        on,
         {},
     ]
     module = (Path(__file__).parent.parent / "web/lib/legal.ts").as_uri()
     script = (
-        f"const {{ legalEntity }} = await import({json.dumps(module)});"
-        f"console.log(JSON.stringify({json.dumps(cases)}.map((env) => legalEntity(env))));"
+        f"const {{ legalEntity, assertLegalConfig }} = await import({json.dumps(module)});"
+        f"console.log(JSON.stringify({json.dumps(cases)}.map((env) => {{"
+        "try { assertLegalConfig(env); return legalEntity(env); }"
+        "catch (error) { return error.message; } })));"
     )
     result = subprocess.run(
         ["node", "--input-type=module", "-e", script],
@@ -153,7 +183,274 @@ def test_legal_entity_needs_both_name_and_inn() -> None:
         check=True,
         timeout=30,
     )
-    assert json.loads(result.stdout) == [{"name": name, "inn": inn}, None, None, None, None]
+    shown = {
+        "name": "ИП Тестов Тест Тестович",
+        "inn": "000000000000",
+        "ogrnip": "000000000000000",
+        "address": "г. Тестов",
+    }
+    *visible, no_inn, nothing, off = json.loads(result.stdout)
+    assert visible == [None, None, None, shown, shown]
+    assert "не заданы: LEGAL_ENTITY_INN." in no_inn
+    for variable in full:
+        assert variable in nothing
+    assert off is None
+
+
+def test_flag_is_wired_to_build_and_core() -> None:
+    """Сборка фронта и ядро читают один флаг: иначе анкета и документы разойдутся."""
+    from config.settings import Settings
+
+    root = Path(__file__).parent.parent
+    config = (root / "web/next.config.ts").read_text(encoding="utf-8")
+    assert "assertLegalConfig(process.env, clarifyMarkers(" in config
+    assert "pageExtensions: legalPublished()" in config
+
+    dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
+    web_stage = dockerfile.split("RUN npm run build", 1)[0]
+    compose = (root / "docker-compose.yml").read_text(encoding="utf-8")
+    for variable in (
+        "SITE_LEGAL_PUBLISHED",
+        "SITE_CASES_PUBLISHED",
+        "LEGAL_ENTITY_NAME",
+        "LEGAL_ENTITY_INN",
+        "LEGAL_ENTITY_OGRNIP",
+        "LEGAL_ENTITY_ADDRESS",
+    ):
+        assert f"ARG {variable}=" in web_stage, variable
+        assert f"{variable}: ${{{variable}:-" in compose, variable
+    # Просмотр черновиков только на своей машине: на сервер эта переменная не передаётся.
+    assert "ARG SITE_LEGAL_PREVIEW" not in dockerfile
+    assert "SITE_LEGAL_PREVIEW" not in compose
+    assert Settings.model_fields["site_legal_published"].default is False
+
+
+@pytest.mark.parametrize(("value", "expected"), [("", False), ("  ", False), ("true", True)])
+def test_blank_site_settings_do_not_crash_the_core(
+    value: str, expected: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from config.settings import Settings
+
+    monkeypatch.setenv("SITE_LEGAL_PUBLISHED", value)
+    monkeypatch.setenv("SITE_MEDIA_DIR", "")
+    settings = Settings(_env_file=None)
+    assert settings.site_legal_published is expected
+    assert settings.site_media_dir == "/data/site-media"
+
+
+def test_env_example_site_block_has_no_comment_as_value() -> None:
+    """`КЛЮЧ=   # текст`: часть программ прочитает текст как значение."""
+    text = (Path(__file__).parent.parent / ".env.example").read_text(encoding="utf-8")
+    block = text.split("# --- Публичный сайт", 1)[1].split("# ---", 1)[0]
+    assert not re.search(r"^\w+=[ \t]*#", block, re.MULTILINE)
+
+
+def test_open_questions_in_documents_stop_the_build(tmp_path: Path) -> None:
+    """Черновик нельзя опубликовать: сборка падает и перечисляет, что дописать."""
+    lib = Path(__file__).parent.parent / "web/lib"
+    (tmp_path / "oferta").mkdir()
+    (tmp_path / "oferta/page.legal.tsx").write_text(
+        "<p><Clarify>\n  цены и\n  сроки\n</Clarify> [уточнить: налог]</p>", encoding="utf-8"
+    )
+    (tmp_path / "vozvrat").mkdir()
+    (tmp_path / "vozvrat/page.legal.tsx").write_text("<p>Готово</p>", encoding="utf-8")
+    entity = {f"LEGAL_ENTITY_{name}": "тест" for name in ("NAME", "INN", "OGRNIP", "ADDRESS")}
+    on = {**entity, "SITE_LEGAL_PUBLISHED": "true"}
+    cases = [on, {**on, "SITE_LEGAL_PREVIEW": "true"}, entity]
+    legal, drafts = (json.dumps((lib / name).as_uri()) for name in ("legal.ts", "legalDrafts.ts"))
+    script = (
+        f"const {{ assertLegalConfig }} = await import({legal});"
+        f"const {{ clarifyMarkers }} = await import({drafts});"
+        f"const markers = clarifyMarkers({json.dumps(str(tmp_path))});"
+        f"console.log(JSON.stringify({json.dumps(cases)}.map((env) => {{"
+        "try { assertLegalConfig(env, markers); return null; }"
+        "catch (error) { return error.message; } })));"
+    )
+    result = subprocess.run(
+        ["node", "--input-type=module", "-e", script],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    stopped, preview, off = json.loads(result.stdout)
+    assert "- oferta: цены и сроки\n- oferta: налог\n" in stopped
+    assert preview is None
+    assert off is None
+
+
+@pytest.mark.skipif(not _LEGAL_ON, reason="фронт собран без документов")
+def test_legal_drafts_are_closed_from_search_in_preview() -> None:
+    client = TestClient(create_app())
+    expected = "noindex, nofollow" if _LEGAL_PREVIEW else "index, follow"
+    for page in _LEGAL_PAGES:
+        assert f'<meta name="robots" content="{expected}"' in client.get(page).text
+
+
+def test_refund_is_promised_only_together_with_documents() -> None:
+    client = TestClient(create_app())
+    body = client.get("/kak-rabotaem").text
+    text = visible_text(body)
+    assert ("Вернём оплату" in text) is _LEGAL_ON
+    assert ("остановим рекламу и обсудим расчёт" in text) is not _LEGAL_ON
+    assert "вернуть деньги" not in body
+
+
+def test_menu_button_precedes_the_menu() -> None:
+    """После открытия меню Tab ведёт в его первый пункт, а не мимо."""
+    client = TestClient(create_app())
+    head = client.get("/").text.split("<main", 1)[0]
+    assert head.index('class="st-burger"') < head.index('id="site-nav"')
+
+
+def test_legal_pages_exist_only_as_gated_files() -> None:
+    """Обычный `page.tsx` попал бы в сборку и при выключенном флаге."""
+    app = Path(__file__).parent.parent / "web/app"
+    for page in _LEGAL_PAGES:
+        names = [path.name for path in (app / page.lstrip("/")).iterdir()]
+        assert names == ["page.legal.tsx"], page
+
+
+@pytest.mark.skipif(_LEGAL_ON, reason="фронт собран с опубликованными документами")
+def test_unpublished_legal_data_is_absent_from_every_built_file() -> None:
+    """AC33: при выключенном флаге документов и данных ИП нет ни в одном файле сборки."""
+    client = TestClient(create_app())
+    for page in _LEGAL_PAGES:
+        assert client.get(page).status_code == 404
+        assert client.get(f"{page}.html").status_code == 404
+
+    values = [
+        value
+        for name in ("NAME", "INN", "OGRNIP", "ADDRESS")
+        if (value := os.environ.get(f"LEGAL_ENTITY_{name}", "").strip())
+    ]
+    files = [path for path in _OUT.rglob("*") if path.suffix in {".html", ".txt", ".js", ".xml"}]
+    assert files
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        for needle in (*_LEGAL_PAGES, "ОГРНИП <", "Исполнитель", "[уточнить", *values):
+            assert needle not in text, f"{path.name}: {needle}"
+
+
+@pytest.mark.parametrize("page", ["/", *_SITE_PAGES, "/instrukciya-vk-cabinet"])
+def test_site_page_has_navigation_and_login(page: str) -> None:
+    """С любой страницы можно перейти в любой раздел и войти."""
+    client = TestClient(create_app())
+    response = client.get(page)
+    assert response.status_code == 200
+    head, footer = response.text.split("<footer", 1)
+    for target in _SITE_PAGES:
+        assert f'href="{target}"' in head
+        assert f'href="{target}"' in footer
+    assert 'aria-controls="site-nav"' in head
+    assert head.split("<main", 1)[0].count("data-open-login") == 1
+    assert 'id="login-modal"' in response.text
+    assert response.text.count("<h1") == 1
+
+
+@pytest.mark.parametrize("page", ["/", *_SITE_PAGES, "/instrukciya-vk-cabinet"])
+def test_site_page_is_described_for_search(page: str) -> None:
+    client = TestClient(create_app())
+    body = client.get(page).text
+    title = re.search(r"<title>([^<]+)</title>", body)
+    assert title and title.group(1).endswith("| VK Ads Auto")
+    assert re.search(r'<meta name="description" content="[^"]{50,}"', body)
+    url = "https://vk-ads-auto.ru" + ("" if page == "/" else page)
+    assert f'<link rel="canonical" href="{url}"' in body
+    assert '<meta name="robots" content="index, follow"' in body
+    assert 'property="og:image" content="https://vk-ads-auto.ru/og.png"' in body
+
+
+@pytest.mark.parametrize(
+    "page", ["/admin.html", "/cabinet.html", "/brief-individual.html", "/brief-community.html"]
+)
+def test_personal_pages_are_closed_from_search(page: str) -> None:
+    client = TestClient(create_app())
+    body = client.get(page).text
+    assert '<meta name="robots" content="noindex, nofollow"' in body
+    assert 'content="index, follow"' not in body
+
+
+def test_robots_sitemap_and_images_are_served() -> None:
+    client = TestClient(create_app())
+    robots = client.get("/robots.txt")
+    assert robots.status_code == 200
+    assert "Sitemap: https://vk-ads-auto.ru/sitemap.xml" in robots.text
+
+    listed = re.findall(
+        r"<loc>https://vk-ads-auto\.ru([^<]*)</loc>", client.get("/sitemap.xml").text
+    )
+    expected = ["", *_SITE_PAGES, "/instrukciya-vk-cabinet"]
+    assert sorted(listed) == sorted(
+        expected + (_LEGAL_PAGES if _LEGAL_ON and not _LEGAL_PREVIEW else [])
+    )
+
+    assert client.get("/og.png").headers["content-type"] == "image/png"
+    assert client.get("/favicon.ico").status_code == 200
+    assert client.get("/icon.svg").status_code == 200
+
+
+def test_reviews_are_labelled_as_course_reviews() -> None:
+    """Отзывы об обучении нельзя показывать как отзывы клиентов рекламы."""
+    client = TestClient(create_app())
+    text = visible_text(client.get("/keisy").text)
+    assert "Отзывы учеников" in text
+    assert "отзывы о её курсе, а не о настройке рекламы" in text
+    assert "Отзывы клиентов" not in text
+    assert "Больше отзывов в Telegram-канале" in text
+    assert 'href="https://t.me/zhuk_nastya_otzyvy"' in client.get("/keisy").text
+
+
+def _case_texts() -> list[str]:
+    """Названия, рассказ, оговорки и суммы кейсов из `lib/cases.ts`."""
+    source = (_OUT.parent / "lib/cases.ts").read_text(encoding="utf-8").split("CASES: Case[]", 1)[1]
+    texts = re.findall(r'(?:title|done|limits|source|value):\s*"([^"]+)"', source)
+    # Короткие числа есть и в коде, а 10 000 ₽ стоит в анкете: это минимум для Дзена.
+    found = [text for text in texts if len(text) > 5 and text != "10 000 ₽"]
+    assert len(found) > 20
+    return ["Русский блеск", "fraules", *found]
+
+
+@pytest.mark.skipif(_CASES_ON, reason="фронт собран с кейсами")
+def test_unpublished_cases_are_absent_from_every_built_file() -> None:
+    """Без согласия автора цифр и имён клиентов нет ни в одном файле сборки."""
+    needles = _case_texts()
+    for path in _OUT.rglob("*"):
+        if path.suffix in {".html", ".txt", ".js", ".xml"}:
+            text = path.read_text(encoding="utf-8")
+            for needle in needles:
+                assert needle not in text, f"{path.name}: {needle}"
+
+    client = TestClient(create_app())
+    article = 'href="https://vk.ru/@target_vk_zhuk-moi-keisy"'
+    assert article in client.get("/keisy").text
+    assert "<article" not in client.get("/keisy").text
+    landing = client.get("/").text
+    assert article in landing
+    assert "Кейсы с цифрами" not in landing
+
+
+@pytest.mark.skipif(not _CASES_ON, reason="фронт собран без кейсов")
+def test_cases_show_source_and_limits() -> None:
+    """У каждого кейса есть ссылка на источник и оговорка, чего цифры не показывают."""
+    client = TestClient(create_app())
+    articles = client.get("/keisy").text.split("<article")[1:]
+    assert articles
+    for article in articles:
+        assert 'href="https://vk.ru/' in article
+        assert "Важно." in article
+    text = visible_text(client.get("/keisy").text)
+    for foreign in ("Instagram", "Facebook", "Telegram Ads"):
+        assert foreign not in text
+
+
+def test_payment_is_described_without_online_payment() -> None:
+    """AC35: оплата по счёту, цифр нет, платить на сайте нельзя."""
+    client = TestClient(create_app())
+    text = visible_text(client.get("/kak-rabotaem").text)
+    assert "По счёту" in text
+    assert "Оплаты на самом сайте нет" in text
+    assert not re.search(r"\d[\d ]*(₽|руб)", text)
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="нужен Node")
@@ -243,7 +540,7 @@ def test_instruction_page_served() -> None:
     response = client.get("/instrukciya-vk-cabinet.html")
     assert response.status_code == 200
     # Ключевые ориентиры инструкции по созданию кабинета VK Реклама.
-    assert "Создайте новый кабинет" in response.text
+    assert "Создайте новый рекламный кабинет" in response.text
     assert "Рекламодатель" in response.text
     assert "ads.vk.ru" in response.text
     # Поле «ID кабинета VK Реклама» убрано из брифа 2026-08-19, и инструкция больше

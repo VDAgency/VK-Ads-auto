@@ -8,10 +8,19 @@ COPY web/package.json web/package-lock.json ./
 # NODE_ENV=production, npm молча выставит omit=dev и сборка упадёт на типах.
 RUN npm ci --include=dev
 COPY web/ ./
-# Исполнитель услуги в подвале сайта. Репозиторий публичный, поэтому значения
-# приходят из серверного .env через docker-compose; пусто = строки в подвале нет.
+# Исполнитель услуги и контакты на сайте. Репозиторий публичный, поэтому значения
+# приходят из серверного .env через docker-compose. Имя, ИНН, ОГРНИП и адрес видны
+# только при SITE_LEGAL_PUBLISHED=true; без них такая сборка падает (web/lib/legal.ts).
 ARG LEGAL_ENTITY_NAME=""
 ARG LEGAL_ENTITY_INN=""
+ARG LEGAL_ENTITY_OGRNIP=""
+ARG LEGAL_ENTITY_ADDRESS=""
+ARG SITE_LEGAL_PUBLISHED="false"
+# Кейсы с цифрами и именами клиентов: только после согласия автора (web/lib/cases.ts).
+ARG SITE_CASES_PUBLISHED="false"
+ARG SITE_CONTACT_TELEGRAM=""
+ARG SITE_CONTACT_PHONE=""
+ARG SITE_CONTACT_EMAIL=""
 RUN npm run build
 
 # Образ ядра (FastAPI) и бота. Зависимости ставятся через uv.

@@ -63,14 +63,15 @@ def _caddy_path_matches(pattern: str, path: str) -> bool:
 
 
 def _is_public_by_design(path: str) -> bool:
-    """Три вещи, которые обязаны быть доступны из интернета, и ничего сверх них.
+    """Четыре вещи, которые обязаны быть доступны из интернета, и ничего сверх них.
 
     `POST /api/v1/briefs` — приём брифа из веб-формы (у него свой rate-limit);
     `/api/v1/cabinet*` — клиентский кабинет (magic-link и session-cookie);
-    `/api/v1/admin/*` — веб-админка оператора (зависимость `require_admin`).
+    `/api/v1/admin/*` — веб-админка оператора (зависимость `require_admin`);
+    `/api/v1/site/reviews` — список роликов-отзывов: только подписи и адреса файлов.
     """
     return (
-        path == "/api/v1/briefs"
+        path in ("/api/v1/briefs", "/api/v1/site/reviews")
         or path == "/api/v1/cabinet"
         or path.startswith("/api/v1/cabinet/")
         or path.startswith("/api/v1/admin/")
@@ -142,6 +143,8 @@ def test_operator_paths_stay_closed() -> None:
         "/api/v1/stats/sync",
         "/api/v1/stats/digest",  # ежедневная сводка (задача 3А) — операторский путь, дёргает n8n
         "/api/v1/ping",
+        "/api/v1/site",
+        "/api/v1/site/reviews/1",
     ]
 
     for path in sensitive:
