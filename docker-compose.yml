@@ -120,6 +120,10 @@ services:
     env_file:
       - path: .env
         required: false
+    environment:
+      # Создание кабинетов и чат VK: выключено, пока владелец не включит явно.
+      KOTBOT_AUTO_ENABLED: ${KOTBOT_AUTO_ENABLED:-false}
+      KOTBOT_VK_PEER_ID: ${KOTBOT_VK_PEER_ID:-}
     volumes:
       - ./secrets:/secrets
       - creatives:/data/creatives:ro

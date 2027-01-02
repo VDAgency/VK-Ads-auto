@@ -19,6 +19,8 @@ class KotbotSettings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        # Compose передаёт незаданную переменную пустой строкой: это «не задано».
+        env_ignore_empty=True,
     )
 
     # Ключ Fernet (base64, 32 байта) для шифрования кредов и storage_state.
@@ -38,8 +40,13 @@ class KotbotSettings(BaseSettings):
     browser_channel: str = ""  # локально можно "chrome" (VPN/TLS, spec §14)
     nav_timeout_ms: int = 30000
 
-    # Порядок стратегий входа для ensure_logged_in (K-PR3): первая — предпочтительная.
-    strategy_order: str = "email,vk"
+    # Создание кабинетов и просьбы в личном чате VK (spec 2027-01-02 §6.3). Выключено:
+    # новые маршруты отвечают 503 `auto_disabled`, наружу ничего не уходит.
+    auto_enabled: bool = False
+    # Единственный чат VK, в который разрешено писать. Не задан: писать некуда.
+    vk_peer_id: int | None = None
+    # Головной аккаунт VK Рекламы, внутри которого kotbot заводит кабинеты клиентов.
+    head_account_id: str = ""
 
 
 @lru_cache

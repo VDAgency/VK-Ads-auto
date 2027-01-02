@@ -13,21 +13,46 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from kotbot.api import actions, auth, health
+from kotbot.advertisers import AdvertiserService
+from kotbot.api import actions, auth, auto, health
 from kotbot.browser import PlaywrightBackend
-from kotbot.config import get_settings
-from kotbot.service import KotbotAutomation, parse_strategy_order
-from kotbot.store import CredentialStore, StateStore
+from kotbot.config import KotbotSettings, get_settings
+from kotbot.service import KotbotAutomation
+from kotbot.store import CredentialStore, JournalStore, StateStore
+from kotbot.vkchat import VkChat
 
 
-def build_automation() -> KotbotAutomation:
+def build_automation(settings: KotbotSettings, browser: PlaywrightBackend) -> KotbotAutomation:
     """Собрать `KotbotAutomation` из настроек сервиса."""
-    settings = get_settings()
     return KotbotAutomation(
         credentials=CredentialStore(settings.secret_key, settings.secrets_dir),
         states=StateStore(settings.secret_key, settings.secrets_dir),
-        backend=PlaywrightBackend(settings),
-        strategy_order=parse_strategy_order(settings.strategy_order),
+        backend=browser,
+    )
+
+
+def build_auto(
+    settings: KotbotSettings, browser: PlaywrightBackend, automation: KotbotAutomation
+) -> auto.AutoServices | None:
+    """Сервисы кабинетов и чата VK; при выключенном флаге их просто нет."""
+    if not settings.auto_enabled:
+        return None
+    key, directory = settings.secret_key, settings.secrets_dir
+    states = StateStore(key, directory)
+    return auto.AutoServices(
+        advertisers=AdvertiserService(
+            settings,
+            states,
+            JournalStore(key, directory, "advertisers"),
+            relogin=automation.relogin_email,
+        ),
+        chat=VkChat(
+            settings,
+            browser,
+            states,
+            JournalStore(key, directory, "vkchat"),
+            release_expired=automation.prune_expired,
+        ),
     )
 
 
@@ -38,7 +63,11 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     Если автоматизация уже задана (тест инъектировал свою) — не перезаписываем.
     """
     if getattr(app.state, "automation", None) is None:
-        app.state.automation = build_automation()
+        settings = get_settings()
+        # Один браузер на вход и на чат: общий Lock не даёт им мешать друг другу.
+        browser = PlaywrightBackend(settings)
+        app.state.automation = build_automation(settings, browser)
+        app.state.auto = build_auto(settings, browser, app.state.automation)
     yield
     await app.state.automation.shutdown()
 
@@ -49,6 +78,8 @@ def create_app() -> FastAPI:
     app.include_router(auth.router)
     app.include_router(actions.router)
     app.include_router(health.router)
+    app.include_router(auto.router)
+    auto.add_error_handlers(app)
     return app
 
 
