@@ -24,11 +24,11 @@ _TIMEOUT = httpx.Timeout(15.0)
 # Маппинг ответов userbot-сервиса в короткие коды ошибок (§9 спеки).
 _ERROR_MESSAGES = {
     "username_not_occupied": "Telegram: пользователь не найден.",
-    "username_invalid": "Telegram: неверный формат username.",
+    "username_invalid": "Telegram: имя пользователя написано неверно.",
     "privacy_restricted": "Telegram: клиент запретил сообщения от незнакомцев.",
-    "peer_flood": "Telegram: юзербот временно ограничен (флуд-лимит).",
-    "session_expired": "Юзербот разлогинен — перепривяжите через /link_userbot.",
-    "sender_not_authorized": "Ваш юзербот не подключён — выполните /link_userbot.",
+    "peer_flood": "Telegram временно ограничил отправку с вашего аккаунта.",
+    "session_expired": "Ваш Telegram-аккаунт отключился, подключите его заново в «⚙️ Настройки».",
+    "sender_not_authorized": "Ваш Telegram-аккаунт не подключён, подключите его в «⚙️ Настройки».",
     "userbot_unreachable": "Сервис отправки недоступен.",
 }
 
@@ -94,4 +94,4 @@ class TelegramUserbotDelivery:
 
 def human_message(error_code: str) -> str:
     """Русский текст ошибки для показа оператору (используется хендлером бота)."""
-    return _ERROR_MESSAGES.get(error_code, "Telegram: неизвестная ошибка.")
+    return _ERROR_MESSAGES.get(error_code, "Сообщение в Telegram не отправилось.")

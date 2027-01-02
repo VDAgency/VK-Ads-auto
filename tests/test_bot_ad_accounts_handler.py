@@ -134,8 +134,8 @@ def test_empty_list_explains_what_to_do(monkeypatch: pytest.MonkeyPatch) -> None
     _stub_list(monkeypatch, [])
     message, state = _FakeMessage(), _FakeState()
     asyncio.run(ad_accounts.cabinets_command(message, state))
-    assert "Пока ни одного кабинета" in message.answers[0]
-    assert "access_token" in message.answers[0]
+    assert "Пока ни одного рекламного кабинета" in message.answers[0]
+    assert "ключ доступа" in message.answers[0]
 
 
 def test_list_shows_health_and_masked_token(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -144,9 +144,9 @@ def test_list_shows_health_and_masked_token(monkeypatch: pytest.MonkeyPatch) -> 
     asyncio.run(ad_accounts.cabinets_command(message, state))
     text = message.answers[0]
     assert "Студия «Пример»" in text
-    assert "10000001" in text
-    assert "…0000" in text
-    assert "✅ жив" in text
+    assert "10000001" not in text
+    assert "…0000" not in text
+    assert "✅ работает" in text
     assert TOKEN not in text
 
 
@@ -200,7 +200,7 @@ def test_dead_cabinet_shows_reason(monkeypatch: pytest.MonkeyPatch) -> None:
     )
     message, state = _FakeMessage(), _FakeState()
     asyncio.run(ad_accounts.cabinets_command(message, state))
-    assert "⛔ токен не принят" in message.answers[0]
+    assert "⛔ VK не принимает ключ" in message.answers[0]
     assert "выпустите новый" in message.answers[0]
 
 
@@ -308,7 +308,7 @@ def test_picking_general_moves_to_token_with_no_client(monkeypatch: pytest.Monke
     asyncio.run(ad_accounts.got_client(callback, state))
     assert state.state == AddAdAccount.entering_token
     assert state.data["client_id"] is None
-    assert "access_token" in callback.message.answers[0]
+    assert "ключ доступа" in callback.message.answers[0]
 
 
 def test_picking_a_client_stores_its_id(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -405,7 +405,7 @@ def test_rejected_token_shows_reason(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_empty_token_message_asks_again(monkeypatch: pytest.MonkeyPatch) -> None:
     message, state = _FakeMessage("   "), _FakeState()
     asyncio.run(ad_accounts.got_token(message, state))
-    assert any("Пустое сообщение" in answer for answer in message.answers)
+    assert any("нужен ключ доступа" in answer for answer in message.answers)
 
 
 def test_token_submission_binds_the_chosen_client(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -528,7 +528,7 @@ def test_check_one_shows_fresh_status(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("bot.api_client.check_ad_account", fake_check)
     callback = _FakeCallback("adacc:checkone:1")
     asyncio.run(ad_accounts.check_one(callback))
-    assert "⛔ токен не принят" in callback.message.answers[0]
+    assert "⛔ VK не принимает ключ" in callback.message.answers[0]
 
 
 def test_check_of_missing_cabinet_alerts(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -561,7 +561,7 @@ def test_delete_asks_for_confirmation() -> None:
     """Удаление стирает токен безвозвратно — подтверждение обязательно."""
     callback = _FakeCallback("adacc:delpick:1")
     asyncio.run(ad_accounts.confirm_delete(callback))
-    assert "безвозвратно" in callback.message.answers[0]
+    assert "вернуть их нельзя" in callback.message.answers[0]
     assert callback.message.answer_kwargs[0].get("reply_markup") is not None
 
 

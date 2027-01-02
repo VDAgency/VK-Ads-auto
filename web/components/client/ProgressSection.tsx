@@ -129,10 +129,10 @@ export function ProgressSection({ token }: { token: string | null }) {
               : "Заполните ещё одну анкету, например для другого сообщества."}
           </p>
           <div className="cab-actions">
-            <a className="btn" href={withToken("/brief-individual.html?from=cabinet", token)}>
+            <a className="btn" href="/brief-individual.html?from=cabinet">
               Для частного лица
             </a>
-            <a className="btn" href={withToken("/brief-community.html?from=cabinet", token)}>
+            <a className="btn" href="/brief-community.html?from=cabinet">
               Для бизнеса
             </a>
           </div>

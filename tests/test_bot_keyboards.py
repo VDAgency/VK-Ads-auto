@@ -79,4 +79,4 @@ def test_both_confirmation_buttons_use_the_same_launch_label() -> None:
 
     creative_confirm_text = next(text for text, data in creative_buttons if data == "creative_send")
     launch_confirm_text = next(text for text, data in launch_buttons if data == "nocre_confirm:7:3")
-    assert creative_confirm_text == launch_confirm_text == "🚀 Запустить"
+    assert creative_confirm_text == launch_confirm_text == "✅ Создать кампанию"

@@ -34,76 +34,61 @@ def mask_phone(phone: str | None) -> str:
 
 
 def _session_lines(report: SessionReport) -> list[str]:
-    who = f"👤 {report.sender_id}"
+    who = "👤 Аккаунт"
     if report.phone:
         who += f" ({mask_phone(report.phone)})"
     if not report.is_operator:
-        who += " — не в списке операторов"
+        who += ", не в списке операторов"
     lines = [who]
     if report.authorized:
         lines.append("   ✅ работает")
     elif report.unreachable:
-        lines.append("   ⚠️ Telegram недоступен с сервера")
-        lines.append("   Перепривязка не поможет — бот продолжает пробовать сам")
+        lines.append("   ⚠️ нет связи с Telegram")
+        lines.append("   Подключать заново не нужно: бот пробует сам")
     elif report.checking:
         lines.append("   … проверяется, обычно до минуты")
     else:
-        lines.append("   ⛔ не подключена")
-        lines.append("   Подключить: /link_userbot")
+        lines.append("   ⛔ не подключён")
+        lines.append("   Подключить: «⚙️ Настройки», «📱 Подключить Telegram-аккаунт»")
     return lines
 
 
-def render_status(
-    *, service_up: bool | None, proxy_configured: bool, sessions: list[SessionReport]
-) -> str:
-    """Экран `/userbot_status`: состояние сервиса, прокси и всех сессий."""
+def render_status(*, service_up: bool | None, sessions: list[SessionReport]) -> str:
+    """Экран `/userbot_status`: состояние отправки и всех аккаунтов."""
     if service_up is None:
-        service = "… ещё не опрашивали"
+        service = "ещё не проверяли"
     elif service_up:
-        service = "✅ доступен"
+        service = "✅ работает"
     else:
         service = "⛔ не отвечает"
     lines = [
-        "🤖 <b>Юзербот</b>",
-        f"Сервис: {service}",
-        f"Прокси: {'задан' if proxy_configured else 'не задан'}",
+        "📱 <b>Telegram-аккаунт</b>",
+        f"Отправка анкет: {service}",
         "",
     ]
     if service_up is False:
-        lines.append("Пока сервис не отвечает, состояние сессий неизвестно.")
-        lines.append("Брифы можно отправлять на email.")
+        lines.append("Состояние аккаунтов сейчас неизвестно.")
+        lines.append("Анкеты пока отправляйте на почту.")
         return "\n".join(lines)
     if not sessions:
-        lines.append("Ни одной сессии не подключено. Начните с /link_userbot")
+        lines.append("Ни один аккаунт не подключён. Начните с «📱 Подключить Telegram-аккаунт».")
         return "\n".join(lines)
     for report in sessions:
         lines.extend(_session_lines(report))
         lines.append("")
     if any(report.unreachable for report in sessions):
-        lines.append("Пока Telegram недоступен, брифы уходят на email и вручную.")
+        lines.append("Пока связи нет, отправляйте анкеты на почту или вручную.")
     return "\n".join(lines).rstrip()
 
 
 def render_endpoints(rows: list[dict[str, object]]) -> str:
-    """Матрица достижимости точек подключения — для разбора «а куда мы вообще ходим».
-
-    Показывает ровно то, что перебирает сервис: адрес, порт, транспорт и через прокси
-    ли. Именно это различие («TCP открыт, но MTProto режется») и оказалось ключевым.
-    """
+    """Есть ли связь с серверами Telegram: сколько адресов отвечает."""
+    title = "🌐 <b>Связь с Telegram</b>"
     if not rows:
-        return "🧪 <b>Точки подключения</b>\n\nСписок пуст — сессий пока нет."
-    lines = ["🧪 <b>Точки подключения</b>", ""]
-    for row in rows:
-        mark = "✅" if row.get("reachable") else "⛔"
-        latency = row.get("latency_ms")
-        tail = f" · {latency} мс" if isinstance(latency, int) else ""
-        label = f"dc{row.get('dc_id')} {row.get('ip')}:{row.get('port')}"
-        lines.append(f"{mark} {label}{tail}")
+        return f"{title}\n\nПроверять нечего: аккаунты ещё не подключены."
     reachable = sum(1 for row in rows if row.get("reachable"))
-    lines.append("")
-    lines.append(f"Напрямую доступно {reachable} из {len(rows)}.")
-    lines.append(
-        "Это прямая проверка соединения. Адрес может отвечать, а обмен с Telegram — "
-        "блокироваться; и наоборот, через прокси работают адреса, недоступные напрямую."
-    )
+    mark = "✅ Связь есть" if reachable else "⛔ Связи нет"
+    lines = [title, "", f"{mark}: отвечают {reachable} из {len(rows)} адресов Telegram."]
+    if not reachable:
+        lines.append("Подключать аккаунт заново не нужно, бот пробует сам.")
     return "\n".join(lines)

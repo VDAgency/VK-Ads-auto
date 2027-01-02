@@ -1,12 +1,13 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { FilePicker } from "@/components/client/FilePicker";
 import { LoadError, Skeleton } from "@/components/client/LoadState";
 import { UploadList } from "@/components/client/UploadList";
 import {
   apiFetch,
+  fetchFileUrl,
   uploadFile,
   withToken,
   type ClientMaterial,
@@ -19,6 +20,95 @@ import { useLoad } from "@/lib/useLoad";
 import type { Uploads } from "@/lib/useUploads";
 
 /**
+ * Плитка файла. С обычным входом файл открывается по адресу ядра. У вошедшего по ссылке
+ * из письма адрес выдал бы пропуск, поэтому файл скачивает страница: фото, когда до него
+ * долистали, видео по нажатию.
+ */
+function FileView({ material, token }: { material: ClientMaterial; token: string | null }) {
+  const path = `/cabinet/materials/${material.id}/file`;
+  const photo = material.media_type === "photo";
+  const boxRef = useRef<HTMLButtonElement>(null);
+  const [fileUrl, setFileUrl] = useState<string | null>(null);
+  const [state, setState] = useState<"idle" | "busy" | "failed">("idle");
+
+  useEffect(() => {
+    if (!fileUrl) return;
+    return () => URL.revokeObjectURL(fileUrl);
+  }, [fileUrl]);
+
+  const download = useCallback(async () => {
+    setState("busy");
+    try {
+      setFileUrl(await fetchFileUrl(withToken(path, token)));
+      setState("idle");
+    } catch {
+      setState("failed");
+    }
+  }, [path, token]);
+
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!box || !photo) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        observer.disconnect();
+        void download();
+      },
+      { rootMargin: "200px" },
+    );
+    observer.observe(box);
+    return () => observer.disconnect();
+  }, [photo, download]);
+
+  const href = token ? fileUrl : `/api/v1${path}`;
+  if (!href) {
+    return (
+      <button
+        className="cab-files__view"
+        type="button"
+        ref={boxRef}
+        disabled={state === "busy"}
+        onClick={() => void download()}
+      >
+        <span aria-hidden="true">
+          {state === "busy"
+            ? "Загружаем…"
+            : state === "failed"
+              ? "Повторить"
+              : photo
+                ? "Фото"
+                : "Видео"}
+        </span>
+        <span className="visually-hidden">Загрузить {material.name}</span>
+      </button>
+    );
+  }
+  // Плеер для файла из памяти страницы запрещён CSP, поэтому такое видео скачиваем.
+  const save = token !== null && !photo;
+  return (
+    <a
+      className="cab-files__view"
+      href={href}
+      target="_blank"
+      rel="noopener"
+      download={save ? material.name : undefined}
+    >
+      {photo ? (
+        // Файл закрыт сессией клиента, оптимизатор картинок Next его не получит.
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={href} alt="" loading="lazy" />
+      ) : (
+        <span aria-hidden="true">{save ? "Скачать видео" : "Видео"}</span>
+      )}
+      <span className="visually-hidden">
+        {save ? "Скачать" : "Открыть"} {material.name}
+      </span>
+    </a>
+  );
+}
+
+/**
  * Раздел «Материалы». Очередь загрузки живёт в странице: переход в другой раздел не
  * обрывает отправку и не теряет её ход.
  */
@@ -29,6 +119,10 @@ export function MaterialsSection({ token, uploads }: { token: string | null; upl
   const [confirmId, setConfirmId] = useState<number | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Кнопка «Удалить» исчезает вместе с файлом: фокус переходит на сообщение об итоге.
+  const noticeRef = useRef<HTMLDivElement>(null);
+  useEffect(() => noticeRef.current?.focus(), [notice]);
 
   const send = useCallback(
     (file: File, options: UploadOptions) =>
@@ -90,6 +184,8 @@ export function MaterialsSection({ token, uploads }: { token: string | null; upl
         <div
           className={notice.ok ? "result ok show" : "result err show"}
           role={notice.ok ? "status" : "alert"}
+          ref={noticeRef}
+          tabIndex={-1}
         >
           {notice.text}
         </div>
@@ -109,19 +205,9 @@ export function MaterialsSection({ token, uploads }: { token: string | null; upl
           ) : (
             <ul className="cab-files">
               {data.items.map((material) => {
-                const href = `/api/v1${withToken(`/cabinet/materials/${material.id}/file`, token)}`;
                 return (
                   <li key={material.id}>
-                    <a className="cab-files__view" href={href} target="_blank" rel="noopener">
-                      {material.media_type === "photo" ? (
-                        // Файл закрыт сессией клиента, оптимизатор картинок Next его не получит.
-                        // eslint-disable-next-line @next/next/no-img-element
-                        <img src={href} alt="" loading="lazy" />
-                      ) : (
-                        <span aria-hidden="true">Видео</span>
-                      )}
-                      <span className="visually-hidden">Открыть {material.name}</span>
-                    </a>
+                    <FileView material={material} token={token} />
                     <div className="cab-files__text">
                       <strong>{material.name}</strong>
                       <span className="muted">

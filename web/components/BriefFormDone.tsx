@@ -5,10 +5,11 @@ import { useEffect, useRef } from "react";
 import { UploadList } from "@/components/client/UploadList";
 import type { UploadItem } from "@/lib/useUploads";
 
-/** Чем закончилась отправка: анкета принята или приглашение уже использовано. */
+/** Чем закончилась отправка: анкета принята, приглашение уже использовано, кабинет закрыт. */
 export type BriefOutcome =
   | { kind: "accepted"; cabinetUrl: string | null; filesAccepted: boolean; fromCabinet: boolean }
-  | { kind: "already" };
+  | { kind: "already" }
+  | { kind: "closed" };
 
 /** Экран после отправки: что дальше, как войти и как идёт загрузка файлов. */
 export function BriefFormDone({
@@ -53,6 +54,24 @@ export function BriefFormDone({
             Войти в личный кабинет
           </a>
           {contact}
+        </div>
+      </section>
+    );
+  }
+
+  if (outcome.kind === "closed") {
+    return (
+      <section className="bf-done" aria-labelledby="done-title">
+        <h2 id="done-title" ref={headingRef} tabIndex={-1}>
+          Личный кабинет закрыт
+        </h2>
+        <p>Новую анкету отправить нельзя. Чтобы продолжить работу, напишите специалисту.</p>
+        <div className="bf-done__actions">
+          {contact ?? (
+            <a className="btn" href="/kontakty.html">
+              Контакты
+            </a>
+          )}
         </div>
       </section>
     );

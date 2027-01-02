@@ -106,6 +106,9 @@ export function materialRefusal(error: unknown): Refusal {
   }
   const known = typeof code === "string" ? REFUSALS[code] : undefined;
   if (known) return known;
+  if (error.status === 403) return REFUSALS.client_archived;
+  if (error.status === 401)
+    return { text: "Вход больше не действует. Войдите ещё раз.", retry: false };
   if (error.status === 429) {
     return { text: "Слишком много файлов подряд. Подождите 10 минут и повторите.", retry: true };
   }

@@ -180,7 +180,7 @@ def test_send_without_sender_fails_without_network() -> None:
 
 def test_human_message_translates_known_codes() -> None:
     assert "не найден" in human_message("username_not_occupied")
-    assert "разлогинен" in human_message("session_expired")
-    assert "/link_userbot" in human_message("sender_not_authorized")
+    assert "отключился" in human_message("session_expired")
+    assert "подключите его в" in human_message("sender_not_authorized")
     # Незнакомые коды — общий текст, не крашится
     assert human_message("nothing_like_this") != ""

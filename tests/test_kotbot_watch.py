@@ -86,7 +86,7 @@ def test_notifies_exactly_on_true_to_false_transition(monkeypatch: pytest.Monkey
     _check(monkeypatch, bot, False)
     # Переход True→False: уведомлены ВСЕ операторы, ровно по разу.
     assert sorted(chat_id for chat_id, _ in bot.sent) == sorted(_OPERATORS)
-    assert all("/link_kotbot" in text for _, text in bot.sent)
+    assert all("просит войти заново" in text for _, text in bot.sent)
 
 
 @pytest.mark.usefixtures("_operators")

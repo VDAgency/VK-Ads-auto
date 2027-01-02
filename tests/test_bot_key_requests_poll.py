@@ -32,6 +32,7 @@ def _transport(monkeypatch: pytest.MonkeyPatch, respond: Any) -> list[str]:
 def _payload(**extra: Any) -> dict[str, Any]:
     values: dict[str, Any] = {
         "id": 3,
+        "client_id": 5,
         "brief_id": None,
         "client_name": "Иван",
         "cabinet_ref": None,
@@ -42,7 +43,7 @@ def _payload(**extra: Any) -> dict[str, Any]:
     return values | extra
 
 
-@pytest.mark.parametrize("status", ["draft", "sent", "review", "done"])
+@pytest.mark.parametrize("status", ["creating", "create_failed", "draft", "sent", "review", "done"])
 def test_request_without_a_brief_is_shown(monkeypatch: pytest.MonkeyPatch, status: str) -> None:
     _transport(monkeypatch, {"items": [_payload(status=status)], "chat": None})
     (item,), chat = asyncio.run(key_requests_client.list_requests())
@@ -56,6 +57,7 @@ def test_request_without_a_brief_is_shown(monkeypatch: pytest.MonkeyPatch, statu
     shown = "".join([handler._render_request(item), handler._render_list([item], chat), *buttons])
     assert "None" not in shown.replace("keys:confirm:3:None", "")
     assert not any(data.startswith("brief:") for data in buttons)
+    assert "go:conn:5" in buttons
 
 
 def test_poll_calls_the_core(monkeypatch: pytest.MonkeyPatch) -> None:

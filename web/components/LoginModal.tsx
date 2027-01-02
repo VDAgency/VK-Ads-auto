@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { Segmented } from "@/components/admin/ui/Segmented";
 import { ApiError, apiFetch } from "@/lib/api";
+import { forgetLinkToken } from "@/lib/linkToken";
 
 /** Клиент: пароль или ссылка на почту. Администратор: вход и письмо о новом пароле. */
 type LoginMode = "pw" | "link" | "admin" | "admin-reset";
@@ -68,7 +69,7 @@ function PasswordInput({ id }: { id: string }) {
  * Открывается кликом по любому элементу с `data-open-login` (они разбросаны по
  * странице: шапка, герой, финальный CTA) и автоматически при `?login=1` —
  * туда отправляет личный кабинет, если сессии нет. `?login=connect` — вход понадобился
- * посреди подключения рекламного кабинета.
+ * посреди подключения рекламного кабинета, `?login=link` — ссылка из письма не подошла.
  */
 export function LoginModal() {
   const [open, setOpen] = useState(false);
@@ -76,7 +77,7 @@ export function LoginModal() {
   const [error, setError] = useState("");
   const [loggingIn, setLoggingIn] = useState(false);
   const [sendingLink, setSendingLink] = useState(false);
-  const [connecting, setConnecting] = useState(false);
+  const [reason, setReason] = useState<string | null>(null);
   const [linkMsg, setLinkMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   const cardRef = useRef<HTMLDivElement>(null);
@@ -113,11 +114,11 @@ export function LoginModal() {
   // Прочитать location можно только после монтирования, отсюда одно-разовый
   // setState на старте.
   useEffect(() => {
-    const reason = new URLSearchParams(location.search).get("login");
-    if (reason === "1" || reason === "connect") {
+    const asked = new URLSearchParams(location.search).get("login");
+    if (asked === "1" || asked === "connect" || asked === "link") {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       openModal();
-      setConnecting(reason === "connect");
+      setReason(asked);
     }
   }, [openModal]);
 
@@ -204,6 +205,7 @@ export function LoginModal() {
           method: "POST",
           body: JSON.stringify({ email: login, password }),
         });
+        forgetLinkToken();
         location.href = `/cabinet.html${returnHash()}`;
       }
       return;
@@ -240,7 +242,7 @@ export function LoginModal() {
         ok: true,
         text: isAdmin
           ? "Если такой администратор есть, мы отправили письмо со ссылкой для нового пароля."
-          : "Если вы уже заполняли анкету с этой почтой, ссылка для входа придёт письмом. Проверьте и папку «Спам».",
+          : "Если вы уже заполняли анкету с этой почтой, ссылка для входа придёт письмом. Шлём не чаще раза в 10 минут: проверьте прошлое письмо и папку «Спам».",
       });
     } catch (err) {
       setLinkMsg({
@@ -296,6 +298,7 @@ export function LoginModal() {
       role="dialog"
       aria-modal="true"
       aria-labelledby="lm-title"
+      aria-describedby="lm-sub"
       hidden={!open}
     >
       <div className="lp-modal__backdrop" onClick={closeModal}></div>
@@ -324,12 +327,14 @@ export function LoginModal() {
           <h2 className="lp-modal__title" id="lm-title">
             {isAdmin ? "Вход для администратора" : "Вход в личный кабинет"}
           </h2>
-          <p className="lp-modal__sub">
+          <p className="lp-modal__sub" id="lm-sub">
             {isAdmin
               ? "Панель управления рекламой и клиентами."
-              : connecting
+              : reason === "connect"
                 ? "Войдите, чтобы закончить подключение рекламного кабинета."
-                : "Как идёт ваша реклама, в одном месте."}
+                : reason === "link"
+                  ? "Ссылка из письма не подошла: она устарела или её уже использовали. Войдите по паролю или запросите новую ссылку."
+                  : "Как идёт ваша реклама, в одном месте."}
           </p>
         </div>
 

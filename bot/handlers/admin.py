@@ -36,4 +36,6 @@ async def admin_link(event: Message | CallbackQuery) -> None:
         "🔐 Вход в панель управления. Ссылка действует 15 минут, не пересылайте её:\n" + url,
         back="nav:site",
         private=True,
+        restore="go:admin",
+        howto="panel_link",
     )

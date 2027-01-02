@@ -32,38 +32,47 @@ class Section(NamedTuple):
 SECTIONS: Final[dict[str, Section]] = {
     "nav:clients": Section(
         "👥 Клиенты",
-        "Отправьте клиенту анкету, посмотрите, кто уже ответил, и откройте карточку.",
+        "Карточки клиентов, анкеты и подключение рекламных кабинетов.",
         (
+            ("👥 Список клиентов", "go:clients"),
+            ("🔎 Найти клиента", "go:findclient"),
+            ("➕ Добавить клиента", "go:addclient"),
             ("📨 Отправить анкету", "go:send_brief"),
             ("📥 Анкеты: ждём и пришли", "go:pending"),
             ("🔑 Ключи от kotbot", "go:keys"),
+            ("🗄 Архив", "go:clients~archived:1"),
         ),
     ),
     "nav:ads": Section(
         "🚀 Реклама",
-        "Запуск начинается с анкеты: откройте её и загрузите креатив.",
+        "Новая реклама создаётся с выключенными показами. Включаете их вы, отдельной кнопкой.",
         (
-            ("🚀 Запустить: выбрать анкету", "go:pending"),
-            ("⏹ Остановить кампанию", "go:stop_campaign"),
+            ("🚀 Новая реклама", "go:newad"),
+            ("📋 Кампании", "go:campaigns"),
             ("💼 Рекламные кабинеты", "go:cabinets"),
             ("🎯 Куда можно вести рекламу", "go:surfaces"),
         ),
     ),
     "nav:stats": Section(
         "📊 Аналитика",
-        "Показы, клики, расход и результаты по каждой рекламе.",
-        (("📊 Выбрать рекламу", "go:stats"),),
+        "Расход, показы, клики и результаты. Цифры обновляются каждый час.",
+        (
+            ("📊 Всё вместе", "go:stats"),
+            ("👥 По клиентам", "go:anlist:c~7d:1"),
+            ("🚀 По кампаниям", "go:anlist:m~7d:1"),
+        ),
     ),
     "nav:settings": Section(
         "⚙️ Настройки",
         "Подключения и доступы.",
         (
-            ("💼 Рекламные кабинеты", "go:cabinets"),
             ("📱 Подключить Telegram-аккаунт", "go:link_userbot"),
             ("🩺 Состояние Telegram-аккаунта", "go:userbot_status"),
             ("🤖 Подключить kotbot", "go:link_kotbot"),
+            ("🔀 Способ подключения клиентов", "go:default_method"),
             ("💬 Senler: привязать сообщество", "go:senler_token"),
             ("✂️ Senler: отвязать сообщество", "go:senler_unlink"),
+            ("📧 Почта панели управления", "go:panel_email"),
             ("🔒 Пароль панели управления", "go:set_password"),
         ),
     ),
@@ -72,7 +81,8 @@ SECTIONS: Final[dict[str, Section]] = {
         "Панель управления в браузере: те же клиенты и реклама на большом экране.",
         (
             ("🔐 Получить ссылку для входа", "go:admin"),
-            ("🔒 Задать пароль", "go:set_password"),
+            ("📧 Почта для входа", "go:panel_email"),
+            ("🔒 Пароль для входа", "go:set_password"),
         ),
     ),
 }
@@ -85,7 +95,10 @@ async def show_main_menu(event: Message | CallbackQuery) -> None:
     """Показать главное меню в рабочем сообщении."""
     items = [(section.title, cd) for cd, section in SECTIONS.items()]
     items.insert(4, ("❓ Помощь", HELP_MENU_CD))
-    await screen.show(event, _MENU, buttons(*items), parse_mode="HTML", nav=False)
+    items.append((screen.BTN_HOWTO, f"{screen.HOWTO_PREFIX}menu"))
+    await screen.show(
+        event, _MENU, buttons(*items), parse_mode="HTML", here=screen.MENU_CD, nav=False
+    )
 
 
 async def show_stale(callback: CallbackQuery) -> None:
@@ -116,7 +129,9 @@ async def open_section(callback: CallbackQuery) -> None:
         f"<b>{section.title}</b>\n\n{section.hint}",
         buttons(*section.items),
         parse_mode="HTML",
+        here=callback.data,
         back=screen.MENU_CD,
+        howto=(callback.data or "").removeprefix("nav:"),
     )
 
 

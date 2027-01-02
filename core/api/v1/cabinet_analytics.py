@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Annotated
 
 from config.settings import get_settings
@@ -34,8 +35,13 @@ from core.api.v1.cabinet import _SESSION_COOKIE, DEFAULT_ACCOUNT_ID, _authentica
 router = APIRouter(prefix="/cabinet", tags=["cabinet"])
 
 
+class ClientCampaignLineOut(CampaignLineOut):
+    # Цель у нескольких кампаний бывает одна, клиент различает их по дате начала.
+    started_on: date
+
+
 class ClientAnalyticsOut(AnalyticsBase):
-    campaigns: list[CampaignLineOut]
+    campaigns: list[ClientCampaignLineOut]
     ad_accounts: list[BalanceOut]
 
 
@@ -74,13 +80,14 @@ async def get_own_analytics(
     return ClientAnalyticsOut(
         **dict(base_out(period, report)),
         campaigns=[
-            CampaignLineOut(
+            ClientCampaignLineOut(
                 **dict(measured_out(line.measured)),
                 campaign_id=line.campaign_id,
                 # Рабочее название кампании оператор пишет для себя, клиенту — цель.
                 title=line.goal,
                 status=line.status,
                 status_title=line.status_title,
+                started_on=line.started_on,
             )
             for line in report.campaigns
         ],

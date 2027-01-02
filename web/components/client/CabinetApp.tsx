@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "
 import { AccountSection } from "@/components/client/AccountSection";
 import { AnalyticsSection } from "@/components/client/AnalyticsSection";
 import { ContactLink } from "@/components/client/ContactLink";
-import { LoadError, Skeleton } from "@/components/client/LoadState";
+import { ClosedContext, LoadError, Skeleton } from "@/components/client/LoadState";
 import { MaterialsSection } from "@/components/client/MaterialsSection";
 import { PasswordForm } from "@/components/client/PasswordForm";
 import { ProfileSection } from "@/components/client/ProfileSection";
@@ -15,6 +15,7 @@ import { CLIENT_TOURS } from "@/components/tour/hints";
 import { TourButton } from "@/components/tour/TourButtons";
 import { TourHost } from "@/components/tour/TourHost";
 import { ApiError, apiFetch, withToken, type CabinetView } from "@/lib/api";
+import { forgetLinkToken, linkToken, takeLinkToken } from "@/lib/linkToken";
 import { goToLogin } from "@/lib/login";
 import { useUploads } from "@/lib/useUploads";
 
@@ -59,23 +60,34 @@ export function CabinetApp({ contactUrl }: { contactUrl: string | null }) {
   const [closed, setClosed] = useState(false);
   const [connectResult, setConnectResult] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
-  // Ссылка из письма. Cookie по ней не выдаётся, поэтому токен нужен каждому запросу.
+  // Рабочая ссылка из письма того клиента, чей личный кабинет показан (`lib/linkToken.ts`).
   const [token, setToken] = useState<string | null>(null);
 
-  const load = useCallback(async (linkToken: string | null, connecting = false) => {
+  const load = useCallback(async (connecting = false) => {
     setFailure(null);
+    const link = linkToken();
     try {
-      setView(await apiFetch<CabinetView>(withToken("/cabinet", linkToken)));
-      setToken(linkToken);
+      const loaded = await apiFetch<CabinetView>(withToken("/cabinet", link));
+      if (link && !loaded.link_valid) {
+        forgetLinkToken();
+        setNotice(
+          "Ссылка из письма больше не действует. Открыт личный кабинет, в который вы уже вошли.",
+        );
+      }
+      setView(loaded);
+      setToken(loaded.link_valid ? link : null);
     } catch (error) {
-      if (error instanceof ApiError && error.status === 403) setClosed(true);
-      else if (error instanceof ApiError && (error.status === 401 || error.status === 404)) {
-        goToLogin(connecting ? "connect" : "1");
+      const status = error instanceof ApiError ? error.status : null;
+      if (status === 401 || status === 403 || status === 404) forgetLinkToken();
+      if (status === 403) setClosed(true);
+      else if (status === 401 || status === 404) {
+        goToLogin(connecting ? "connect" : link ? "link" : "1");
       } else setFailure(error);
     }
   }, []);
 
   useEffect(() => {
+    takeLinkToken();
     const params = new URLSearchParams(location.search);
     const connect = params.get("connect");
     if (connect !== null) {
@@ -87,7 +99,7 @@ export function CabinetApp({ contactUrl }: { contactUrl: string | null }) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setConnectResult(connect);
     }
-    void load(params.get("token"), connect !== null);
+    void load(connect !== null);
   }, [load]);
 
   // Новый раздел: фокус и экран в начало, иначе после клика внизу виден его конец.
@@ -107,18 +119,20 @@ export function CabinetApp({ contactUrl }: { contactUrl: string | null }) {
       setNotice("Выйти не получилось: нет связи с сервером. Попробуйте ещё раз.");
       return;
     }
+    forgetLinkToken();
     location.href = "/";
   }
 
   function passwordSaved() {
     // Ссылка погашена вместе с прежними сессиями, дальше работает cookie.
-    history.replaceState(null, "", location.pathname + location.hash);
+    forgetLinkToken();
     setNotice("Пароль сохранён.");
-    void load(null);
+    void load();
   }
 
-  const needPassword = view !== null && !view.password_set && token !== null;
-  const ready = view !== null && !needPassword;
+  const onClosed = useCallback(() => setClosed(true), []);
+  const needPassword = view !== null && !closed && !view.password_set && token !== null;
+  const ready = view !== null && !closed && !needPassword;
   const name = firstName(view?.full_name ?? null);
   const title = SECTIONS.find((item) => item.id === section)?.title;
 
@@ -170,10 +184,7 @@ export function CabinetApp({ contactUrl }: { contactUrl: string | null }) {
 
           {failure ? (
             <div className="cab-card">
-              <LoadError
-                error={failure}
-                onRetry={() => void load(new URLSearchParams(location.search).get("token"))}
-              />
+              <LoadError error={failure} onRetry={() => void load()} />
             </div>
           ) : null}
 
@@ -215,7 +226,7 @@ export function CabinetApp({ contactUrl }: { contactUrl: string | null }) {
           ) : null}
 
           {ready ? (
-            <>
+            <ClosedContext value={onClosed}>
               <h1 ref={headingRef} tabIndex={-1}>
                 {section === "progress" ? (name ? `Здравствуйте, ${name}` : "Здравствуйте") : title}
               </h1>
@@ -236,7 +247,9 @@ export function CabinetApp({ contactUrl }: { contactUrl: string | null }) {
               {section === "materials" ? (
                 <MaterialsSection token={token} uploads={uploads} />
               ) : null}
-              {section === "account" ? <AccountSection connectResult={connectResult} /> : null}
+              {section === "account" ? (
+                <AccountSection connectResult={connectResult} token={token} />
+              ) : null}
               {section === "profile" ? (
                 <ProfileSection
                   view={view}
@@ -254,7 +267,7 @@ export function CabinetApp({ contactUrl }: { contactUrl: string | null }) {
                 seen={view.tours_seen}
                 token={token}
               />
-            </>
+            </ClosedContext>
           ) : null}
         </div>
       </main>

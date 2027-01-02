@@ -40,13 +40,13 @@ def _card(surface_title: str) -> BriefCard:
 def test_brief_card_shows_the_resolved_surface() -> None:
     text = _render_card(_card("Рассылка ВКонтакте"))
     assert "🎯 Площадка: Рассылка ВКонтакте" in text
-    assert "/surfaces" in text, "оператору нужен способ узнать допустимые варианты"
+    assert "Куда можно вести рекламу" in text, "оператору нужен способ узнать допустимые варианты"
 
 
 def test_brief_card_without_surface_stays_readable() -> None:
     text = _render_card(_card(""))
     assert "🎯 Площадка" not in text
-    assert "Креатив" in text
+    assert "Картинка или видео" in text
 
 
 def test_surfaces_command_lists_every_surface() -> None:

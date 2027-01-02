@@ -119,3 +119,56 @@ class LaunchCampaign(StatesGroup):
 
     choosing_cabinet = State()  # выбор рекламного кабинета
     choosing_goal = State()  # выбор цели рекламы
+
+
+class FindClient(StatesGroup):
+    """Поиск клиента по имени или контакту."""
+
+    entering_query = State()
+
+
+class AddClient(StatesGroup):
+    """Новый клиент без анкеты: имя и один контакт."""
+
+    entering_name = State()
+    entering_contact = State()
+
+
+class EditClient(StatesGroup):
+    """Правка одного поля карточки клиента."""
+
+    entering_value = State()
+
+
+class AddMaterial(StatesGroup):
+    """Файл для рекламы в материалы клиента."""
+
+    waiting_file = State()
+
+
+class ClientKeys(StatesGroup):
+    """Оператор вводит ключи клиента сам. Ключи — только в `step_secrets`."""
+
+    entering_id = State()
+    entering_secret = State()
+    # Ключи приняты, нужен ответ кнопкой: повторить или закрепить общий кабинет.
+    deciding = State()
+
+
+class KotbotChoice(StatesGroup):
+    """kotbot нашёл похожие рекламные кабинеты, оператор выбирает свой."""
+
+    choosing = State()
+
+
+class AnalyticsDates(StatesGroup):
+    """Свои даты в аналитике."""
+
+    entering_dates = State()
+
+
+class PanelEmail(StatesGroup):
+    """Почта для входа в панель управления: ввод и подтверждение кнопкой."""
+
+    entering_email = State()
+    confirming = State()

@@ -56,7 +56,7 @@ def render_surfaces() -> str:
         for target in group:
             mark = "✅" if target.available else "🔜"
             # Где объявлением служит сам объект, картинку просить не нужно.
-            creative = "" if target.needs_creative else "  (креатив не нужен)"
+            creative = "" if target.needs_creative else " (картинка не нужна)"
             lines.append(f"{mark} <b>{_escape(target.title)}</b>{creative}")
             lines.append(f"   в анкету: «{_escape(target.kind)}» или своими словами")
             lines.append(f"   {_escape(target.hint)}")
@@ -74,4 +74,11 @@ def render_surfaces() -> str:
 @router.message(Command("surfaces"))
 @router.callback_query(F.data == "go:surfaces")
 async def show_surfaces(event: Message | CallbackQuery) -> None:
-    await screen.show(event, render_surfaces(), parse_mode="HTML", back="nav:ads")
+    await screen.show(
+        event,
+        render_surfaces(),
+        parse_mode="HTML",
+        here="go:surfaces",
+        back="nav:ads",
+        howto="goals",
+    )

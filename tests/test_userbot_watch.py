@@ -133,7 +133,7 @@ def test_banner_explains_network_block(monkeypatch: pytest.MonkeyPatch) -> None:
     asyncio.run(userbot_watch.refresh_once())
     banner = userbot_watch.banner_for(111)
     assert banner is not None
-    assert "Перепривязка не поможет" in banner
+    assert "заново не нужно" in banner
 
 
 def test_banner_reports_service_down(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -169,7 +169,7 @@ def test_transition_to_dead_notifies_owner(monkeypatch: pytest.MonkeyPatch) -> N
     assert len(bot.sent) == 1
     chat_id, text = bot.sent[0]
     assert chat_id == 111, "пишем владельцу сессии, а не всем подряд"
-    assert "/link_userbot" in text
+    assert "Подключите его заново" in text
 
 
 def test_unreachable_notification_does_not_advise_relinking(
@@ -183,7 +183,7 @@ def test_unreachable_notification_does_not_advise_relinking(
     _set(monkeypatch, _health(**{"111": _unreachable()}))
     asyncio.run(userbot_watch.check_once(cast(Bot, bot), now=60.0))
 
-    assert "Перепривязка не поможет" in bot.sent[0][1]
+    assert "заново не нужно" in bot.sent[0][1]
 
 
 def test_repeated_polls_stay_silent_within_a_day(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -228,7 +228,7 @@ def test_recovery_notifies_and_resets_reminder(monkeypatch: pytest.MonkeyPatch) 
     # Сломалось снова — уведомление приходит сразу, а не через сутки.
     _set(monkeypatch, _health(**{"111": _dead()}))
     asyncio.run(userbot_watch.check_once(cast(Bot, bot), now=180.0))
-    assert "/link_userbot" in bot.sent[-1][1]
+    assert "Подключите его заново" in bot.sent[-1][1]
 
 
 def test_service_down_notifies_all_operators(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -244,7 +244,7 @@ def test_service_down_notifies_all_operators(monkeypatch: pytest.MonkeyPatch) ->
     asyncio.run(userbot_watch.check_once(cast(Bot, bot), now=60.0))
 
     assert sorted(chat_id for chat_id, _ in bot.sent) == [111, 222]
-    assert all("email" in text for _, text in bot.sent)
+    assert all("на почту" in text for _, text in bot.sent)
 
 
 def test_service_recovery_is_announced(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -160,11 +160,13 @@ async def lock_key_request(
     raise RuntimeError("key request owner keeps changing")
 
 
-async def list_open_key_requests(session: AsyncSession, account_id: int) -> Sequence[KeyRequest]:
-    """Незавершённые запросы, старые первыми, без блокировки."""
+async def list_open_key_requests(
+    session: AsyncSession, account_id: int, statuses: Sequence[str] = OPEN_STATUSES
+) -> Sequence[KeyRequest]:
+    """Запросы, которые ждут ключей или решения, старые первыми, без блокировки."""
     stmt = (
         select(KeyRequest)
-        .where(KeyRequest.account_id == account_id, KeyRequest.status.in_(OPEN_STATUSES))
+        .where(KeyRequest.account_id == account_id, KeyRequest.status.in_(statuses))
         .order_by(KeyRequest.id)
         .execution_options(populate_existing=True)
     )

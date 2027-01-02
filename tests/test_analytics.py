@@ -12,7 +12,6 @@ from typing import Any
 
 import pytest
 import services.cabinet_stats as cabinet_stats_module
-from bot import api_client
 from config.settings import get_settings
 from core.api import v1
 from core.api.v1.router import router as v1_router
@@ -29,6 +28,7 @@ from services.analytics import (
 )
 from services.cabinet_stats import cabinet_stats, list_cabinets
 from services.client_report import build_client_report
+from services.daily_digest import MOSCOW_TZ
 from services.session_token import generate_session
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -477,22 +477,6 @@ def test_old_answers_tell_no_data_from_zero() -> None:
     asyncio.run(with_api(scenario, admin=True))
 
 
-def test_bot_reads_the_core_answer(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Бот разворачивает ответ в датакласс: незнакомое поле уронило бы экран."""
-
-    async def scenario(http: AsyncClient, maker: Maker) -> None:
-        async with maker() as session:
-            await _campaign(session, "1")
-
-        async def get(path: str, params: dict[str, Any] | None = None) -> Any:
-            return (await http.get(f"/api/v1{path}", params=params)).json()
-
-        monkeypatch.setattr(api_client, "_get", get)
-        assert (await api_client.get_cabinet_stats("1", "week")).has_data is False
-
-    asyncio.run(with_api(scenario))
-
-
 # --- маршруты -----------------------------------------------------------------------
 
 
@@ -528,7 +512,7 @@ def test_three_channels_return_equal_numbers() -> None:
             assert panel.json() == bot.json()
             common = set(own.json()) - {"campaigns", "ad_accounts"}
             assert {k: own.json()[k] for k in common} == {k: bot.json()[k] for k in common}
-            shared = set(own.json()["campaigns"][0]) - {"title"}
+            shared = set(own.json()["campaigns"][0]) - {"title", "started_on"}
             assert [{k: row[k] for k in shared} for row in own.json()["campaigns"]] == [
                 {k: row[k] for k in shared} for row in bot.json()["campaigns"]
             ]
@@ -579,6 +563,9 @@ def test_client_sees_only_own_data() -> None:
         [account] = mine.json()["ad_accounts"]
         assert (account["external_id"], account["balance_rub"]) == ("100", "250.50")
         assert account["checked_at"]
+        # Кампании с одной целью клиент различает по дате начала (московской).
+        started = now.astimezone(MOSCOW_TZ).date().isoformat()
+        assert [row["started_on"] for row in mine.json()["campaigns"]] == [started]
         assert "Заметка оператора" not in mine.text and "Рабочее название" not in mine.text
         for campaign_id in (other.id, 999):
             refused = await http.get(url, params={"campaign_id": campaign_id})

@@ -1,4 +1,7 @@
+import { createContext, useContext, useEffect } from "react";
+
 import { ApiError } from "@/lib/api";
+import { forgetLinkToken } from "@/lib/linkToken";
 import { goToLogin } from "@/lib/login";
 
 /** Место под раздел, пока он загружается: высота близка к будущей, страница не прыгает. */
@@ -13,9 +16,26 @@ export function Skeleton({ lines = 3 }: { lines?: number }) {
   );
 }
 
+/** Ядро ответило, что личный кабинет закрыт: страница прячет разделы целиком. */
+export const ClosedContext = createContext<() => void>(() => {});
+
 /** Раздел не загрузился. Сессия кончилась: повтор не поможет, нужен вход. */
 export function LoadError({ error, onRetry }: { error: unknown; onRetry: () => void }) {
-  if (error instanceof ApiError && error.status === 401) {
+  const onClosed = useContext(ClosedContext);
+  const status = error instanceof ApiError ? error.status : null;
+  useEffect(() => {
+    if (status === 403) onClosed();
+    if (status === 401) forgetLinkToken();
+  }, [status, onClosed]);
+
+  if (status === 403) {
+    return (
+      <div className="cab-problem" role="alert">
+        <p>Личный кабинет закрыт, напишите специалисту.</p>
+      </div>
+    );
+  }
+  if (status === 401) {
     return (
       <div className="cab-problem" role="alert">
         <p>Вход больше не действует. Войдите ещё раз, чтобы продолжить.</p>
