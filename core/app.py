@@ -18,6 +18,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.staticfiles import StaticFiles
 from services.ad_accounts import seed_from_env
+from services.notifier_max import register_max_notifier
 from services.notifier_telegram import register_telegram_notifier
 from starlette.responses import JSONResponse, Response
 from starlette.types import Scope
@@ -94,6 +95,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # Регистрируем транспорт уведомлений оператору (см. services/notifier_telegram.py):
     # POST /briefs обрабатывается здесь, в процессе api, а бот — отдельный процесс.
     register_telegram_notifier()
+    register_max_notifier()
     await _seed_ad_account_from_env()
     yield
 

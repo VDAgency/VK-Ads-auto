@@ -10,10 +10,12 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import io
 
 from config.settings import Settings
 from db.repositories import get_brief
 from integrations.vk_surfaces import Surface, surface_for, text_limit
+from PIL import Image
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.brief_parser import parse_target_type
@@ -87,6 +89,15 @@ def _decode(media_b64: str | None) -> bytes:
     if len(raw) > MAX_UPLOAD_BYTES:
         raise CreativeError("media_too_large")
     return raw
+
+
+def _photo_size(raw: bytes) -> tuple[int, int]:
+    """Размеры картинки по её заголовку: MAX их не присылает. Не картинка — нули."""
+    try:
+        with Image.open(io.BytesIO(raw), formats=("JPEG", "PNG")) as image:
+            return image.size
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return 0, 0
 
 
 async def _from_material(
@@ -203,6 +214,8 @@ async def intake_creative(
     else:
         raw = _decode(media_b64)
         if media_type == "photo":
+            if not width or not height:
+                width, height = _photo_size(raw)
             issues = validate_image(
                 ImageCreative(fmt="jpg", width=width, height=height, size_bytes=len(raw))
             )

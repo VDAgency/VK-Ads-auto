@@ -20,7 +20,7 @@ from aiogram.types import (
 )
 from config.settings import get_settings
 
-from bot import core_client, screen, step_secrets
+from bot import channel, core_client, screen, step_secrets
 from bot.access import NonOperator
 from bot.api_client import CoreUnavailable
 from bot.core_client import CoreRefused
@@ -39,10 +39,13 @@ _MENU: Final = (
     "✍️ Есть вопрос? Напишите специалисту: сообщения в этом чате никто не читает."
 )
 _FORM: Final = "📝 Какую анкету открыть?\n\nЕсли рекламируете себя или свой блог, берите первую."
-_HELP: Final = (
+_HELP_MAX: Final = (
     "❔ Как это сделать\n\n"
     "1. Нажмите «📝 Заполнить анкету» и ответьте на вопросы на сайте.\n"
-    "2. На почту придёт письмо со входом в личный кабинет.\n"
+    "2. На почту придёт письмо со входом в личный кабинет."
+)
+_HELP: Final = (
+    f"{_HELP_MAX}\n"
     "3. В личном кабинете нажмите «Подключить Telegram», тогда он будет открываться прямо "
     "отсюда, а сообщения о рекламе придут в этот чат."
 )
@@ -101,6 +104,9 @@ async def show_menu(event: Event) -> None:
 async def ask_link(message: Message, command: CommandObject) -> None:
     """Ссылка из личного кабинета. До ответа «Да» код остаётся непотраченным."""
     if message.from_user is None:
+        return
+    if channel.is_max():
+        await show_menu(message)  # привязка личного кабинета есть только в Telegram
         return
     code = (command.args or "").strip()
     await screen.delete_reply(message)  # в ссылке одноразовый код
@@ -220,7 +226,7 @@ async def show_help(callback: CallbackQuery) -> None:
     # Вопрос о подключении Telegram ещё ждёт ответа: вернуться нужно к нему.
     asked = "link_code" in step_secrets.get(callback.from_user.id)
     row = [button("⬅️ Назад", "guest:check")] if asked else _home_row()
-    await _show(callback, _HELP, [row])
+    await _show(callback, _HELP_MAX if channel.is_max() else _HELP, [row])
 
 
 @router.message()

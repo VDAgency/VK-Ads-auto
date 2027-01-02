@@ -93,12 +93,17 @@ def routers() -> list[Router]:
     ]
 
 
-async def build_storage(redis_url: str, *, retry_delay: float = 1.0) -> BaseStorage:
-    """Хранилище диалогов: Redis, а если при запуске он недоступен — память процесса."""
+async def build_storage(
+    redis_url: str, *, retry_delay: float = 1.0, prefix: str = "fsm"
+) -> BaseStorage:
+    """Хранилище диалогов: Redis, а если при запуске он недоступен — память процесса.
+
+    `prefix` у каждого мессенджера свой: у оператора в них один и тот же номер.
+    """
     storage = RedisStorage.from_url(
         redis_url,
         connection_kwargs={"socket_connect_timeout": 3, "socket_timeout": 5},
-        key_builder=DefaultKeyBuilder(with_destiny=True),
+        key_builder=DefaultKeyBuilder(prefix=prefix, with_destiny=True),
         state_ttl=_DIALOG_TTL,
         data_ttl=_DIALOG_TTL,
     )
@@ -132,6 +137,20 @@ def build_dispatcher(storage: BaseStorage | None = None) -> Dispatcher:
     return dispatcher
 
 
+def start_pollers(bot: Bot) -> list[asyncio.Task[None]]:
+    """Фоновые проверки связи (без адреса сервиса не запускаются).
+
+    userbot — баннер в /send_brief при неавторизованной сессии; kotbot — уведомление
+    операторам на переходе healthy→unhealthy.
+    """
+    pollers: list[asyncio.Task[None]] = []
+    if api_client.userbot_configured():
+        pollers.append(asyncio.create_task(userbot_watch.poll_forever(bot)))
+    if api_client.kotbot_configured():
+        pollers.append(asyncio.create_task(kotbot_watch.poll_forever(bot)))
+    return pollers
+
+
 async def run() -> None:
     """Запустить long-polling. Требует заданного `BOT_TOKEN`."""
     token = get_settings().bot_token.get_secret_value()
@@ -140,14 +159,7 @@ async def run() -> None:
     bot = Bot(token=token)
     await setup_bot_commands(bot)
     dispatcher = build_dispatcher(await build_storage(get_settings().redis_url))
-    # Фоновые health-check-поллеры (без BASE_URL соответствующего сервиса — не
-    # запускаем): userbot — баннер в /send_brief при неавторизованной сессии;
-    # kotbot — уведомление операторам на переходе healthy→unhealthy.
-    pollers: list[asyncio.Task[None]] = []
-    if api_client.userbot_configured():
-        pollers.append(asyncio.create_task(userbot_watch.poll_forever(bot)))
-    if api_client.kotbot_configured():
-        pollers.append(asyncio.create_task(kotbot_watch.poll_forever(bot)))
+    pollers = start_pollers(bot)
     if get_settings().kotbot_auto_enabled:
         pollers.append(asyncio.create_task(key_requests_poll.poll_forever()))
     try:

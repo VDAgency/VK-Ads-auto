@@ -166,6 +166,10 @@ jobs:
               code=$(curl -s -o /dev/null -w "%{http_code}" http://localhost:8000/health || true)
               if [ "$code" = "200" ]; then
                 echo "health OK"
+                # Бот в MAX появляется, когда на сервере задан его токен. Его сбой выкатку не рвёт.
+                if grep -qE '^MAX_BOT_TOKEN=[^ #]' .env; then
+                  docker compose up -d --build bot-max || echo "bot-max FAILED"
+                fi
                 # Чистим диск только после успешной выкатки: старые версии наших образов
                 # и давний кэш сборки. Свежий кэш остаётся, с ним сборка быстрее.
                 # Тома (база, бэкапы, креативы) эти команды не трогают.

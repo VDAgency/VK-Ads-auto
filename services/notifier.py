@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -51,6 +52,21 @@ def register_operator_notifier(sender: OperatorSender) -> None:
     """Зарегистрировать колбэк отправки сообщений оператору (зовёт канал при старте)."""
     global _sender
     _sender = sender
+
+
+def add_operator_notifier(sender: OperatorSender) -> None:
+    """Добавить ещё один канал: уведомление уйдёт и в него, и в прежний."""
+    previous = _sender
+    if previous is None:
+        register_operator_notifier(sender)
+        return
+
+    async def both(*args: object) -> None:
+        for result in await asyncio.gather(previous(*args), sender(*args), return_exceptions=True):
+            if isinstance(result, Exception):
+                logger.error("operator notice failed in one channel: %s", type(result).__name__)
+
+    register_operator_notifier(both)
 
 
 def reset_operator_notifier() -> None:
