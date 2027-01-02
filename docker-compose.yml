@@ -68,6 +68,8 @@ services:
     environment:
       # Бот ходит за данными во внутренний API ядра (сервис `api` в этой сети).
       CORE_BASE_URL: http://api:8000
+      # Состояние диалогов: перезапуск бота не обрывает начатый сценарий.
+      REDIS_URL: redis://redis:6379/0
     depends_on:
       init-permissions:
         condition: service_completed_successfully

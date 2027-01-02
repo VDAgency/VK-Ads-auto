@@ -1,33 +1,24 @@
-"""Клавиатуры бота: постоянное reply-меню и инлайн-кнопки сценариев.
-
-Тексты reply-кнопок вынесены в константы (`BTN_*`): их матчат хендлеры сценариев
-(кнопка = та же точка входа, что и команда), поэтому они должны совпадать байт-в-байт.
-"""
+"""Инлайн-клавиатуры сценариев. «Назад» и «Главное меню» добавляет `bot/screen.py`."""
 
 from __future__ import annotations
 
 from typing import Final
 
-from aiogram.types import (
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
-    KeyboardButton,
-    ReplyKeyboardMarkup,
-)
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-# Постоянные reply-кнопки (всегда под полем ввода). Только частые действия;
-# остальные команды — в синем нативном меню (см. bot/menu.py).
+from bot.screen import BTN_MENU, BTN_RETRY, MENU_CD
+
+# Кнопки нижней клавиатуры прошлых версий: у операторов она может ещё висеть. Нажатие
+# работает как раньше и заодно убирает клавиатуру (`bot/dialog.py`).
 BTN_SEND_BRIEF = "📨 Отправить бриф"
 BTN_PENDING = "📥 Ждём бриф"
+LEGACY_BUTTONS = (BTN_SEND_BRIEF, BTN_PENDING)
 
 
-def main_menu_keyboard() -> ReplyKeyboardMarkup:
-    """Постоянная клавиатура с двумя частыми действиями."""
-    return ReplyKeyboardMarkup(
-        keyboard=[[KeyboardButton(text=BTN_SEND_BRIEF), KeyboardButton(text=BTN_PENDING)]],
-        resize_keyboard=True,
-        is_persistent=True,
-        input_field_placeholder="Выберите действие или введите команду",
+def buttons(*items: tuple[str, str]) -> InlineKeyboardMarkup:
+    """Кнопки столбиком: `(подпись, callback_data)`."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text=text, callback_data=cd)] for text, cd in items]
     )
 
 
@@ -130,6 +121,11 @@ def hashtags_choice_keyboard() -> InlineKeyboardMarkup:
             ]
         ]
     )
+
+
+def launch_retry_keyboard(retry_cd: str, cancel_cd: str) -> InlineKeyboardMarkup:
+    """Ядро не ответило: повторить с теми же данными или отменить."""
+    return buttons((BTN_RETRY, retry_cd), ("✖ Отмена", cancel_cd))
 
 
 def hashtags_skip_keyboard() -> InlineKeyboardMarkup:
@@ -446,6 +442,7 @@ def help_menu_keyboard(items: list[tuple[str, str]]) -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text=label, callback_data=help_page_cd(key, 0))]
             for key, label in items
         ]
+        + [[InlineKeyboardButton(text=BTN_MENU, callback_data=MENU_CD)]]
     )
 
 
@@ -465,7 +462,7 @@ def help_page_keyboard(
     Идти дальше некуда (последний раздел) — кнопку прячем, врать не надо.
     """
     back_cd = help_page_cd(section_key, page - 1) if page > 0 else HELP_MENU_CD
-    nav = [InlineKeyboardButton(text="◀ Назад", callback_data=back_cd)]
+    nav = [InlineKeyboardButton(text="⬅️ Назад", callback_data=back_cd)]
     if page + 1 < total:
         nav.append(
             InlineKeyboardButton(text="Далее ▶", callback_data=help_page_cd(section_key, page + 1))
@@ -483,6 +480,7 @@ def help_page_keyboard(
     return InlineKeyboardMarkup(
         inline_keyboard=[
             nav,
-            [InlineKeyboardButton(text="≡ В меню", callback_data=HELP_MENU_CD)],
+            [InlineKeyboardButton(text="≡ Разделы справки", callback_data=HELP_MENU_CD)],
+            [InlineKeyboardButton(text=BTN_MENU, callback_data=MENU_CD)],
         ]
     )

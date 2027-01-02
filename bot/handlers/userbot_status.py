@@ -14,7 +14,7 @@ from aiogram.types import CallbackQuery, InaccessibleMessage, Message
 from config.settings import get_settings
 from services.userbot_report import SessionReport, render_endpoints, render_status
 
-from bot import api_client
+from bot import api_client, screen
 from bot.access import OperatorOnly
 from bot.api_client import UserbotUnavailable
 from bot.keyboards import userbot_status_keyboard
@@ -27,8 +27,8 @@ _NOT_CONFIGURED = (
     "🤖 <b>Юзербот</b>\n\nСервис не настроен на этом сервере (пустой USERBOT_BASE_URL)."
 )
 _UNAVAILABLE = "Сервис юзербота недоступен, попробуйте позже."
-_CHECKING = "Проверяю сессию — это занимает до минуты…"
-_PROBING = "Снимаю матрицу точек подключения…"
+_CHECKING = "⏳ Проверяю сессию, это занимает до минуты…"
+_PROBING = "⏳ Снимаю матрицу точек подключения…"
 
 
 async def _render_screen() -> str:
@@ -52,15 +52,26 @@ async def _render_screen() -> str:
     return render_status(service_up=True, proxy_configured=False, sessions=reports)
 
 
+async def _show_screen(target: Message | CallbackQuery) -> None:
+    # Номера телефонов сессий в Redis не сохраняем.
+    await screen.show(
+        target,
+        await _render_screen(),
+        userbot_status_keyboard(),
+        parse_mode="HTML",
+        back="nav:settings",
+        private=True,
+    )
+
+
 @router.message(Command("userbot_status"))
-async def show_status(message: Message) -> None:
+@router.callback_query(F.data == "go:userbot_status")
+async def show_status(event: Message | CallbackQuery) -> None:
     """`/userbot_status` — состояние сервиса и сессий операторов."""
     if not api_client.userbot_configured():
-        await message.answer(_NOT_CONFIGURED, parse_mode="HTML")
+        await screen.show(event, _NOT_CONFIGURED, parse_mode="HTML", back="nav:settings")
         return
-    await message.answer(
-        await _render_screen(), parse_mode="HTML", reply_markup=userbot_status_keyboard()
-    )
+    await _show_screen(event)
 
 
 def _target(callback: CallbackQuery) -> Message | None:
@@ -75,17 +86,15 @@ async def probe_now(callback: CallbackQuery) -> None:
     """«Проверить сейчас» — форсировать проверку сессии вызвавшего оператора."""
     message = _target(callback)
     if message is None:
-        await callback.answer()
+        await screen.ack(callback)
         return
-    await callback.answer(_CHECKING)
+    await screen.busy(callback, _CHECKING)
     try:
         await api_client.userbot_probe(callback.from_user.id)
     except UserbotUnavailable:
-        await message.answer(_UNAVAILABLE)
+        await screen.show(message, _UNAVAILABLE)
         return
-    await message.answer(
-        await _render_screen(), parse_mode="HTML", reply_markup=userbot_status_keyboard()
-    )
+    await _show_screen(message)
 
 
 @router.callback_query(F.data == "ubstatus:endpoints")
@@ -93,12 +102,12 @@ async def show_endpoints(callback: CallbackQuery) -> None:
     """«Точки подключения» — матрица достижимости изнутри контейнера."""
     message = _target(callback)
     if message is None:
-        await callback.answer()
+        await screen.ack(callback)
         return
-    await callback.answer(_PROBING)
+    await screen.busy(callback, _PROBING)
     try:
         rows = await api_client.userbot_endpoints()
     except UserbotUnavailable:
-        await message.answer(_UNAVAILABLE)
+        await screen.show(message, _UNAVAILABLE)
         return
-    await message.answer(render_endpoints(rows), parse_mode="HTML")
+    await screen.show(message, render_endpoints(rows), parse_mode="HTML", back="go:userbot_status")

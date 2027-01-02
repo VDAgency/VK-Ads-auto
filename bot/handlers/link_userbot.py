@@ -21,9 +21,9 @@ import logging
 from aiogram import F, Router
 from aiogram.filters import Command, StateFilter, or_f
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, InaccessibleMessage, Message
+from aiogram.types import CallbackQuery, Message
 
-from bot import api_client
+from bot import api_client, screen, step_secrets
 from bot.access import OperatorOnly
 from bot.api_client import UserbotAuthError, UserbotUnavailable
 from bot.keyboards import code_keypad
@@ -45,6 +45,7 @@ _ERROR_HINT = {
     "password_invalid": "Неверный пароль. Повторите: /link_userbot.",
 }
 _UNAVAILABLE = "Сервис юзербота недоступен, попробуйте позже."
+_SIGNING_IN = "⏳ Вхожу в Telegram, это может занять до двух минут…"
 _TEXT_CODE_WARNING = (
     "⚠️ Сообщение удалено. Код нельзя отправлять текстом: Telegram видит его в "
     "исходящем сообщении и блокирует вход, даже если код верный. Если вы "
@@ -71,44 +72,41 @@ def _code_prompt(code: str) -> str:
     )
 
 
-async def _delete_secret(message: Message) -> None:
-    """Стереть сообщение с секретом из чата (§9). Ошибку удаления гасим — не критично."""
-    try:
-        await message.delete()
-    except Exception:  # noqa: BLE001 — Telegram может запретить удаление, это не блокер
-        logger.debug("link_userbot: message.delete() failed, continuing")
-
-
-async def _edit_screen(callback: CallbackQuery, text: str, *, keypad: bool = False) -> None:
-    """Обновить сообщение-экран набора; без клавиатуры набранный код исчезает из чата."""
-    message = callback.message
-    if message is None or isinstance(message, InaccessibleMessage):
-        return
-    await message.edit_text(text, reply_markup=code_keypad() if keypad else None)
-
-
 @router.message(or_f(Command("link_userbot"), Command("link")))
-async def start_link(message: Message, state: FSMContext) -> None:
+@router.callback_query(F.data == "go:link_userbot")
+async def start_link(event: Message | CallbackQuery, state: FSMContext) -> None:
     """Начать сценарий: показать статус СВОЕЙ сессии и запросить телефон (или мок)."""
-    if message.from_user is None:
+    if event.from_user is None:
         return
     if not api_client.userbot_configured():
-        await message.answer(_MOCK_NOTICE)
+        screen.note(event, _MOCK_NOTICE)
         await state.set_state(LinkUserbot.entering_phone)
-        await message.answer("Демо-режим. Введите номер телефона (формат +7...):")
+        await screen.show(
+            event, "Демо-режим. Введите номер телефона (формат +7...):", back="nav:settings"
+        )
         return
 
     try:
-        health = await api_client.userbot_status(message.from_user.id)
+        health = await api_client.userbot_status(event.from_user.id)
     except UserbotUnavailable:
-        await message.answer(_UNAVAILABLE)
+        await screen.show(event, _UNAVAILABLE, back="nav:settings")
         return
     if health.authorized:
-        await message.answer(f"Ваш юзер-бот уже подключён (номер {health.phone}).")
+        await screen.show(
+            event,
+            f"Ваш юзер-бот уже подключён (номер {health.phone}).",
+            back="nav:settings",
+            private=True,
+        )
         return
 
     await state.set_state(LinkUserbot.entering_phone)
-    await message.answer("Введите номер телефона вашего аккаунта (формат +7...):")
+    await screen.show(
+        event,
+        "Введите номер телефона вашего аккаунта (формат +7...):",
+        back="nav:settings",
+        howto="userbot_phone",
+    )
 
 
 @router.message(LinkUserbot.entering_phone, F.text)
@@ -117,32 +115,35 @@ async def enter_phone(message: Message, state: FSMContext) -> None:
     if message.from_user is None:
         return
     phone = (message.text or "").strip()
+    await screen.delete_secret(message)
     if not api_client.userbot_configured():
-        await state.update_data(phone=phone, code="")
+        step_secrets.put(message.from_user.id, phone=phone, phone_code_hash="", code="")
         await state.set_state(LinkUserbot.entering_code)
-        await message.answer(
+        await screen.show(
+            message,
             "Демо: код никуда не отправлялся. Наберите любые цифры кнопками:",
             reply_markup=code_keypad(),
         )
         return
 
+    await screen.busy(message, "⏳ Запрашиваю код у Telegram, это может занять до двух минут…")
     try:
         phone_code_hash = await api_client.userbot_start_auth(message.from_user.id, phone)
     except UserbotUnavailable:
         await state.clear()
-        await message.answer(_UNAVAILABLE)
+        await screen.show(message, _UNAVAILABLE)
         return
-    await state.update_data(phone=phone, phone_code_hash=phone_code_hash, code="")
+    step_secrets.put(message.from_user.id, phone=phone, phone_code_hash=phone_code_hash, code="")
     await state.set_state(LinkUserbot.entering_code)
-    await message.answer(_code_prompt(""), reply_markup=code_keypad())
+    await screen.show(message, _code_prompt(""), code_keypad(), private=True)
 
 
-@router.message(LinkUserbot.entering_code, F.text)
+@router.message(LinkUserbot.entering_code)
 async def code_typed_text(message: Message, state: FSMContext) -> None:
     """Текст на шаге кода: удалить и предупредить — такой код Telegram уже сжёг."""
-    await _delete_secret(message)
+    await screen.delete_secret(message)
     logger.info("link_userbot: text message during code entry deleted")
-    await message.answer(_TEXT_CODE_WARNING)
+    await screen.show(message, _TEXT_CODE_WARNING, code_keypad(), private=True)
 
 
 @router.callback_query(StateFilter(LinkUserbot.entering_code), F.data.startswith("code:"))
@@ -150,79 +151,80 @@ async def code_button(callback: CallbackQuery, state: FSMContext) -> None:
     """Набор кода кнопками: цифра / стереть / готово / отмена."""
     parts = (callback.data or "").split(":")
     action = parts[1] if len(parts) > 1 else ""
-    data = await state.get_data()
-    code = str(data.get("code", ""))
+    secrets = step_secrets.get(callback.from_user.id)
+    if "code" not in secrets:
+        # Бот перезапускался: состояние в Redis осталось, секреты шага нет (У23).
+        await state.clear()
+        await screen.show(callback, step_secrets.LOST)
+        return
+    code = secrets["code"]
 
     if action == "d" and len(parts) > 2:
         if len(code) >= _MAX_CODE_LEN:
-            await callback.answer("Цифр уже достаточно — нажмите «Готово».")
+            await screen.ack(callback, "Цифр уже достаточно — нажмите «Готово».")
             return
         code += parts[2]
-        await state.update_data(code=code)
-        await _edit_screen(callback, _code_prompt(code), keypad=True)
-        await callback.answer()
+        step_secrets.put(callback.from_user.id, code=code)
+        await screen.show(callback, _code_prompt(code), code_keypad(), private=True)
         return
 
     if action == "del":
         if code:
             code = code[:-1]
-            await state.update_data(code=code)
-            await _edit_screen(callback, _code_prompt(code), keypad=True)
-        await callback.answer()
+            step_secrets.put(callback.from_user.id, code=code)
+            await screen.show(callback, _code_prompt(code), code_keypad(), private=True)
+        else:
+            await screen.ack(callback)
         return
 
     if action == "cancel":
         await state.clear()
-        await _edit_screen(callback, "Отменено. Начать заново: /link_userbot")
-        await callback.answer()
+        await screen.show(callback, "Отменено. Начать заново: /link_userbot")
         return
 
     if action == "ok":
-        await _submit_code(callback, state, code)
+        await _submit_code(callback, state, secrets)
         return
 
-    await callback.answer()
+    await screen.ack(callback)
 
 
-async def _submit_code(callback: CallbackQuery, state: FSMContext, code: str) -> None:
+async def _submit_code(callback: CallbackQuery, state: FSMContext, secrets: dict[str, str]) -> None:
     """Отправить набранный код в userbot-сервис; при 2FA — запросить пароль."""
+    code = secrets["code"]
     if not code:
-        await callback.answer("Сначала наберите код кнопками.", show_alert=True)
+        await screen.ack(callback, "Сначала наберите код кнопками.", show_alert=True)
         return
     logger.info("link_userbot: submitting code %s", _redact(code))
 
     if not api_client.userbot_configured():
         await state.clear()
-        await _edit_screen(callback, _MOCK_NOTICE)
-        await callback.answer()
+        await screen.show(callback, _MOCK_NOTICE)
         return
 
-    data = await state.get_data()
+    step_secrets.drop(callback.from_user.id)
+    await screen.busy(callback, _SIGNING_IN)
     try:
         needs_password = await api_client.userbot_submit_code(
-            callback.from_user.id, str(data["phone"]), code, str(data["phone_code_hash"])
+            callback.from_user.id, secrets["phone"], code, secrets["phone_code_hash"]
         )
     except UserbotAuthError as exc:
         await state.clear()
-        await _edit_screen(callback, _ERROR_HINT.get(exc.code, f"Ошибка авторизации: {exc.code}"))
-        await callback.answer()
+        await screen.show(callback, _ERROR_HINT.get(exc.code, f"Ошибка авторизации: {exc.code}"))
         return
     except UserbotUnavailable:
         await state.clear()
-        await _edit_screen(callback, _UNAVAILABLE)
-        await callback.answer()
+        await screen.show(callback, _UNAVAILABLE)
         return
 
     if needs_password:
         await state.set_state(LinkUserbot.entering_password)
-        await _edit_screen(
+        await screen.show(
             callback, "Включена 2FA. Введите пароль сообщением (мы сразу удалим его из чата):"
         )
-        await callback.answer()
         return
     await state.clear()
-    await _edit_screen(callback, "✅ Юзер-бот подключён.")
-    await callback.answer()
+    await screen.show(callback, "✅ Юзер-бот подключён.")
 
 
 @router.message(LinkUserbot.entering_password, F.text)
@@ -231,23 +233,24 @@ async def enter_password(message: Message, state: FSMContext) -> None:
     if message.from_user is None:
         return
     password = (message.text or "").strip()
-    await _delete_secret(message)
+    await screen.delete_secret(message)
     logger.info("link_userbot: received password %s", _redact(password))
 
     if not api_client.userbot_configured():
         await state.clear()
-        await message.answer(_MOCK_NOTICE)
+        await screen.show(message, _MOCK_NOTICE)
         return
 
+    await screen.busy(message, _SIGNING_IN)
     try:
         await api_client.userbot_submit_password(message.from_user.id, password)
     except UserbotAuthError as exc:
         await state.clear()
-        await message.answer(_ERROR_HINT.get(exc.code, f"Ошибка авторизации: {exc.code}"))
+        await screen.show(message, _ERROR_HINT.get(exc.code, f"Ошибка авторизации: {exc.code}"))
         return
     except UserbotUnavailable:
         await state.clear()
-        await message.answer(_UNAVAILABLE)
+        await screen.show(message, _UNAVAILABLE)
         return
     await state.clear()
-    await message.answer("✅ Юзер-бот подключён.")
+    await screen.show(message, "✅ Юзер-бот подключён.")

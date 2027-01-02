@@ -1,4 +1,4 @@
-"""Команда `/set_password`: задать пароль входа в веб-кабинет оператора.
+"""Команда `/set_password`: задать пароль входа в панель управления оператора.
 
 Экран входа в веб-админку (`web/components/admin/LoginScreen.tsx`) прямо говорит
 оператору: «Пароль задаётся командой /set_password в боте» — самой команды не
@@ -16,13 +16,13 @@ from __future__ import annotations
 
 import logging
 
-from aiogram import Router
+from aiogram import F, Router
 from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
-from aiogram.types import Message
+from aiogram.types import CallbackQuery, Message
 from config.settings import get_settings
 
-from bot import api_client
+from bot import api_client, screen
 from bot.access import OperatorOnly
 from bot.api_client import CoreUnavailable, WeakPassword
 from bot.states import SetPassword
@@ -31,9 +31,10 @@ logger = logging.getLogger(__name__)
 
 router = Router(name="set_password")
 router.message.filter(OperatorOnly())
+router.callback_query.filter(OperatorOnly())
 
 _ASK_PASSWORD = (
-    "Пришлите пароль для входа в веб-кабинет сообщением — я сразу удалю его из "
+    "Пришлите пароль для входа в панель управления сообщением — я сразу удалю его из "
     "чата.\n\nНе меньше 10 символов."
 )
 _UNAVAILABLE = "Сервис временно недоступен, попробуйте позже."
@@ -45,31 +46,22 @@ def _redact(value: str) -> str:
     return f"<redacted:{len(value)}>"
 
 
-async def _delete_secret(message: Message) -> None:
-    """Стереть сообщение с паролем из чата. Отказ удаления гасим — не блокер."""
-    try:
-        await message.delete()
-    except Exception:  # noqa: BLE001 — Telegram может запретить удаление
-        logger.debug("set_password: message.delete() failed, continuing")
-
-
 @router.message(Command("set_password"))
-async def start(message: Message, state: FSMContext) -> None:
-    """`/set_password` — задать (или сменить) пароль входа в веб-кабинет."""
+@router.callback_query(F.data == "go:set_password")
+async def start(event: Message | CallbackQuery, state: FSMContext) -> None:
+    """`/set_password` — задать (или сменить) пароль входа в панель управления."""
     await state.set_state(SetPassword.entering_password)
-    await message.answer(_ASK_PASSWORD)
+    await screen.show(event, _ASK_PASSWORD, back="nav:settings")
 
 
 @router.message(StateFilter(SetPassword.entering_password))
 async def got_password(message: Message, state: FSMContext) -> None:
     """Принять пароль, немедленно стереть сообщение и задать его через ядро."""
     password = (message.text or "").strip()
-    await _delete_secret(message)
+    await screen.delete_secret(message)
     if not password:
-        await message.answer(_EMPTY_PASSWORD)
+        await screen.show(message, _EMPTY_PASSWORD)
         return
-    await state.clear()
-
     user = message.from_user
     if user is None:
         return
@@ -78,18 +70,22 @@ async def got_password(message: Message, state: FSMContext) -> None:
     try:
         await api_client.set_operator_password(user.id, password)
     except WeakPassword as exc:
-        await message.answer(f"❌ {exc.reason}")
+        # Состояние оставляем: следующий пароль можно прислать сразу.
+        await screen.show(message, f"❌ {exc.reason}\n\n{_ASK_PASSWORD}")
         return
     except CoreUnavailable:
-        await message.answer(_UNAVAILABLE)
+        await state.clear()
+        await screen.show(message, _UNAVAILABLE)
         return
+    await state.clear()
 
     # ID — в hash: он не уходит на сервер и не попадает в журналы запросов.
     url = f"{get_settings().public_base_url}/admin.html#user_id={user.id}"
-    await message.answer(
+    await screen.show(
+        message,
         "✅ Пароль сохранён.\n\n"
         f"Ваш user ID: <code>{user.id}</code>\n\n"
-        "Для входа в веб-кабинет нужны user ID и пароль. Откройте ссылку — user ID "
+        "Для входа в панель управления нужны user ID и пароль. Откройте ссылку — user ID "
         f"подставится сам, останется ввести пароль:\n{url}",
         parse_mode="HTML",
     )

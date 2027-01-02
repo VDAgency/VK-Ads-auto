@@ -11,13 +11,13 @@ import logging
 from html import escape
 
 from aiogram import Bot, F, Router
-from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from services.key_file_parser import MAX_FILE_BYTES
 
 from bot import key_requests_client as client
+from bot import screen
 from bot.access import OperatorOnly
 from bot.api_client import CoreUnavailable
 from bot.key_requests_client import ChatItem, KeyRequestItem, KeyRequestRefused
@@ -50,6 +50,7 @@ _ASK_CHAT_TOKEN = (
     "3. «Управление» → «Работа с API» → создайте ключ с правом на сообщения.\n\n"
     "Пришлите этот ключ сообщением — я сразу удалю его из чата."
 )
+_CHECKING = "⏳ Проверяю ключ во ВКонтакте…"
 _NO_CHATS = (
     "Ключ принят, но чатов у сообщества нет. Добавьте сообщество в беседу с kotbot, напишите "
     "там любое сообщение и подключите чат ещё раз."
@@ -71,7 +72,7 @@ def _request_keyboard(item: KeyRequestItem) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     if item.status == "done":
         return InlineKeyboardMarkup(
-            inline_keyboard=[[_button("📄 Открыть бриф и запустить", f"brief:{item.brief_id}")]]
+            inline_keyboard=[[_button("📄 Открыть анкету и запустить", f"brief:{item.brief_id}")]]
         )
     if item.status == "draft":
         if item.channel == "vk_chat":
@@ -93,7 +94,7 @@ def _request_keyboard(item: KeyRequestItem) -> InlineKeyboardMarkup:
 def _render_request(item: KeyRequestItem) -> str:
     lines = [
         f"🔑 <b>Ключи кабинета {escape(item.cabinet_ref)}</b>",
-        f"Клиент: {escape(item.client_name or 'без имени')} · бриф №{item.brief_id}",
+        f"Клиент: {escape(item.client_name or 'без имени')} · анкета №{item.brief_id}",
         f"Состояние: {_STATUS.get(item.status, item.status)}",
     ]
     if item.status == "draft":
@@ -116,7 +117,7 @@ def _render_request(item: KeyRequestItem) -> str:
         lines += [
             "",
             f"Кабинет «{escape(item.found_title or '')}» подключён и закреплён за клиентом. "
-            "Проверьте бриф, загрузите креатив и запускайте.",
+            "Проверьте анкету, загрузите креатив и запускайте.",
         ]
     if item.last_error:
         lines += ["", f"⚠️ {escape(item.last_error)}"]
@@ -125,10 +126,10 @@ def _render_request(item: KeyRequestItem) -> str:
 
 async def _show_request(message: Message, item: KeyRequestItem) -> None:
     if item.status == "cancelled":
-        await message.answer("✖ Запрос снят.")
+        await screen.show(message, "✖ Запрос снят.", back="go:keys")
         return
-    await message.answer(
-        _render_request(item), parse_mode="HTML", reply_markup=_request_keyboard(item)
+    await screen.show(
+        message, _render_request(item), _request_keyboard(item), parse_mode="HTML", back="go:keys"
     )
 
 
@@ -141,7 +142,9 @@ def _render_list(items: list[KeyRequestItem], chat: ChatItem | None) -> str:
             for item in items
         ]
     else:
-        lines.append("Запросов нет. Новый — из карточки брифа: /pending.")
+        lines.append(
+            "Запросов нет. Новый создаётся из карточки анкеты: «👥 Клиенты» → «📥 Анкеты»."
+        )
     lines.append("")
     if chat is None or chat.peer_id is None:
         lines.append("Чат: не подключён — тексты отправляете вы, файлы присылаете сюда.")
@@ -172,28 +175,22 @@ def _cancel_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[_button("✖ Отмена", "keys:close")]])
 
 
-async def _delete_secret(message: Message) -> None:
-    """Стереть сообщение с ключами. Не вышло — просим оператора: ключи остались в чате."""
-    try:
-        await message.delete()
-    except TelegramAPIError:
-        logger.warning("key_requests: message with credentials was not deleted")
-        await message.answer(
-            "⚠️ Не смог удалить сообщение с ключами — удалите его, пожалуйста, сами."
-        )
-
-
 @router.message(Command("keys"))
-async def keys_command(message: Message, state: FSMContext) -> None:
+@router.callback_query(F.data == "go:keys")
+async def keys_command(event: Message | CallbackQuery, state: FSMContext) -> None:
     """`/keys` — открытые запросы и состояние чата."""
     await state.clear()
     try:
         items, chat = await client.list_requests()
     except CoreUnavailable:
-        await message.answer(_UNAVAILABLE)
+        await screen.show(event, _UNAVAILABLE, back="nav:clients")
         return
-    await message.answer(
-        _render_list(items, chat), parse_mode="HTML", reply_markup=_list_keyboard(items, chat)
+    await screen.show(
+        event,
+        _render_list(items, chat),
+        _list_keyboard(items, chat),
+        parse_mode="HTML",
+        back="nav:clients",
     )
 
 
@@ -201,8 +198,8 @@ async def keys_command(message: Message, state: FSMContext) -> None:
 async def close(callback: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
     if isinstance(callback.message, Message):
-        await callback.message.answer("Отменено.")
-    await callback.answer()
+        await screen.show(callback.message, "Отменено.")
+    await screen.ack(callback)
 
 
 # --- запрос --------------------------------------------------------------------
@@ -212,25 +209,31 @@ async def close(callback: CallbackQuery, state: FSMContext) -> None:
 async def start_request(callback: CallbackQuery, state: FSMContext) -> None:
     """Кнопка карточки брифа: спросить номер кабинета."""
     await state.set_state(KeyRequestFlow.entering_cabinet)
-    await state.update_data(brief_id=int((callback.data or "").rsplit(":", 1)[-1]))
+    brief_id = int((callback.data or "").rsplit(":", 1)[-1])
+    await state.update_data(brief_id=brief_id)
     if isinstance(callback.message, Message):
-        await callback.message.answer(
-            _ASK_CABINET, parse_mode="HTML", reply_markup=_cancel_keyboard()
+        await screen.show(
+            callback.message,
+            _ASK_CABINET,
+            _cancel_keyboard(),
+            parse_mode="HTML",
+            back=f"brief:{brief_id}",
         )
-    await callback.answer()
+    await screen.ack(callback)
 
 
-@router.message(StateFilter(KeyRequestFlow.entering_cabinet))
+@router.message(StateFilter(KeyRequestFlow.entering_cabinet), F.text)
 async def got_cabinet(message: Message, state: FSMContext) -> None:
     data = await state.get_data()
+    await screen.busy(message)
     try:
         item = await client.create(int(data["brief_id"]), message.text or "-")
     except KeyRequestRefused as exc:
         # Состояние сохраняем: номер можно сразу прислать ещё раз.
-        await message.answer(f"❌ {exc.reason}", reply_markup=_cancel_keyboard())
+        await screen.show(message, f"❌ {exc.reason}", reply_markup=_cancel_keyboard())
         return
     except CoreUnavailable:
-        await message.answer(_UNAVAILABLE)
+        await screen.show(message, _UNAVAILABLE)
         return
     await state.clear()
     await _show_request(message, item)
@@ -239,17 +242,17 @@ async def got_cabinet(message: Message, state: FSMContext) -> None:
 @router.callback_query(F.data.startswith("keys:open:"))
 async def open_request(callback: CallbackQuery) -> None:
     request_id = int((callback.data or "").rsplit(":", 1)[-1])
-    await callback.answer()
+    await screen.ack(callback)
     if not isinstance(callback.message, Message):
         return
     try:
         items, _ = await client.list_requests()
     except CoreUnavailable:
-        await callback.message.answer(_UNAVAILABLE)
+        await screen.show(callback.message, _UNAVAILABLE)
         return
     item = next((row for row in items if row.id == request_id), None)
     if item is None:
-        await callback.message.answer("Этот запрос уже закрыт. Список: /keys.")
+        await screen.show(callback.message, "Этот запрос уже закрыт. Список: /keys.")
         return
     await _show_request(callback.message, item)
 
@@ -258,19 +261,20 @@ async def open_request(callback: CallbackQuery) -> None:
 async def act(callback: CallbackQuery) -> None:
     """Действие над запросом: отправить, отметить, подтвердить, отклонить, снять."""
     _, action, request_id, *cabinet = (callback.data or "").split(":")
-    await callback.answer()  # сразу: ядро может ждать VK дольше, чем живёт нажатие
     if not isinstance(callback.message, Message):
+        await screen.ack(callback)
         return
+    await screen.busy(callback)  # ядро может ждать VK дольше, чем живёт нажатие
     try:
         if action == "confirm":
             item = await client.confirm(int(request_id), cabinet[0])
         else:
             item = await client.act(int(request_id), action)
     except KeyRequestRefused as exc:
-        await callback.message.answer(f"❌ {exc.reason}")
+        await screen.show(callback.message, f"❌ {exc.reason}")
         return
     except CoreUnavailable:
-        await callback.message.answer(_UNAVAILABLE)
+        await screen.show(callback.message, _UNAVAILABLE)
         return
     await _show_request(callback.message, item)
 
@@ -283,8 +287,8 @@ async def ask_keys(callback: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(KeyRequestFlow.entering_keys)
     await state.update_data(request_id=int((callback.data or "").rsplit(":", 1)[-1]))
     if isinstance(callback.message, Message):
-        await callback.message.answer(_ASK_KEYS, reply_markup=_cancel_keyboard())
-    await callback.answer()
+        await screen.show(callback.message, _ASK_KEYS, _cancel_keyboard(), back="go:keys")
+    await screen.ack(callback)
 
 
 @router.message(StateFilter(KeyRequestFlow.entering_keys))
@@ -298,33 +302,37 @@ async def got_keys(message: Message, state: FSMContext, bot: Bot) -> None:
     if document is not None:
         filename = document.file_name or ""
         if (document.file_size or 0) > MAX_FILE_BYTES:
-            await _delete_secret(message)
-            await message.answer(
-                "❌ Файл больше 2 МБ — это не похоже на ключи.", reply_markup=_cancel_keyboard()
+            await screen.delete_secret(message)
+            await screen.show(
+                message,
+                "❌ Файл больше 2 МБ — это не похоже на ключи.",
+                reply_markup=_cancel_keyboard(),
             )
             return
         try:
             buffer = await bot.download(document.file_id)
         except Exception as exc:  # noqa: BLE001 — сеть aiohttp бросает свои исключения
             logger.warning("key_requests: file download failed: %s", type(exc).__name__)
-            await _delete_secret(message)
-            await message.answer("❌ Не смог скачать файл. Пришлите его ещё раз.")
+            await screen.delete_secret(message)
+            await screen.show(message, "❌ Не смог скачать файл. Пришлите его ещё раз.")
             return
         data = buffer.read() if buffer is not None else None
-    await _delete_secret(message)
+    await screen.delete_secret(message)
     if data is None and not text:
-        await message.answer(
+        await screen.show(
+            message,
             "❌ Здесь нет ни файла, ни текста. Картинку я не прочитаю — пришлите ключи текстом.",
             reply_markup=_cancel_keyboard(),
         )
         return
+    await screen.busy(message, _CHECKING)
     try:
         item = await client.submit(request_id, text=text, data=data, filename=filename)
     except KeyRequestRefused as exc:
-        await message.answer(f"❌ {exc.reason}", reply_markup=_cancel_keyboard())
+        await screen.show(message, f"❌ {exc.reason}", reply_markup=_cancel_keyboard())
         return
     except CoreUnavailable:
-        await message.answer(_UNAVAILABLE)
+        await screen.show(message, _UNAVAILABLE)
         return
     await state.clear()
     await _show_request(message, item)
@@ -337,30 +345,36 @@ async def got_keys(message: Message, state: FSMContext, bot: Bot) -> None:
 async def ask_chat_token(callback: CallbackQuery, state: FSMContext) -> None:
     await state.set_state(KeyRequestFlow.entering_chat_token)
     if isinstance(callback.message, Message):
-        await callback.message.answer(
-            _ASK_CHAT_TOKEN, parse_mode="HTML", reply_markup=_cancel_keyboard()
+        await screen.show(
+            callback.message,
+            _ASK_CHAT_TOKEN,
+            _cancel_keyboard(),
+            parse_mode="HTML",
+            back="go:keys",
         )
-    await callback.answer()
+    await screen.ack(callback)
 
 
 @router.message(StateFilter(KeyRequestFlow.entering_chat_token))
 async def got_chat_token(message: Message, state: FSMContext) -> None:
     token = (message.text or "").strip()
-    await _delete_secret(message)
+    await screen.delete_secret(message)
+    await screen.busy(message, _CHECKING)
     try:
         chats = await client.connect_chat(token)
     except KeyRequestRefused as exc:
-        await message.answer(f"❌ {exc.reason}", reply_markup=_cancel_keyboard())
+        await screen.show(message, f"❌ {exc.reason}", reply_markup=_cancel_keyboard())
         return
     except CoreUnavailable:
-        await message.answer(_UNAVAILABLE)
+        await screen.show(message, _UNAVAILABLE)
         return
     await state.clear()
     if not chats:
-        await message.answer(_NO_CHATS)
+        await screen.show(message, _NO_CHATS)
         return
     rows = [[_button(title[:60], f"keys:peer:{peer_id}")] for peer_id, title in chats]
-    await message.answer(
+    await screen.show(
+        message,
         "Ключ принят. В каком чате общаетесь с kotbot?",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
     )
@@ -368,31 +382,33 @@ async def got_chat_token(message: Message, state: FSMContext) -> None:
 
 @router.callback_query(F.data.startswith("keys:peer:"))
 async def pick_chat(callback: CallbackQuery) -> None:
-    await callback.answer()
+    await screen.ack(callback)
     if not isinstance(callback.message, Message):
         return
+    await screen.busy(callback.message)
     try:
         chat = await client.choose_chat(int((callback.data or "").rsplit(":", 1)[-1]))
     except KeyRequestRefused as exc:
-        await callback.message.answer(f"❌ {exc.reason}")
+        await screen.show(callback.message, f"❌ {exc.reason}")
         return
     except CoreUnavailable:
-        await callback.message.answer(_UNAVAILABLE)
+        await screen.show(callback.message, _UNAVAILABLE)
         return
-    await callback.message.answer(
+    await screen.show(
+        callback.message,
         f"✅ Чат «{chat.peer_title}» подключён. Новые запросы отправляю и проверяю сам — "
-        "раз в 10 минут."
+        "раз в 10 минут.",
     )
 
 
 @router.callback_query(F.data == "keys:chatoff")
 async def turn_chat_off(callback: CallbackQuery) -> None:
-    await callback.answer()
+    await screen.ack(callback)
     if not isinstance(callback.message, Message):
         return
     try:
         await client.disconnect_chat()
     except (KeyRequestRefused, CoreUnavailable):
-        await callback.message.answer(_UNAVAILABLE)
+        await screen.show(callback.message, _UNAVAILABLE)
         return
-    await callback.message.answer("🔌 Чат отключён, ключ сообщества стёрт.")
+    await screen.show(callback.message, "🔌 Чат отключён, ключ сообщества стёрт.")

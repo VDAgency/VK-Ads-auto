@@ -16,11 +16,13 @@
 
 from __future__ import annotations
 
+import contextlib
+
 from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
 
-from bot import api_client
+from bot import api_client, screen
 from bot.access import OperatorOnly
 from bot.api_client import CabinetItem, CabinetStats, CoreUnavailable
 from bot.keyboards import cabinets_keyboard, stats_period_keyboard
@@ -87,15 +89,25 @@ def _render_stats(name: str, stats: CabinetStats) -> str:
 
 
 @router.message(Command("stats"))
-async def show_stats(message: Message) -> None:
+@router.callback_query(F.data == "go:stats")
+async def show_stats(event: Message | CallbackQuery) -> None:
     """Показать список кабинетов с кнопками входа."""
     try:
         cabinets = await api_client.get_cabinets()
     except CoreUnavailable:
-        await message.answer(_UNAVAILABLE)
+        await screen.show(event, _UNAVAILABLE, back="nav:stats")
         return
     keyboard = cabinets_keyboard([(c.id, c.name) for c in cabinets]) if cabinets else None
-    await message.answer(_render_list(cabinets), reply_markup=keyboard)
+    await screen.show(event, _render_list(cabinets), keyboard, back="nav:stats")
+
+
+async def _cabinet_name(cabinet_id: str) -> str:
+    """Название для заголовка. Список не ответил — цифры важнее, показываем номер."""
+    with contextlib.suppress(CoreUnavailable):
+        for cabinet in await api_client.get_cabinets():
+            if cabinet.id == cabinet_id:
+                return cabinet.name
+    return cabinet_id
 
 
 async def _answer_cabinet(message: Message, cabinet_id: str, period: str) -> None:
@@ -104,14 +116,15 @@ async def _answer_cabinet(message: Message, cabinet_id: str, period: str) -> Non
     Пометка выбирается по готовому исходу синка (A3) — сам бот не решает, был ли
     сбой, только отображает то, что классифицировал сервисный слой.
     """
+    await screen.busy(message, "⏳ Загружаю свежие цифры…")
     outcome = await api_client.sync_cabinet_stats(cabinet_id)
     stats = await api_client.get_cabinet_stats(cabinet_id, period)
-    text = _render_stats(cabinet_id, stats)
+    text = _render_stats(await _cabinet_name(cabinet_id), stats)
     if outcome == "failed":
         text += _SYNC_FAILED_NOTE
     elif outcome == "nothing_to_update":
         text += _SYNC_NOTHING_NOTE
-    await message.answer(text, reply_markup=stats_period_keyboard(cabinet_id))
+    await screen.show(message, text, stats_period_keyboard(cabinet_id), back="go:stats")
 
 
 @router.callback_query(F.data.startswith("cabinet:"))
@@ -122,8 +135,8 @@ async def open_cabinet(callback: CallbackQuery) -> None:
         try:
             await _answer_cabinet(callback.message, cabinet_id, "all")
         except CoreUnavailable:
-            await callback.message.answer(_UNAVAILABLE)
-    await callback.answer()
+            await screen.show(callback.message, _UNAVAILABLE)
+    await screen.ack(callback)
 
 
 @router.callback_query(F.data.startswith("stats:"))
@@ -134,5 +147,5 @@ async def switch_period(callback: CallbackQuery) -> None:
         try:
             await _answer_cabinet(callback.message, cabinet_id, period)
         except CoreUnavailable:
-            await callback.message.answer(_UNAVAILABLE)
-    await callback.answer()
+            await screen.show(callback.message, _UNAVAILABLE)
+    await screen.ack(callback)

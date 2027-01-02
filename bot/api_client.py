@@ -414,12 +414,12 @@ def _creative_reject_reason(detail: Any) -> str:
     if detail == "term_not_set":
         return (
             "Срок рекламы не распознан, поэтому дневной лимит и дату окончания не посчитать. "
-            "Впишите срок в бриф, например «2 недели» или «10 дней», и повторите запуск."
+            "Впишите срок в анкету, например «2 недели» или «10 дней», и повторите запуск."
         )
     if detail == "budget_below_minimum":
         return (
             "Дневной бюджет ниже минимума площадки — VK не примет такую кампанию. "
-            "Увеличьте бюджет в брифе."
+            "Увеличьте бюджет в анкете."
         )
     return "Креатив не принят. Проверьте файл и текст."
 
@@ -456,12 +456,12 @@ def _cabinet_reject_reason(detail: str) -> str:
     if detail == "ad_account_client_mismatch":
         return (
             "Этот кабинет закреплён за другим клиентом — деньги спишутся не с того "
-            "счёта. Выберите кабинет, закреплённый за клиентом брифа, либо общий."
+            "счёта. Выберите кабинет, закреплённый за клиентом этой анкеты, либо общий."
         )
     if detail == "advertiser_mismatch":
         return (
-            "Конечный рекламодатель кабинета не совпадает с клиентом брифа "
-            "(разошёлся ИНН). Выберите другой кабинет либо проверьте бриф."
+            "Конечный рекламодатель кабинета не совпадает с клиентом анкеты "
+            "(разошёлся ИНН). Выберите другой кабинет либо проверьте анкету."
         )
     return (
         "Рекламный кабинет недоступен: токен стёрт или кабинет удалён. "
@@ -1070,11 +1070,11 @@ _AGENCY_CABINET_ERRORS = {
     ),
     "tax_id_required": (
         "У клиента не указан ИНН — без него кабинет не завести. Дособерите ИНН "
-        "правкой брифа и повторите."
+        "правкой анкеты и повторите."
     ),
     "client_not_found": (
-        "Такого клиента не нашли — возможно, бриф изменился. Обновите карточку "
-        "брифа и попробуйте снова."
+        "Такого клиента не нашли — возможно, анкета изменилась. Обновите карточку "
+        "анкеты и попробуйте снова."
     ),
     "encryption_key_missing": (
         "Не получилось создать кабинет из-за технической настройки на сервере. "
@@ -1090,7 +1090,7 @@ _AGENCY_CABINET_ERRORS = {
     ),
     "vk_rejected_client_data": (
         "VK отклонил данные клиента при создании кабинета. Проверьте ФИО и ИНН "
-        "в брифе и попробуйте снова."
+        "в анкете и попробуйте снова."
     ),
     "vk_client_not_found": (
         "VK не нашёл только что созданного клиента. Попробуйте ещё раз через минуту."
@@ -1464,3 +1464,33 @@ async def set_operator_password(operator_telegram_id: int, password: str) -> Non
         raise WeakPassword(reason)
     if response.status_code >= 400:
         raise CoreUnavailable(f"core {response.status_code}")
+
+
+@dataclass(frozen=True, slots=True)
+class CampaignItem:
+    """Кампания в списке «Остановить» (`GET /admin/campaigns`)."""
+
+    id: int
+    client_name: str | None
+    status: str
+
+
+async def list_campaigns(operator_telegram_id: int) -> list[CampaignItem]:
+    """`GET /admin/campaigns`: кампании оператора, свежие первыми."""
+    url = f"{_base_url()}/api/v1/admin/campaigns"
+    try:
+        async with httpx.AsyncClient(
+            timeout=_TIMEOUT, cookies=_admin_auth_cookies(operator_telegram_id)
+        ) as client:
+            response = await client.get(url)
+            response.raise_for_status()
+    except (httpx.HTTPError, httpx.TransportError) as exc:
+        raise CoreUnavailable(str(exc)) from exc
+    return [
+        CampaignItem(
+            id=int(item["id"]),
+            client_name=item.get("client_name"),
+            status=str(item["status"]),
+        )
+        for item in response.json().get("items", [])
+    ]

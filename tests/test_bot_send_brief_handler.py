@@ -92,7 +92,7 @@ def _run_got_contact(
 
 def test_sent_via_telegram(monkeypatch: pytest.MonkeyPatch) -> None:
     message, state, captured = _run_got_contact(monkeypatch, _invite("sent", "telegram"))
-    assert message.answers == ["✅ Отправлено клиенту @ivanov через Telegram. Ожидаем бриф."]
+    assert message.answers == ["✅ Отправлено клиенту @ivanov через Telegram. Ждём анкету."]
     assert state.state is None
     # Отправителем инвайта уходит вызвавший оператор.
     assert captured["operator_telegram_id"] == _OPERATOR_ID
@@ -101,7 +101,7 @@ def test_sent_via_telegram(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_sent_via_email(monkeypatch: pytest.MonkeyPatch) -> None:
     message, _, _ = _run_got_contact(monkeypatch, _invite("sent", "email"), contact="ivan@mail.ru")
-    assert message.answers == ["✅ Отправлено клиенту ivan@mail.ru через email. Ожидаем бриф."]
+    assert message.answers == ["✅ Отправлено клиенту ivan@mail.ru через email. Ждём анкету."]
 
 
 def test_sent_manual_shows_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
