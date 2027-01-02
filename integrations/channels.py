@@ -33,9 +33,12 @@ class NoHealthyChannelError(RuntimeError):
 
 @dataclass(frozen=True)
 class ChannelConfig:
-    """Конфиг выбора канала (per-account). `forced` — ручной переключатель."""
+    """Конфиг выбора канала (per-account). `forced` — ручной переключатель.
 
-    default: Channel
+    Кампании по умолчанию всегда идут через VK API: kotbot включает только `forced`.
+    """
+
+    default: Channel = Channel.VK_API
     forced: Channel | None = None
 
 

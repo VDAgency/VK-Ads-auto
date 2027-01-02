@@ -24,7 +24,14 @@ from core.api.v1.cabinets import (
     list_cabinets_response,
     sync_cabinet_response,
 )
-from core.api.v1.campaigns import CampaignStopOut, stop_campaign_response
+from core.api.v1.campaigns import (
+    CampaignStartOut,
+    CampaignStartPreviewOut,
+    CampaignStopOut,
+    start_campaign_response,
+    start_preview_response,
+    stop_campaign_response,
+)
 from core.api.v1.stats import StatsSyncOut, sync_stats_response
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin)])
@@ -72,3 +79,21 @@ async def admin_stop_campaign(
 ) -> CampaignStopOut:
     """Остановить кампанию на площадке и зафиксировать статус `stopped`."""
     return await stop_campaign_response(session, campaign_id)
+
+
+@router.get("/campaigns/{campaign_id}/start-preview")
+async def admin_start_preview(
+    campaign_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> CampaignStartPreviewOut:
+    """Бюджет в день, срок и кабинет перед включением показов. Только чтение."""
+    return await start_preview_response(session, campaign_id)
+
+
+@router.post("/campaigns/{campaign_id}/start")
+async def admin_start_campaign(
+    campaign_id: int,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> CampaignStartOut:
+    """Включить показы кампании на площадке."""
+    return await start_campaign_response(session, campaign_id)

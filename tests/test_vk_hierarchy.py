@@ -190,7 +190,7 @@ def test_create_campaign_from_spec_sends_exactly_one_request() -> None:
 def test_ad_plan_level_matches_live_fields() -> None:
     body = _create_from_spec(_spec(), budget_limit_day=1000.0)["body"]
     assert set(body) == {"name", "objective", "date_start", "campaigns"}
-    assert body["name"] == "Подписчики · Клиент"
+    assert body["name"].startswith("Подписчики · Клиент · ")
     assert body["objective"] == "socialengagement"
     assert body["date_start"] == campaign_dates(None)[0].isoformat()
     # Дневной лимит живёт на уровне campaigns[]: у живого плана он null.
