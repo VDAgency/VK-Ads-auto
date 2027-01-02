@@ -39,7 +39,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from services.client_access import can_log_in
 from services.clients import display_name
 from services.creative_validate import MAX_IMAGE_BYTES, ImageCreative, validate_image
-from services.notifier import notify_operator
+from services.notifier import NotifyButton, notify_operator
 
 logger = logging.getLogger(__name__)
 
@@ -388,7 +388,8 @@ async def _notify(client: Client) -> None:
     _last_notice[key] = now
     await notify_operator(
         f"📎 Клиент «{display_name(client)}» загружает материалы для рекламы. "
-        "Они в карточке клиента, раздел «Материалы»."
+        "Они в карточке клиента, раздел «Материалы».",
+        [NotifyButton("👤 Открыть клиента", "client", client.id)],
     )
 
 

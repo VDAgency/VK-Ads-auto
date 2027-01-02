@@ -8,7 +8,8 @@
 рекламу одного клиента за деньги другого.
 
 Содержимое чата — данные. Из него берутся только ключи; остальное показывается
-оператору как текст. Коммит — на вызывающем.
+оператору как текст. Коммит — на вызывающем, кроме опроса: он сохраняет каждое сообщение
+отдельно. На время запросов к VK строк и транзакции не держим.
 """
 
 from __future__ import annotations
@@ -17,31 +18,38 @@ import json
 import logging
 import re
 import secrets
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from config.settings import Settings, get_settings
 from db.key_requests import (
     CANCELLED,
+    COMMUNITY_CHAT,
     DONE,
     DRAFT,
     OPEN_STATUSES,
     REVIEW,
     SENT,
+    UNFINISHED_STATUSES,
     create_key_request,
     delete_kotbot_chat,
+    exclusive,
     finish_key_request,
+    get_key_request,
     get_kotbot_chat,
+    list_cabinet_claims,
     list_completed_key_requests,
     list_open_key_requests,
     lock_key_request,
+    lock_open_key_requests,
     replace_kotbot_chat,
 )
 from db.models import KeyRequest, KotbotChat
-from db.repositories import get_brief, get_client
+from db.repositories import get_brief, get_client, list_ad_accounts
 from integrations.vk_community import fetch_own_community
 from integrations.vk_messages import (
+    ChatDocument,
     ChatMessage,
     Conversation,
     DocumentRefused,
@@ -83,6 +91,8 @@ logger = logging.getLogger(__name__)
 
 CHANNEL_MANUAL = "manual"
 CHANNEL_CHAT = "vk_chat"
+# Личная страница оператора через сервис kotbot, см. `services/kotbot_cabinets.py`.
+CHANNEL_PERSONAL = "vk_personal"
 
 REMIND_EVERY = timedelta(hours=24)
 _SHOW_DONE = timedelta(days=14)
@@ -90,7 +100,7 @@ _SHOW_DONE = timedelta(days=14)
 _MAX_WINDOWS = 5
 # Сколько раз пробуем разобрать сообщение, пока VK сбоит. Меньше пяти: каждая попытка
 # может выпустить токен, а больше пяти живых VK не даёт.
-_MAX_ATTEMPTS = 4
+MAX_ATTEMPTS = 4
 # Сколько пар проверяем из одного сообщения или файла.
 _MAX_PAIRS = 5
 _TEMPORARY_ACCESS = (
@@ -159,6 +169,7 @@ class KeyRequestView:
     client_id: int
     client_name: str | None
     cabinet_ref: str | None
+    cabinet_title: str | None
     status: str
     channel: str
     message_text: str
@@ -190,6 +201,26 @@ class PollReport:
     reminded: int = 0
     error: str | None = None
     notices: list[str] = field(default_factory=list)
+    # Клиенты автомата kotbot, чей кабинет подключён: после коммита зовём `on_connected`.
+    connected_clients: list[int] = field(default_factory=list)
+
+    def add(self, part: PollReport) -> None:
+        self.messages += part.messages
+        self.connected += part.connected
+        self.review += part.review
+        self.reminded += part.reminded
+        self.notices += part.notices
+        self.connected_clients += part.connected_clients
+
+
+def is_auto(row: KeyRequest | KeyRequestView) -> bool:
+    """Запрос завёл автомат kotbot: только он знает название кабинета."""
+    return row.cabinet_title is not None
+
+
+def has_auto_deadlines(row: KeyRequest) -> bool:
+    """Ждём ответа в личном чате: просьбу туда отправил автомат или сам оператор (У8)."""
+    return is_auto(row) and row.status == SENT and row.channel in (CHANNEL_PERSONAL, CHANNEL_MANUAL)
 
 
 def normalize_cabinet_ref(raw: str) -> str:
@@ -203,6 +234,11 @@ def normalize_cabinet_ref(raw: str) -> str:
     return ref
 
 
+def cabinet_key(cabinet_ref: str) -> str:
+    """Номер или логин кабинета без хвоста: по нему сравниваем записи разного вида."""
+    return cabinet_ref.lower().partition("@")[0].removeprefix("vkads_")
+
+
 def matches_cabinet(cabinet_ref: str | None, identity: VkIdentity) -> bool:
     """Тот ли это кабинет: сверяем номер VK или логин с указанным в запросе.
 
@@ -212,11 +248,36 @@ def matches_cabinet(cabinet_ref: str | None, identity: VkIdentity) -> bool:
     if not cabinet_ref:
         return False
     ref = cabinet_ref.lower()
-    number = ref.partition("@")[0].removeprefix("vkads_")
+    number = cabinet_key(ref)
     username = (identity.username or "").lower()
     return identity.external_id == number or bool(
         username and (username == ref or username.partition("@")[0] == ref)
     )
+
+
+async def other_owner(
+    session: AsyncSession, account_id: int, client_id: int | None, identity: VkIdentity
+) -> int | None:
+    """Другой клиент, чей это кабинет: по его запросам в любом состоянии или по привязке.
+
+    Снятый или неудачный запрос тоже считается: просьба по нему могла уйти, и ответ на
+    неё не должен достаться тому, кто ждёт ключей сейчас.
+    """
+    for claim in await list_cabinet_claims(session, account_id):
+        if claim.client_id != client_id and matches_cabinet(claim.cabinet_ref, identity):
+            return claim.client_id
+    for account in await list_ad_accounts(session, account_id):
+        if account.external_id == identity.external_id and account.client_id != client_id:
+            return account.client_id
+    return None
+
+
+async def _refuse_foreign(
+    session: AsyncSession, account_id: int, row: KeyRequest, identity: VkIdentity
+) -> None:
+    """Не брать в запрос ключи кабинета, который известен как чужой."""
+    if await other_owner(session, account_id, row.client_id, identity) is not None:
+        raise KeysRejected(REJECTED_OTHER_CLIENT)
 
 
 def compose_message(cabinet_ref: str) -> str:
@@ -228,14 +289,14 @@ def compose_message(cabinet_ref: str) -> str:
     )
 
 
-def _box(settings: Settings) -> SecretBox:
+def secret_box(settings: Settings) -> SecretBox:
     box = SecretBox(settings.vk_ads_secret_key.get_secret_value())
     if not box.configured:
         raise NotConfiguredError("VK_ADS_SECRET_KEY is empty")
     return box
 
 
-async def _client_name(session: AsyncSession, account_id: int, client_id: int) -> str | None:
+async def client_name_of(session: AsyncSession, account_id: int, client_id: int) -> str | None:
     client = await get_client(session, account_id, client_id)
     return client.full_name if client is not None else None
 
@@ -245,8 +306,9 @@ async def _view(session: AsyncSession, account_id: int, row: KeyRequest) -> KeyR
         id=row.id,
         brief_id=row.brief_id,
         client_id=row.client_id,
-        client_name=await _client_name(session, account_id, row.client_id),
+        client_name=await client_name_of(session, account_id, row.client_id),
         cabinet_ref=row.cabinet_ref,
+        cabinet_title=row.cabinet_title,
         status=row.status,
         channel=row.channel,
         message_text=row.message_text,
@@ -262,7 +324,17 @@ async def _view(session: AsyncSession, account_id: int, row: KeyRequest) -> KeyR
 async def _locked(
     session: AsyncSession, account_id: int, request_id: int, *statuses: str
 ) -> KeyRequest:
-    row = await lock_key_request(session, account_id, request_id)
+    return _checked(await lock_key_request(session, account_id, request_id), request_id, statuses)
+
+
+async def _peek(
+    session: AsyncSession, account_id: int, request_id: int, *statuses: str
+) -> KeyRequest:
+    """То же без блокировки: проверка до похода в VK, после него нужен `_locked`."""
+    return _checked(await get_key_request(session, account_id, request_id), request_id, statuses)
+
+
+def _checked(row: KeyRequest | None, request_id: int, statuses: Sequence[str]) -> KeyRequest:
     if row is None:
         raise KeyRequestNotFound(str(request_id))
     if row.status not in statuses:
@@ -281,9 +353,14 @@ async def create_request(
     brief = await get_brief(session, account_id, brief_id)
     if brief is None or brief.client_id is None:
         raise KeyRequestNotFound(str(brief_id))
-    for other in await list_open_key_requests(session, account_id):
-        if (other.cabinet_ref or "").lower() == ref.lower():
+    for other in await list_cabinet_claims(session, account_id):
+        if cabinet_key(other.cabinet_ref or "") != cabinet_key(ref):
+            continue
+        if other.status in UNFINISHED_STATUSES:
             raise DuplicateKeyRequest(str(other.id))
+        if is_auto(other) and other.client_id != brief.client_id:
+            # Этот номер выдал kotbot, а не вписал человек: кабинет точно того клиента.
+            raise KeysRejected(REJECTED_OTHER_CLIENT)
     chat = await get_kotbot_chat(session, account_id)
     row = await create_key_request(
         session,
@@ -314,18 +391,24 @@ async def list_requests(session: AsyncSession, account_id: int) -> list[KeyReque
 async def send_request(
     session: AsyncSession, account_id: int, request_id: int, *, settings: Settings | None = None
 ) -> KeyRequestView:
-    """Отправить запрос в чат. Уже отправленный повторно не шлём."""
-    box = _box(settings or get_settings())
-    # Чат блокируем раньше запроса — тем же порядком, что опрос, иначе взаимная блокировка.
-    chat = await get_kotbot_chat(session, account_id, lock=True)
+    """Отправить запрос в чат. Уже отправленный повторно не шлём.
+
+    Два нажатия сразу второго сообщения не создадут: `random_id` у запроса один.
+    """
+    box = secret_box(settings or get_settings())
+    row = await _peek(session, account_id, request_id, DRAFT, SENT)
+    if row.status == SENT:
+        return await _view(session, account_id, row)
+    chat = await get_kotbot_chat(session, account_id)
+    if chat is None or not chat.peer_id or not chat.token_encrypted:
+        raise ChatNotConnected("kotbot chat is not connected")
+    token, peer_id = box.decrypt(chat.token_encrypted), chat.peer_id
+    text, random_id = row.message_text, row.random_id
+    await session.commit()
+    cmid = await send_message(token, peer_id, text, random_id)
     row = await _locked(session, account_id, request_id, DRAFT, SENT)
     if row.status == SENT:
         return await _view(session, account_id, row)
-    if chat is None or not chat.peer_id or not chat.token_encrypted:
-        raise ChatNotConnected("kotbot chat is not connected")
-    cmid = await send_message(
-        box.decrypt(chat.token_encrypted), chat.peer_id, row.message_text, row.random_id
-    )
     row.channel = CHANNEL_CHAT
     row.sent_cmid = cmid or None
     _mark_sent(row)
@@ -444,7 +527,7 @@ async def _hold_for_review(
 ) -> None:
     """Номер не совпал: ключи храним зашифрованными до решения оператора."""
     keys = access.credentials
-    row.credentials_encrypted = _box(settings).encrypt(
+    row.credentials_encrypted = secret_box(settings).encrypt(
         json.dumps(
             {
                 "client_id": keys.client_id,
@@ -479,27 +562,35 @@ async def submit_credentials(
     `VkOAuthUnavailable`/`VkUnreachableError` (VK не ответил — попробовать позже).
     """
     cfg = settings or get_settings()
-    _box(cfg)
+    secret_box(cfg)
     found = parse_credentials(data, filename) if data is not None else parse_credentials_text(text)
     if not found:
         raise KeysNotFound("no credentials")
-    row = await _locked(session, account_id, request_id, *OPEN_STATUSES)
+    row = await _peek(session, account_id, request_id, *OPEN_STATUSES)
+    cabinet_ref = row.cabinet_ref
+    await session.commit()
 
     rejected: KeysRejected | None = None
-    other: _Access | None = None
+    chosen: _Access | None = None
     for credentials in list(dict.fromkeys(found))[:_MAX_PAIRS]:
         try:
             access = await _open_access(credentials)
         except KeysRejected as exc:
             rejected = exc
             continue
-        if matches_cabinet(row.cabinet_ref, access.identity):
-            await _connect(session, account_id, row, access, cfg)
-            return await _view(session, account_id, row)
-        other = other or access
-    if other is None:
+        if matches_cabinet(cabinet_ref, access.identity):
+            chosen = access
+            break
+        chosen = chosen or access
+    if chosen is None:
         raise rejected or KeysNotFound("no credentials")
-    await _hold_for_review(session, row, other, cfg)
+
+    row = await _locked(session, account_id, request_id, *OPEN_STATUSES)
+    if matches_cabinet(row.cabinet_ref, chosen.identity):
+        await _connect(session, account_id, row, chosen, cfg)
+    else:
+        await _refuse_foreign(session, account_id, row, chosen.identity)
+        await _hold_for_review(session, row, chosen, cfg)
     return await _view(session, account_id, row)
 
 
@@ -514,14 +605,20 @@ async def confirm_review(
     """Оператор подтвердил, что это кабинет нужного клиента, — подключаем.
 
     `external_id` — кабинет, который оператор видел на экране. Если с тех пор пришли
-    другие ключи, согласие на них не распространяется (`WrongStatus`).
+    другие ключи, согласие на них не распространяется (`WrongStatus`). Кабинет, известный
+    как чужой, подтвердить нельзя (`KeysRejected`).
     """
     cfg = settings or get_settings()
-    row = await _locked(session, account_id, request_id, REVIEW)
+    row = await _peek(session, account_id, request_id, REVIEW)
     if row.found_external_id != external_id:
         raise WrongStatus("another cabinet is under review")
-    keys = json.loads(_box(cfg).decrypt(row.credentials_encrypted or ""))
-    access = await _open_access(Credentials(**keys))
+    sealed = row.credentials_encrypted or ""
+    await session.commit()
+    access = await _open_access(Credentials(**json.loads(secret_box(cfg).decrypt(sealed))))
+    row = await _locked(session, account_id, request_id, REVIEW)
+    if row.credentials_encrypted != sealed:
+        raise WrongStatus("another cabinet is under review")
+    await _refuse_foreign(session, account_id, row, access.identity)
     if access.identity.external_id != row.found_external_id:
         # Подтверждали один кабинет, а ключи открыли другой — решение не действует.
         await _hold_for_review(session, row, access, cfg)
@@ -552,7 +649,7 @@ async def save_chat_token(
     Ключ проверяется до сохранения. Бросает `VkCommunityUnreachable` (ключ не
     подошёл) и `VkMessagesError` (нет права на сообщения).
     """
-    box = _box(settings or get_settings())
+    box = secret_box(settings or get_settings())
     token = token.strip()
     community = await fetch_own_community(token)
     conversations = await list_conversations(token)
@@ -570,14 +667,19 @@ async def choose_chat(
     session: AsyncSession, account_id: int, peer_id: int, *, settings: Settings | None = None
 ) -> ChatView:
     """Выбрать чат с kotbot. Прежняя переписка в нём не разбирается."""
-    box = _box(settings or get_settings())
-    chat = await get_kotbot_chat(session, account_id, lock=True)
+    box = secret_box(settings or get_settings())
+    chat = await get_kotbot_chat(session, account_id)
     if chat is None or not chat.token_encrypted:
         raise ChatNotConnected("community is not connected")
-    conversations = await list_conversations(box.decrypt(chat.token_encrypted))
+    sealed = chat.token_encrypted
+    await session.commit()
+    conversations = await list_conversations(box.decrypt(sealed))
     chosen = next((item for item in conversations if item.peer_id == peer_id), None)
     if chosen is None:
         raise ChatNotConnected("chat is not in the list")
+    chat = await get_kotbot_chat(session, account_id, lock=True)
+    if chat is None or chat.token_encrypted != sealed:
+        raise ChatNotConnected("community has been changed")
     chat.peer_id = chosen.peer_id
     chat.peer_title = chosen.title[:255]
     chat.last_seen_cmid = chosen.last_cmid
@@ -604,30 +706,37 @@ async def disconnect_chat(session: AsyncSession, account_id: int) -> None:
 
 
 def _pick_request(
-    rows: Sequence[KeyRequest], identity: VkIdentity, reply_cmid: int | None
+    rows: Sequence[KeyRequest],
+    identity: VkIdentity,
+    reply_cmid: int | None,
+    channels: Sequence[str],
 ) -> tuple[KeyRequest | None, bool]:
     """Чьи это ключи → (запрос, совпал ли номер кабинета).
 
     Без совпадения номера запрос только предполагаем — по ответу на наше сообщение
-    или потому, что ждём ровно один, — и решение остаётся за оператором.
+    или потому, что ждём ровно один, — и решение остаётся за оператором. Ответ на любое
+    другое сообщение к единственному ожидающему не относим. `channels` —
+    запросы, ответ на которые может прийти в этот чат.
     """
     for row in rows:
         if matches_cabinet(row.cabinet_ref, identity):
             return row, True
-    waiting = [row for row in rows if row.status == SENT]
+    waiting = [row for row in rows if row.status == SENT and row.channel in channels]
     for row in waiting:
         if reply_cmid is not None and row.sent_cmid == reply_cmid:
             return row, False
-    return (waiting[0], False) if len(waiting) == 1 else (None, False)
+    return (waiting[0], False) if reply_cmid is None and len(waiting) == 1 else (None, False)
 
 
-async def _read_message(message: ChatMessage) -> tuple[list[Credentials], list[str]]:
+async def read_message(
+    message: ChatMessage, download: Callable[[ChatDocument], Awaitable[bytes]]
+) -> tuple[list[Credentials], list[str]]:
     """Ключи из текста и файлов сообщения + названия файлов, которые не прочитались."""
     found = parse_credentials_text(message.text)
     unread: list[str] = []
     for document in message.documents:
         try:
-            data = await download_document(document.url, MAX_FILE_BYTES)
+            data = await download(document)
             keys = parse_credentials(data, document.title)
         except (DocumentRefused, UnsupportedKeyFile) as exc:
             logger.info("chat file skipped: %s", exc)
@@ -639,7 +748,11 @@ async def _read_message(message: ChatMessage) -> tuple[list[Credentials], list[s
     return found, unread
 
 
-def _quote_notice(message: ChatMessage, unread: Sequence[str]) -> str | None:
+async def _download_from_vk(document: ChatDocument) -> bytes:
+    return await download_document(document.url, MAX_FILE_BYTES)
+
+
+def quote_notice(message: ChatMessage, unread: Sequence[str]) -> str | None:
     """Ответ без ключей — показать оператору: возможно, kotbot что-то уточняет."""
     text = redact_secrets(message.text).strip()[:_QUOTE_LIMIT]
     if not text and not unread:
@@ -661,19 +774,32 @@ async def _assign_access(
     rows: Sequence[KeyRequest],
     access: _Access,
     reply_cmid: int | None,
+    channels: Sequence[str],
     report: PollReport,
     settings: Settings,
 ) -> KeyRequest | None:
     """Отдать открытый кабинет запросу. Возвращает запрос, который больше не свободен."""
-    row, exact = _pick_request(rows, access.identity, reply_cmid)
+    row, exact = _pick_request(rows, access.identity, reply_cmid, channels)
     label = f"«{access.identity.title}» (№ {access.identity.external_id})"
+    if not exact:
+        owner = await other_owner(
+            session, account_id, row.client_id if row is not None else None, access.identity
+        )
+        if owner is not None:
+            name = await client_name_of(session, account_id, owner) or "без имени"
+            report.notices.append(
+                f"⚠️ kotbot прислал ключи от кабинета {label}. Это кабинет клиента «{name}», "
+                "открытого запроса по нему сейчас нет. Ничего не подключено. Если кабинет нужен, "
+                "начните подключение этого клиента заново и пришлите ключи через /keys."
+            )
+            return None
     if row is None:
         report.notices.append(
             f"⚠️ kotbot прислал ключи от кабинета {label}, но непонятно, к какому запросу "
             "они относятся. Ничего не подключено. Откройте /keys и пришлите файл в нужный."
         )
         return None
-    client = await _client_name(session, account_id, row.client_id) or "без имени"
+    client = await client_name_of(session, account_id, row.client_id) or "без имени"
     if not exact:
         await _hold_for_review(session, row, access, settings)
         report.review += 1
@@ -692,36 +818,28 @@ async def _assign_access(
         )
         return None
     report.connected += 1
+    if is_auto(row):
+        # Об этом кабинете оператору сообщает `on_connected`, здесь только предупреждение.
+        report.connected_clients.append(row.client_id)
+        if row.last_error:
+            report.notices.append(f"⚠️ Кабинет {label} клиента «{client}». {row.last_error}")
+        return row
     balance = f" Баланс: {view.balance_rub} ₽." if view.balance_rub else ""
     warning = f"\n⚠️ {row.last_error}" if row.last_error else ""
+    ready = (
+        f"\nМожно запускать: откройте /keys, проверьте бриф №{row.brief_id} и загрузите креатив."
+        if row.brief_id is not None
+        else ""
+    )
     report.notices.append(
-        f"🔑 Кабинет {label} клиента «{client}»: ключи получены, кабинет подключён.{balance}\n"
-        f"Можно запускать: откройте /keys, проверьте бриф №{row.brief_id} и загрузите креатив."
-        f"{warning}"
+        f"🔑 Кабинет {label} клиента «{client}»: ключи получены, кабинет подключён.{balance}"
+        f"{ready}{warning}"
     )
     return row
 
 
-async def _process_message(
-    session: AsyncSession,
-    account_id: int,
-    message: ChatMessage,
-    settings: Settings,
-) -> PollReport:
-    """Разобрать одно сообщение чата."""
-    report = PollReport(messages=1)
-    rows = await list_open_key_requests(session, account_id, lock=True)
-    if message.outgoing or not rows:
-        return report
-    found, unread = await _read_message(message)
-    if not found:
-        waiting = any(row.status != DRAFT for row in rows)
-        notice = _quote_notice(message, unread) if waiting else None
-        report.notices = [notice] if notice else []
-        return report
-
-    # Сначала открываем всё, потом раздаём: иначе чужая пара, стоящая в сообщении
-    # первой, заняла бы запрос раньше подходящей. Один кабинет обрабатываем один раз.
+async def open_found(found: Sequence[Credentials], report: PollReport) -> dict[str, _Access]:
+    """Проверить ключи из сообщения в VK: `номер кабинета → доступ`. Базу не трогает."""
     opened: dict[str, _Access] = {}
     for credentials in list(dict.fromkeys(found))[:_MAX_PAIRS]:
         try:
@@ -733,14 +851,147 @@ async def _process_message(
             )
             continue
         opened.setdefault(access.identity.external_id, access)
+    return opened
+
+
+async def assign_opened(
+    session: AsyncSession,
+    account_id: int,
+    rows: Sequence[KeyRequest],
+    opened: Mapping[str, _Access],
+    reply_cmid: int | None,
+    channels: Sequence[str],
+    report: PollReport,
+    settings: Settings,
+) -> None:
+    """Раздать открытые кабинеты запросам. `rows` — открытые запросы под блокировкой."""
+    # Раздаём, когда открыто всё: иначе чужая пара, стоящая в сообщении первой, заняла бы
+    # запрос раньше подходящей. Один кабинет обрабатываем один раз.
     for access in sorted(
-        opened.values(), key=lambda item: not _pick_request(rows, item.identity, None)[1]
+        opened.values(), key=lambda item: not _pick_request(rows, item.identity, None, channels)[1]
     ):
         used = await _assign_access(
-            session, account_id, rows, access, message.reply_cmid, report, settings
+            session, account_id, rows, access, reply_cmid, channels, report, settings
         )
         rows = [row for row in rows if row is not used]
+
+
+@dataclass(frozen=True, slots=True)
+class ChatSource:
+    """Чат, который разбирает опрос: чат сообщества или личный чат через сервис kotbot."""
+
+    kind: str
+    peer_id: int
+    token_encrypted: str | None
+    channels: Sequence[str]
+    download: Callable[[ChatDocument], Awaitable[bytes]]
+    # Сбой, после которого сообщение стоит разобрать ещё раз.
+    temporary: tuple[type[Exception], ...]
+    # Сбой всего чата: сообщение ни при чём, попытку не считаем.
+    fatal: tuple[type[Exception], ...] = ()
+    # Запросы, ради которых читаем чат.
+    relevant: Callable[[KeyRequest], bool] = lambda row: True
+
+    async def lock_chat(self, session: AsyncSession, account_id: int) -> KotbotChat | None:
+        """Строка чата под блокировкой; `None`: чат отключили или выбрали другой."""
+        chat = await get_kotbot_chat(session, account_id, lock=True, kind=self.kind)
+        same = chat is not None and (chat.peer_id, chat.token_encrypted) == (
+            self.peer_id,
+            self.token_encrypted,
+        )
+        return chat if same else None
+
+
+async def _process_message(
+    session: AsyncSession,
+    account_id: int,
+    message: ChatMessage,
+    source: ChatSource,
+    settings: Settings,
+) -> PollReport | None:
+    """Разобрать одно сообщение. Файлы и VK читаем до того, как занять строки."""
+    report = PollReport(messages=1)
+    waiting = [
+        row.status
+        for row in await list_open_key_requests(session, account_id)
+        if source.relevant(row)
+    ]
+    await session.commit()
+    opened: dict[str, _Access] = {}
+    if waiting and not message.outgoing:
+        found, unread = await read_message(message, source.download)
+        opened = await open_found(found, report)
+        if not found and any(status != DRAFT for status in waiting):
+            notice = quote_notice(message, unread)
+            report.notices += [notice] if notice else []
+    chat = await source.lock_chat(session, account_id)
+    if chat is None:
+        return None
+    if opened:
+        # Перечитываем: пока шли вызовы, запрос могли снять или закрыть.
+        rows = await lock_open_key_requests(session, account_id)
+        if any(source.relevant(row) for row in rows):
+            await assign_opened(
+                session,
+                account_id,
+                rows,
+                opened,
+                message.reply_cmid,
+                source.channels,
+                report,
+                settings,
+            )
+    chat.last_seen_cmid = message.cmid
+    chat.stuck_polls = 0
     return report
+
+
+async def take_message(
+    session: AsyncSession,
+    account_id: int,
+    message: ChatMessage,
+    source: ChatSource,
+    settings: Settings,
+) -> PollReport | None:
+    """Разобрать сообщение, сдвинуть курсор и сохранить. `None`: чат уже другой.
+
+    Временный сбой пробрасывается, пока не кончились попытки; курсор при этом на месте.
+    """
+    try:
+        report = await _process_message(session, account_id, message, source, settings)
+        await session.commit()
+        return report
+    except source.fatal:
+        await session.rollback()
+        raise
+    except source.temporary:
+        await session.rollback()
+        chat = await source.lock_chat(session, account_id)
+        if chat is None:
+            await session.rollback()
+            return None
+        if chat.stuck_polls + 1 < MAX_ATTEMPTS:
+            chat.stuck_polls += 1
+            await session.commit()
+            raise
+        logger.warning("chat message %s skipped after retries", message.cmid)
+        notice = (
+            "⚠️ kotbot прислал сообщение, но проверить его несколько раз не получилось. "
+            "Откройте чат и, если там ключи, пришлите их через /keys."
+        )
+    except Exception:  # noqa: BLE001 — одно сообщение не должно остановить опрос навсегда
+        await session.rollback()
+        logger.exception("cannot process chat message %s", message.cmid)
+        notice = (
+            "⚠️ Не получилось разобрать сообщение kotbot. Откройте чат и, если там ключи, "
+            "пришлите их через /keys."
+        )
+        chat = await source.lock_chat(session, account_id)
+    if chat is not None:
+        chat.last_seen_cmid = message.cmid
+        chat.stuck_polls = 0
+    await session.commit()
+    return PollReport(messages=1, notices=[notice])
 
 
 async def _poll_chat(
@@ -751,76 +1002,71 @@ async def _poll_chat(
     Опрашиваем и без открытых запросов: иначе к следующему накопилась бы посторонняя
     переписка, и она сошла бы за ответ.
     """
-    chat = await get_kotbot_chat(session, account_id, lock=True)
-    if chat is None or not chat.peer_id or not chat.token_encrypted:
-        return
-    token = _box(settings).decrypt(chat.token_encrypted)
-    peer_id, cursor = chat.peer_id, chat.last_seen_cmid
-    try:
-        for _ in range(_MAX_WINDOWS):
-            batch = await fetch_messages_after(token, peer_id, cursor)
-            if not batch:
-                break
-            for message in batch:
-                try:
-                    async with session.begin_nested():
-                        part = await _process_message(session, account_id, message, settings)
-                except (VkMessagesUnavailable, VkOAuthUnavailable, VkUnreachableError):
-                    chat.stuck_polls += 1
-                    if chat.stuck_polls < _MAX_ATTEMPTS:
-                        raise
-                    logger.warning("chat message %s skipped after retries", message.cmid)
-                    part = PollReport(
-                        messages=1,
-                        notices=[
-                            "⚠️ kotbot прислал сообщение, но VK несколько раз не дал его проверить. "
-                            "Откройте чат и, если там ключи, пришлите их через /keys."
-                        ],
-                    )
-                except Exception:  # noqa: BLE001 — одно сообщение не должно остановить опрос навсегда
-                    logger.exception("cannot process chat message %s", message.cmid)
-                    part = PollReport(
-                        messages=1,
-                        notices=[
-                            "⚠️ Не получилось разобрать сообщение kotbot. Откройте чат и, если там "
-                            "ключи, пришлите их через /keys."
-                        ],
-                    )
-                cursor = message.cmid
-                chat.last_seen_cmid = cursor
-                chat.stuck_polls = 0
-                report.messages += part.messages
-                report.connected += part.connected
-                report.review += part.review
-                report.notices += part.notices
-        chat.last_error = None
-    except (VkMessagesUnavailable, VkOAuthUnavailable, VkUnreachableError) as exc:
-        logger.warning("key requests poll postponed: %s", type(exc).__name__)
-        report.error = "vk_unavailable"
-    except VkMessagesRejected as exc:
-        report.error = "chat_rejected"
-        if chat.last_error is None:
-            report.notices.append(
-                f"⚠️ Чат с kotbot больше не читается (код VK {exc.code}): возможно, ключ сообщества "
-                "отозван или бот удалён из беседы. Подключите чат заново в /keys."
-            )
-        chat.last_error = str(exc)[:255]
-    await session.flush()
+    async with exclusive(session, f"community_poll:{account_id}") as free:
+        if not free:
+            report.error = "busy"
+            return
+        chat = await get_kotbot_chat(session, account_id)
+        if chat is None or not chat.peer_id or not chat.token_encrypted:
+            return
+        token = secret_box(settings).decrypt(chat.token_encrypted)
+        cursor = chat.last_seen_cmid
+        source = ChatSource(
+            kind=COMMUNITY_CHAT,
+            peer_id=chat.peer_id,
+            token_encrypted=chat.token_encrypted,
+            channels=(CHANNEL_MANUAL, CHANNEL_CHAT),
+            download=_download_from_vk,
+            temporary=(VkMessagesUnavailable, VkOAuthUnavailable, VkUnreachableError),
+        )
+        await session.commit()
+        problem: str | None = None
+        try:
+            for _ in range(_MAX_WINDOWS):
+                batch = await fetch_messages_after(token, source.peer_id, cursor)
+                if not batch:
+                    break
+                for message in batch:
+                    part = await take_message(session, account_id, message, source, settings)
+                    if part is None:
+                        return
+                    cursor = message.cmid
+                    report.add(part)
+        except source.temporary as exc:
+            logger.warning("key requests poll postponed: %s", type(exc).__name__)
+            report.error = "vk_unavailable"
+            return
+        except VkMessagesRejected as exc:
+            report.error = "chat_rejected"
+            problem = str(exc)[:255]
+            code = exc.code
+        current = await source.lock_chat(session, account_id)
+        if current is not None:
+            if problem is not None and current.last_error is None:
+                report.notices.append(
+                    f"⚠️ Чат с kotbot больше не читается (код VK {code}): возможно, ключ "
+                    "сообщества отозван или бот удалён из беседы. Подключите чат заново в /keys."
+                )
+            current.last_error = problem
+        await session.commit()
 
 
-def _aware(value: datetime) -> datetime:
+def aware(value: datetime) -> datetime:
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
 
 
 async def _remind(
-    session: AsyncSession, account_id: int, report: PollReport, now: datetime
+    session: AsyncSession, account_id: int, report: PollReport, now: datetime, settings: Settings
 ) -> None:
     """Напомнить о запросах без ответа дольше суток — в обоих режимах."""
-    for row in await list_open_key_requests(session, account_id, lock=True):
+    for row in await lock_open_key_requests(session, account_id):
         since = row.last_reminded_at or row.sent_at
-        if row.status == DRAFT or since is None or now - _aware(since) < REMIND_EVERY:
+        if row.status == DRAFT or since is None or now - aware(since) < REMIND_EVERY:
             continue
-        client = await _client_name(session, account_id, row.client_id) or "без имени"
+        if settings.kotbot_auto_enabled and has_auto_deadlines(row):
+            # У автомата свои сроки: 30 минут и 2 часа (`services/kotbot_cabinets.py`).
+            continue
+        client = await client_name_of(session, account_id, row.client_id) or "без имени"
         if row.status == REVIEW:
             text = f"❓ Ключи для клиента «{client}» ждут вашего решения в /keys."
         else:
@@ -841,7 +1087,10 @@ async def poll(
     now: datetime | None = None,
     settings: Settings | None = None,
 ) -> PollReport:
-    """Проверить чат и сроки. Вызывается по расписанию (n8n, раз в 10 минут)."""
+    """Проверить чат сообщества и сроки. Личный чат разбирает `kotbot_cabinets.poll`.
+
+    Коммитит сам. `notices` отправляет вызывающий.
+    """
     cfg = settings or get_settings()
     report = PollReport()
     try:
@@ -850,7 +1099,8 @@ async def poll(
         # Ключ шифрования не задан или сменился. Напоминания от него не зависят.
         logger.error("key requests poll: cannot decrypt the community token")
         report.error = "encryption_key_missing"
-    await _remind(session, account_id, report, now or datetime.now(UTC))
+    await _remind(session, account_id, report, now or datetime.now(UTC), cfg)
+    await session.commit()
     return report
 
 
