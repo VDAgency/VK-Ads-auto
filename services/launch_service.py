@@ -507,12 +507,8 @@ async def _check_no_active_campaign(
 
 
 async def _resolve_brief_object(
-    session: AsyncSession,
-    account_id: int,
-    brief: Brief,
-    parsed: ParsedBrief,
-    resolve_object: ObjectResolver,
-) -> ParsedBrief:
+    brief: Brief, parsed: ParsedBrief, resolve_object: ObjectResolver
+) -> tuple[ParsedBrief, ResolvedVkObject | None]:
     """Подставить числовой адрес объекта вместо короткого, если он уже сохранён
     в брифе или его удаётся узнать у ВК прямо сейчас (spec §D).
 
@@ -523,25 +519,25 @@ async def _resolve_brief_object(
     `object_resolved_kind`, заполненные предыдущим успешным запуском. Неудача
     резолва (сеть, таймаут, нет маркера) не кэшируется и не меняет `parsed` —
     запуск идёт со старой подсказкой брифа, как раньше.
+
+    Второе значение — что сохранить в брифе (`None` — нечего). Сохраняет вызывающий,
+    уже под `lock_brief_for_launch`: запись здесь заняла бы бриф раньше клиента, и
+    запуск с объединением клиентов ждали бы друг друга.
     """
     if brief.object_numeric_id is not None and brief.object_resolved_kind is not None:
         cached = ResolvedVkObject(
             numeric_id=brief.object_numeric_id,
             kind=brief.object_resolved_kind,  # type: ignore[arg-type]
         )
-        return replace(parsed, object_url=cached.canonical_url)
+        return replace(parsed, object_url=cached.canonical_url), None
 
     if parsed.target_type not in _OBJECT_RESOLVABLE_TARGET_TYPES:
-        return parsed
+        return parsed, None
 
     resolved = await resolve_object(parsed.object_url)
     if resolved is None:
-        return parsed
-
-    await save_brief_object_resolution(
-        session, account_id, brief.id, resolved.numeric_id, resolved.kind, datetime.now(UTC)
-    )
-    return replace(parsed, object_url=resolved.canonical_url)
+        return parsed, None
+    return replace(parsed, object_url=resolved.canonical_url), resolved
 
 
 def _check_daily_budget_meets_minimum(spec: CampaignSpec) -> None:
@@ -1069,7 +1065,7 @@ async def launch_from_creative(
     # заблокированной (`FOR UPDATE`) значит блокировать конкурентный запуск по этому
     # брифу на всё время сетевого похода. Блокировка нужна только проверке активной
     # кампании и созданию новой — резолв на них не влияет.
-    parsed = await _resolve_brief_object(session, account_id, brief, parsed, resolve_object)
+    parsed, resolved = await _resolve_brief_object(brief, parsed, resolve_object)
 
     # Блокировка строки брифа (no-op на SQLite) держит проверку и создание кампании
     # в одной транзакции: два одновременных запуска по одному брифу не должны оба
@@ -1077,6 +1073,10 @@ async def launch_from_creative(
     # бриф удалили вместе с клиентом, пока шла подготовка.
     if await lock_brief_for_launch(session, account_id, brief_id) is None:
         raise BriefNotFoundError(str(brief_id))
+    if resolved is not None:
+        await save_brief_object_resolution(
+            session, account_id, brief_id, resolved.numeric_id, resolved.kind, datetime.now(UTC)
+        )
     await _check_no_active_campaign(session, account_id, brief_id, allow_relaunch=allow_relaunch)
 
     try:

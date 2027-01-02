@@ -11,12 +11,19 @@ from collections.abc import Awaitable, Callable
 
 import pytest
 from db.base import Base
+from db.clients import lock_client
 from db.models import Account, AdAccount, Brief, Campaign, Client
 from db.repositories import lock_brief_for_launch
+from integrations.vk_object import ResolvedVkObject
 from services.clients import merge_clients
-from services.launch_service import CampaignStartError, start_campaign, stop_campaign
+from services.launch_service import (
+    CampaignStartError,
+    launch_from_creative,
+    start_campaign,
+    stop_campaign,
+)
 from services.stats_sync import sync_campaign_stats
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
@@ -292,5 +299,48 @@ def test_launch_waiting_for_a_merge_sees_the_new_owner() -> None:
             assert not launch.done()
             await merging.commit()
         assert await launch == 1
+
+    _run(scenario)
+
+
+def test_launch_by_short_address_does_not_clash_with_a_merge() -> None:
+    """Номер объекта пишется в анкету, только когда запуск уже занял клиента."""
+
+    async def resolve(_url: str) -> ResolvedVkObject:
+        return ResolvedVkObject(numeric_id=77, kind="personal")
+
+    async def scenario(maker: Maker) -> None:
+        async with maker() as session:
+            await _account(session, client_id=1)
+            await session.commit()
+
+        async def launch() -> None:
+            async with maker() as session:
+                await launch_from_creative(
+                    session,
+                    1,
+                    1,
+                    "photo",
+                    "x.jpg",
+                    None,
+                    None,
+                    settings=_settings(),
+                    resolve_object=resolve,
+                )
+                await session.commit()
+
+        async with maker() as merging:
+            # Объединение уже держит клиента и вот-вот займёт его анкету.
+            await lock_client(merging, 1, 1)
+            launching = asyncio.create_task(launch())
+            await asyncio.sleep(1)
+            assert not launching.done()
+            await merging.execute(update(Brief).where(Brief.id == 1).values(status="new"))
+            await merging.commit()
+        await launching
+        async with maker() as session:
+            brief = await session.get(Brief, 1)
+            assert brief is not None and brief.object_numeric_id == 77
+            assert (await session.execute(select(Campaign.client_id))).scalar_one() == 1
 
     _run(scenario)
