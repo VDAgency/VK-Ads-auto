@@ -72,6 +72,12 @@ class ConnectionRequest:
     cabinet_title: str | None
     sent_at: datetime | None
     last_error: str | None
+    channel: str
+    message_text: str
+    found_external_id: str | None
+    found_title: str | None
+    warned_at: datetime | None
+    repeated_at: datetime | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -176,6 +182,12 @@ def _request_view(row: KeyRequest) -> ConnectionRequest:
         cabinet_title=row.cabinet_title,
         sent_at=row.sent_at,
         last_error=row.last_error,
+        channel=row.channel,
+        message_text=row.message_text,
+        found_external_id=row.found_external_id,
+        found_title=row.found_title,
+        warned_at=row.warned_at,
+        repeated_at=row.repeated_at,
     )
 
 

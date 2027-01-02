@@ -12,6 +12,8 @@ from bot.api_client import CoreUnavailable, _base_url
 
 # Ядро по пути ходит в VK с одним повтором — обычных секунд может не хватить.
 _TIMEOUT = httpx.Timeout(120.0)
+# Опрос личного чата открывает браузер, а у каждого файла своё скачивание.
+_POLL_TIMEOUT = httpx.Timeout(900.0)
 
 _REASONS = {
     "not_found": "Запрос не найден — откройте список заново: /keys.",
@@ -61,9 +63,9 @@ class KeyRequestRefused(RuntimeError):
 @dataclass(frozen=True, slots=True)
 class KeyRequestItem:
     id: int
-    brief_id: int
+    brief_id: int | None
     client_name: str | None
-    cabinet_ref: str
+    cabinet_ref: str | None
     status: str
     channel: str
     message_text: str
@@ -80,10 +82,16 @@ class ChatItem:
     last_error: str | None
 
 
-async def _request(method: str, path: str = "", json: dict[str, Any] | None = None) -> Any:
+async def _request(
+    method: str,
+    path: str = "",
+    json: dict[str, Any] | None = None,
+    *,
+    request_timeout: httpx.Timeout = _TIMEOUT,
+) -> Any:
     url = f"{_base_url()}/api/v1/key-requests{path}"
     try:
-        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+        async with httpx.AsyncClient(timeout=request_timeout) as client:
             response = await client.request(method, url, json=json)
     except httpx.HTTPError as exc:
         raise CoreUnavailable(type(exc).__name__) from exc
@@ -103,9 +111,10 @@ async def _request(method: str, path: str = "", json: dict[str, Any] | None = No
 def _item(data: dict[str, Any]) -> KeyRequestItem:
     return KeyRequestItem(
         id=int(data["id"]),
-        brief_id=int(data["brief_id"]),
+        # Запрос автомата kotbot живёт без анкеты, а до создания кабинета и без номера.
+        brief_id=data.get("brief_id"),
         client_name=data.get("client_name"),
-        cabinet_ref=str(data["cabinet_ref"]),
+        cabinet_ref=data.get("cabinet_ref"),
         status=str(data["status"]),
         channel=str(data["channel"]),
         message_text=str(data["message_text"]),
@@ -148,6 +157,13 @@ async def submit(
     if data is not None:
         payload = {"file_b64": base64.b64encode(data).decode(), "filename": filename[:255]}
     return _item(await _request("POST", f"/{request_id}/credentials", json=payload))
+
+
+async def poll() -> str | None:
+    """Проверить ответы kotbot. Возвращает код ошибки опроса, `None` — всё в порядке."""
+    data = await _request("POST", "/poll", request_timeout=_POLL_TIMEOUT)
+    error = data.get("error")
+    return str(error) if error else None
 
 
 async def connect_chat(token: str) -> list[tuple[int, str]]:

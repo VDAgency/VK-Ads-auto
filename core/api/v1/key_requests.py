@@ -21,6 +21,7 @@ from integrations.vk_messages import VkMessagesRejected, VkMessagesUnavailable
 from integrations.vk_oauth import VkOAuthUnavailable
 from pydantic import BaseModel, ConfigDict, Field
 from services import key_requests as service
+from services import kotbot_cabinets
 from services.key_file_parser import MAX_FILE_BYTES, UnsupportedKeyFile
 from services.notifier import notify_operator
 from services.secret_box import InvalidToken, NotConfiguredError
@@ -69,6 +70,7 @@ class KeyRequestOut(BaseModel):
     client_id: int
     client_name: str | None
     cabinet_ref: str | None
+    cabinet_title: str | None
     status: str
     channel: str
     message_text: str
@@ -175,12 +177,15 @@ async def create_key_request(payload: KeyRequestIn, session: Session) -> KeyRequ
 
 @router.post("/poll")
 async def poll_key_requests(session: Session) -> PollOut:
-    """Проверить чат и сроки (n8n, раз в 10 минут); уведомления — после коммита."""
+    """Проверить чаты и сроки: бот раз в 2 минуты, n8n про запас."""
     with _http_errors():
         report = await service.poll(session, DEFAULT_ACCOUNT_ID)
-    await session.commit()
     for notice in report.notices:
         await notify_operator(notice)
+    await kotbot_cabinets.announce_connected(session, DEFAULT_ACCOUNT_ID, report.connected_clients)
+    personal = await kotbot_cabinets.poll(session, DEFAULT_ACCOUNT_ID)
+    report.add(personal)
+    report.error = report.error or personal.error
     return PollOut(
         messages=report.messages,
         connected=report.connected,
@@ -255,6 +260,7 @@ async def submit_key_request_credentials(
             filename=payload.filename,
         )
     await session.commit()
+    await kotbot_cabinets.announce_done(session, DEFAULT_ACCOUNT_ID, view)
     return KeyRequestOut.model_validate(view)
 
 
@@ -268,6 +274,7 @@ async def confirm_key_request(
             session, DEFAULT_ACCOUNT_ID, request_id, payload.external_id
         )
     await session.commit()
+    await kotbot_cabinets.announce_done(session, DEFAULT_ACCOUNT_ID, view)
     return KeyRequestOut.model_validate(view)
 
 

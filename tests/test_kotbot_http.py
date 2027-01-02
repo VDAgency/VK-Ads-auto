@@ -18,6 +18,7 @@ from integrations.adapter import PlatformAdapter
 from integrations.kotbot_http import (
     KotbotAdapter,
     KotbotFlowFailed,
+    KotbotNotStarted,
     KotbotReauthRequired,
     KotbotRequestError,
 )
@@ -373,3 +374,35 @@ def test_non_object_body_raises_request_error() -> None:
 
 def test_adapter_is_platform_adapter() -> None:
     assert isinstance(_adapter(), PlatformAdapter)
+
+
+@pytest.mark.parametrize(
+    ("reply", "not_started"),
+    [
+        (httpx.ConnectError("x"), True),
+        (httpx.ConnectTimeout("x"), True),
+        (httpx.Response(422, json={"detail": "x"}), True),
+        (httpx.Response(503, json={"detail": "auto_disabled"}), True),
+        (httpx.ReadTimeout("x"), False),
+        (httpx.RemoteProtocolError("x"), False),
+        (httpx.Response(500, text="x"), False),
+        (httpx.Response(200, text="x"), False),
+    ],
+)
+def test_only_a_certain_refusal_means_not_started(
+    reply: httpx.Response | Exception, not_started: bool
+) -> None:
+    """Обрыв после отправки запроса: сообщение в чат могло уйти."""
+
+    async def scenario() -> None:
+        with respx.mock() as router:
+            route = router.post(f"{_URL}/vk-chat/messages")
+            if isinstance(reply, Exception):
+                route.mock(side_effect=reply)
+            else:
+                route.mock(return_value=reply)
+            await _adapter().send_chat_message(1, "текст")
+
+    with pytest.raises(KotbotRequestError) as exc:
+        asyncio.run(scenario())
+    assert isinstance(exc.value, KotbotNotStarted) is not_started

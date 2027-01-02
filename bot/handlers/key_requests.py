@@ -71,9 +71,9 @@ def _button(text: str, data: str) -> InlineKeyboardButton:
 def _request_keyboard(item: KeyRequestItem) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
     if item.status == "done":
-        return InlineKeyboardMarkup(
-            inline_keyboard=[[_button("📄 Открыть анкету и запустить", f"brief:{item.brief_id}")]]
-        )
+        if item.brief_id is not None:
+            rows.append([_button("📄 Открыть анкету и запустить", f"brief:{item.brief_id}")])
+        return InlineKeyboardMarkup(inline_keyboard=rows)
     if item.status == "draft":
         if item.channel == "vk_chat":
             rows.append([_button("📨 Отправить в чат kotbot", f"keys:send:{item.id}")])
@@ -92,9 +92,10 @@ def _request_keyboard(item: KeyRequestItem) -> InlineKeyboardMarkup:
 
 
 def _render_request(item: KeyRequestItem) -> str:
+    brief = f" · анкета №{item.brief_id}" if item.brief_id is not None else ""
     lines = [
-        f"🔑 <b>Ключи кабинета {escape(item.cabinet_ref)}</b>",
-        f"Клиент: {escape(item.client_name or 'без имени')} · анкета №{item.brief_id}",
+        f"🔑 <b>Ключи кабинета {escape(item.cabinet_ref or 'без номера')}</b>",
+        f"Клиент: {escape(item.client_name or 'без имени')}{brief}",
         f"Состояние: {_STATUS.get(item.status, item.status)}",
     ]
     if item.status == "draft":
@@ -105,7 +106,8 @@ def _render_request(item: KeyRequestItem) -> str:
         )
         lines += ["", hint, f"<code>{escape(item.message_text)}</code>"]
     elif item.status == "sent":
-        lines += ["", "Если ответа не будет сутки, напомню."]
+        silence = "30 минут" if item.channel == "vk_personal" else "сутки"
+        lines += ["", f"Если ответа не будет {silence}, напомню."]
     elif item.status == "review":
         lines += [
             "",
@@ -137,8 +139,8 @@ def _render_list(items: list[KeyRequestItem], chat: ChatItem | None) -> str:
     lines = ["🔑 <b>Запросы ключей у kotbot</b>", ""]
     if items:
         lines += [
-            f"• {escape(item.cabinet_ref)} — {escape(item.client_name or 'без имени')}: "
-            f"{_STATUS.get(item.status, item.status)}"
+            f"• {escape(item.cabinet_ref or 'без номера')} — "
+            f"{escape(item.client_name or 'без имени')}: {_STATUS.get(item.status, item.status)}"
             for item in items
         ]
     else:
@@ -159,7 +161,7 @@ def _list_keyboard(items: list[KeyRequestItem], chat: ChatItem | None) -> Inline
     rows = [
         [
             _button(
-                f"{item.client_name or 'без имени'} · {item.cabinet_ref}"[:60],
+                f"{item.client_name or 'без имени'} · {item.cabinet_ref or 'без номера'}"[:60],
                 f"keys:open:{item.id}",
             )
         ]

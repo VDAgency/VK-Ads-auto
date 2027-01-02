@@ -21,6 +21,7 @@ from core.api.v1 import (
     cabinets,
     campaigns,
     clients,
+    connections,
     invites,
     key_requests,
     senler,
@@ -42,6 +43,8 @@ router.include_router(cabinets.router)
 router.include_router(campaigns.router)
 router.include_router(clients.admin_router)
 router.include_router(clients.internal_router)
+router.include_router(connections.admin_router)
+router.include_router(connections.internal_router)
 router.include_router(invites.router)
 router.include_router(key_requests.router)
 router.include_router(senler.router)
