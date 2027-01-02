@@ -64,6 +64,31 @@ async def create_discount(
     return discount
 
 
+async def list_client_discounts(
+    session: AsyncSession, account_id: int, client_id: int
+) -> list[Discount]:
+    """Скидки клиента, новые сверху."""
+    stmt = (
+        select(Discount)
+        .where(Discount.account_id == account_id, Discount.client_id == client_id)
+        .order_by(Discount.id.desc())
+    )
+    return list((await session.execute(stmt)).scalars().all())
+
+
+async def lock_discount(
+    session: AsyncSession, account_id: int, discount_id: int
+) -> Discount | None:
+    """Скидка с блокировкой строки: две отметки сразу не перетрут дату друг друга."""
+    stmt = (
+        select(Discount)
+        .where(Discount.account_id == account_id, Discount.id == discount_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
 async def get_client(session: AsyncSession, account_id: int, client_id: int) -> Client | None:
     """Получить клиента тенанта по id."""
     stmt = select(Client).where(Client.account_id == account_id, Client.id == client_id)
@@ -292,9 +317,10 @@ async def set_client_password(
 
 
 async def revoke_client_sessions(session: AsyncSession, account_id: int, client_id: int) -> bool:
-    """Отозвать доступ клиенту: сессии и все ссылки. False — клиента нет.
+    """Отозвать доступ клиенту: сессии, все ссылки и Telegram. False — клиента нет.
 
-    Отправленное письмо больше не работает, поэтому новое можно просить сразу.
+    Отправленное письмо больше не работает, поэтому новое можно просить сразу. Telegram
+    мог подключить похититель сессии: через него он вошёл бы снова.
     """
     now = datetime.now(UTC)
     result = cast(
@@ -302,7 +328,14 @@ async def revoke_client_sessions(session: AsyncSession, account_id: int, client_
         await session.execute(
             update(Client)
             .where(Client.account_id == account_id, Client.id == client_id)
-            .values(sessions_valid_from=now, links_valid_from=now, login_link_sent_at=None)
+            .values(
+                sessions_valid_from=now,
+                links_valid_from=now,
+                login_link_sent_at=None,
+                telegram_user_id=None,
+                telegram_link_hash=None,
+                telegram_link_expires_at=None,
+            )
         ),
     )
     return bool(result.rowcount)
@@ -572,8 +605,6 @@ async def aggregate_cabinet_stats(
     session: AsyncSession,
     account_id: int,
     campaign_id: str,
-    *,
-    since: datetime | None = None,
 ) -> dict[str, float]:
     """Метрики кабинета: последний срез по каждой кампании, сложенные между собой.
 
@@ -586,11 +617,9 @@ async def aggregate_cabinet_stats(
     срезы между собой — сегодня кабинет это одна кампания, но агрегатор готов к
     кабинету из нескольких кампаний без переписывания.
 
-    Возвращает нули, если срезов нет — вызывающий решает, показывать ли мок.
+    Возвращает нули, если срезов нет. Остался для ежедневной сводки; значения за период
+    считает `services.analytics`.
     """
-    conditions = [Stat.account_id == account_id, Stat.campaign_id == campaign_id]
-    if since is not None:
-        conditions.append(Stat.captured_at >= since)
     rank = (
         func.row_number()
         .over(partition_by=Stat.campaign_id, order_by=Stat.captured_at.desc())
@@ -598,7 +627,7 @@ async def aggregate_cabinet_stats(
     )
     latest = (
         select(Stat.shows, Stat.clicks, Stat.spent, Stat.results, rank)
-        .where(*conditions)
+        .where(Stat.account_id == account_id, Stat.campaign_id == campaign_id)
         .subquery()
     )
     stmt = select(

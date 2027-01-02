@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 from config.settings import get_settings
-from db.clients import claim_login_link
+from db.clients import claim_login_link, lock_client
 from db.models import Client
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -77,7 +77,11 @@ def link_opens(client: Client, token: str, secret: str) -> bool:
 
 
 def revoke_access(client: Client, now: datetime) -> None:
-    """Погасить сессии и все ссылки. Новое письмо после этого можно отправить сразу."""
+    """Погасить сессии, все ссылки и Telegram: через него вошли бы снова.
+
+    Новое письмо после этого можно отправить сразу.
+    """
+    _forget_telegram(client)
     client.sessions_valid_from = now
     client.links_valid_from = now
     client.login_link_sent_at = None
@@ -98,6 +102,10 @@ def reset_unconfirmed_access(client: Client, now: datetime) -> None:
 def _forget_password_and_telegram(client: Client) -> None:
     client.password_hash = None
     client.password_set_at = None
+    _forget_telegram(client)
+
+
+def _forget_telegram(client: Client) -> None:
     client.telegram_user_id = None
     client.telegram_link_hash = None
     client.telegram_link_expires_at = None
@@ -116,6 +124,11 @@ async def confirm_email_by_link(
     """
     if token is None or client.email_confirmed_at is not None or not client.email:
         return
+    # Строку прочитали раньше: пароль, Telegram или почта могли с тех пор измениться.
+    locked = await lock_client(session, client.account_id, client.id)
+    if locked is None or locked.email_confirmed_at is not None or not locked.email:
+        return
+    client = locked
     secret = get_settings().secret_key.get_secret_value()
     issued_at = email_token_issued_at(token, secret, client.id, valid_from=client.links_valid_from)
     if issued_at is None:

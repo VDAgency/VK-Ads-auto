@@ -4,7 +4,7 @@
 спрашиваем площадку через её `PlatformAdapter` и сохраняем результат:
 
 - `get_stats(external_id)` → срез `Stat` (через `services.stats.fetch_campaign_stats`
-  и `db.repositories.save_stat`);
+  и `services.stats.store_snapshot`);
 - `get_status(external_id)` → актуальный статус кампании (`campaign_status.transition`).
 
 Адаптер берём тем же способом, что и остановка кампании
@@ -38,7 +38,6 @@ from db.repositories import (
     list_active_campaigns,
     list_ad_accounts,
     list_cabinet_campaigns,
-    save_stat,
 )
 from integrations.adapter import PlatformAdapter
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -62,7 +61,7 @@ from services.launch_service import (
     uncertain_reference,
 )
 from services.notifier import notify_operator
-from services.stats import CampaignStats, fetch_campaign_stats
+from services.stats import CampaignStats, fetch_campaign_stats, store_snapshot
 
 logger = logging.getLogger(__name__)
 
@@ -110,15 +109,7 @@ async def _store(
         row = await own.get(Campaign, campaign.id, with_for_update=True)
         if row is not None and (row.status, row.external_id) == seen:
             if stats is not None:
-                await save_stat(
-                    own,
-                    row.account_id,
-                    row.external_id or "",
-                    stats.shows,
-                    stats.clicks,
-                    stats.spent,
-                    stats.results,
-                )
+                await store_snapshot(own, row.account_id, row.external_id or "", stats)
             if status is not None:
                 await transition(own, row, status)
         await own.commit()

@@ -56,16 +56,17 @@ vk-ads-auto.ru, www.vk-ads-auto.ru {
 	# Теперь публичное перечислено поимённо, а всё прочее под /api/v1 закрыто, и
 	# забывчивость приводит к недоступности, а не к утечке (CLAUDE.md §1.3, 152-ФЗ).
 	#
-	# Публичны ровно пять вещей:
+	# Публичны ровно шесть вещей:
 	#   POST /api/v1/briefs      — приём брифа из веб-формы (свой rate-limit);
 	#   /api/v1/cabinet*         — клиентский кабинет (magic-link + session-cookie);
 	#   /api/v1/admin/*          — веб-админка оператора (`require_admin`);
 	#   /api/v1/site/reviews     — список роликов-отзывов для сайта;
+	#   /api/v1/miniapp/auth     — вход из Telegram (подпись данных токеном бота);
 	#   /api/v1/vk/callback      — возврат со страницы согласия VK (нужна сессия клиента).
 	# Операторские (`/invites`, `/cabinets`, `/ad-accounts`, `/campaigns`, `/stats`,
 	# `/senler`, `/briefs/{id}`) наружу не выходят: бот ходит к ним внутри
 	# compose-сети, минуя Caddy.
-	@public_api path /api/v1/briefs /api/v1/cabinet /api/v1/cabinet/* /api/v1/admin/* /api/v1/site/reviews /api/v1/vk/callback
+	@public_api path /api/v1/briefs /api/v1/cabinet /api/v1/cabinet/* /api/v1/admin/* /api/v1/site/reviews /api/v1/miniapp/auth /api/v1/vk/callback
 	handle @public_api {
 		reverse_proxy api:8000
 	}

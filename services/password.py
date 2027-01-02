@@ -16,6 +16,14 @@ _ALGO = "sha256"
 _ITERATIONS = 240_000
 _SALT_BYTES = 16
 
+# Ни один пароль к нему не подходит. Проверка по нему занимает столько же, сколько
+# настоящая: по времени ответа не видно, есть ли такой пользователь.
+DECOY_HASH = (
+    f"pbkdf2_{_ALGO}${_ITERATIONS}$"
+    f"{base64.b64encode(bytes(_SALT_BYTES)).decode('ascii')}$"
+    f"{base64.b64encode(bytes(32)).decode('ascii')}"
+)
+
 
 def hash_password(password: str) -> str:
     """Сгенерировать соль и вернуть строку хеша PBKDF2 для хранения в БД."""

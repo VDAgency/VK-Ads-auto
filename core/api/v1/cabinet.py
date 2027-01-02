@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Annotated
 
 from config.settings import get_settings
@@ -24,7 +25,7 @@ from db.repositories import (
     set_client_password,
 )
 from db.session import get_session
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, BackgroundTasks, Cookie, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
 from services.auth_magiclink import verify_token
 from services.bank_details import (
@@ -42,12 +43,13 @@ from services.client_access import (
     send_client_login_link,
 )
 from services.client_report import brief_stages, build_client_report
-from services.password import hash_password, verify_password
+from services.password import DECOY_HASH, hash_password, verify_password
 from services.referral import generate_ref_code
 from services.session_token import DEFAULT_TTL_SECONDS, generate_session, verify_session
 from services.tours import InvalidTourKeyError, mark_tour_seen
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.api.plain_text import PlainText
 from core.api.rate_limit import cabinet_auth_rate_limit
 
 router = APIRouter(prefix="/cabinet", tags=["cabinet"])
@@ -61,7 +63,7 @@ class LinkRequest(BaseModel):
     """Запрос ссылки для входа. Ищем только по почте (У13): телефон и Telegram в
     карточке мог указать кто угодно."""
 
-    email: str | None = None
+    email: PlainText | None = None
 
 
 class LinkResponse(BaseModel):
@@ -75,7 +77,7 @@ class SetPasswordRequest(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    email: str
+    email: PlainText
     password: str
 
 
@@ -99,6 +101,8 @@ class ClientCampaignItem(BaseModel):
     clicks: float
     results: float
     ctr: float
+    has_data: bool = True
+    incomplete: bool = False
 
 
 class ClientReportView(BaseModel):
@@ -204,10 +208,12 @@ def _ensure_open(client: Client) -> None:
         raise HTTPException(status_code=403, detail=CLOSED_MESSAGE)
 
 
-def _set_session_cookie(response: Response, client_id: int) -> None:
+def _set_session_cookie(
+    response: Response, client_id: int, *, issued_at: datetime | None = None
+) -> None:
     """Выдать HttpOnly-cookie с подписанным session-токеном."""
     settings = get_settings()
-    token = generate_session(client_id, settings.secret_key.get_secret_value())
+    token = generate_session(client_id, settings.secret_key.get_secret_value(), issued_at=issued_at)
     response.set_cookie(
         _SESSION_COOKIE,
         token,
@@ -273,6 +279,8 @@ async def login(
     client = await find_client_by_email(session, DEFAULT_ACCOUNT_ID, data.email)
     # Одинаковый ответ при неверном email/пароле/непоставленном пароле — не раскрываем детали.
     if client is None or client.password_hash is None:
+        # Считаем хеш и здесь: иначе время ответа выдало бы, есть ли такой клиент.
+        verify_password(data.password, DECOY_HASH)
         raise HTTPException(status_code=401, detail="Неверный email или пароль")
     if not verify_password(data.password, client.password_hash):
         raise HTTPException(status_code=401, detail="Неверный email или пароль")
@@ -288,20 +296,26 @@ async def logout(response: Response) -> OkResponse:
     return OkResponse()
 
 
+async def _send_link_to(session: AsyncSession, email: str) -> None:
+    client = await find_client_by_email(session, DEFAULT_ACCOUNT_ID, email)
+    if client is not None:
+        await send_client_login_link(session, DEFAULT_ACCOUNT_ID, client)
+
+
 @router.post("/request-link", dependencies=[Depends(cabinet_auth_rate_limit)])
 async def request_link(
     data: LinkRequest,
+    background: BackgroundTasks,
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> LinkResponse:
     """Прислать ссылку для входа на email. Ответ одинаков, есть клиент или нет (не раскрываем).
 
     Если клиент найден и у него есть email — отправляем письмо со ссылкой (support@).
-    Ошибка отправки не влияет на ответ (best-effort), чтобы не раскрыть наличие клиента.
+    Поиск и отправка идут после ответа: его время одинаково для любой почты. Сессия базы
+    к этому моменту ещё открыта, FastAPI закрывает её после фоновых задач.
     """
     if data.email and data.email.strip():
-        client = await find_client_by_email(session, DEFAULT_ACCOUNT_ID, data.email)
-        if client is not None:
-            await send_client_login_link(session, DEFAULT_ACCOUNT_ID, client)
+        background.add_task(_send_link_to, session, data.email)
     return LinkResponse()
 
 
@@ -351,6 +365,8 @@ async def view_cabinet(
                     clicks=row.clicks,
                     results=row.results,
                     ctr=row.ctr,
+                    has_data=row.has_data,
+                    incomplete=row.incomplete,
                 )
                 for row in report.campaigns
             ]

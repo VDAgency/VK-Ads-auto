@@ -17,6 +17,7 @@ from services.delivery.email import SmtpDelivery
 logger = logging.getLogger(__name__)
 
 _SUBJECT = "Вход в личный кабинет VK Ads Auto"
+_RESET_SUBJECT = "Новый пароль для панели управления VK Ads Auto"
 
 
 def _support_delivery(cfg: Settings) -> SmtpDelivery:
@@ -48,3 +49,20 @@ async def send_login_link(email: str, magic_link: str, *, settings: Settings | N
     if not ok:
         logger.warning("cabinet login link email not sent (SMTP unconfigured or send error)")
     return ok
+
+
+def _reset_body(link: str) -> str:
+    return (
+        "Здравствуйте!\n\n"
+        "Чтобы задать новый пароль для панели управления, перейдите по ссылке:\n"
+        f"{link}\n\n"
+        "Ссылка действует 15 минут и срабатывает один раз. Если вы её не запрашивали, "
+        "просто проигнорируйте это письмо: пароль останется прежним."
+    )
+
+
+async def send_password_reset_link(email: str, link: str) -> None:
+    """Письмо оператору со ссылкой на новый пароль. Ошибка только в журнале."""
+    cfg = get_settings()
+    if not await _support_delivery(cfg).send_email(email, _RESET_SUBJECT, _reset_body(link)):
+        logger.warning("operator password reset email not sent (SMTP unconfigured or send error)")

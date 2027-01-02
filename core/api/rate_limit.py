@@ -73,6 +73,33 @@ def check_client_keys_limit(client_id: int, *, by_operator: bool) -> None:
         )
 
 
+# 30 открытий мини-приложения в минуту на IP. Счётчик отдельный: за одним адресом
+# мобильной сети сидят многие, и их открытия не должны съедать попытки входа в формах.
+_miniapp_limiter = SlidingWindowLimiter(max_requests=30, window_seconds=60.0)
+
+
+def miniapp_rate_limit(request: Request) -> None:
+    """FastAPI-зависимость: 429 на частые входы из Telegram."""
+    client = request.client
+    if client is None:
+        return
+    if not _miniapp_limiter.check(client.host):
+        raise HTTPException(status_code=429, detail="Слишком много попыток, попробуйте позже.")
+
+
+# 5 запросов за 15 минут на IP — письмо со ссылкой на новый пароль оператора.
+_password_recovery_limiter = SlidingWindowLimiter(max_requests=5, window_seconds=900.0)
+
+
+def password_recovery_rate_limit(request: Request) -> None:
+    """FastAPI-зависимость: 429 на частые запросы письма для восстановления пароля."""
+    client = request.client
+    if client is None:
+        return
+    if not _password_recovery_limiter.check(client.host):
+        raise HTTPException(status_code=429, detail="Слишком много попыток, попробуйте позже.")
+
+
 # 10 запросов в минуту на IP — вход/установка пароля кабинета (защита от перебора).
 _cabinet_auth_limiter = SlidingWindowLimiter(max_requests=10, window_seconds=60.0)
 

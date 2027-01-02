@@ -8,11 +8,17 @@ import { adminFetch } from "@/lib/adminApi";
 import { Dialog } from "./ui/Dialog";
 import { PasswordField } from "./ui/PasswordField";
 
+const ERROR_TEXT: Record<string, string> = {
+  wrong_password: "Текущий пароль не подошёл. Проверьте его и попробуйте ещё раз.",
+  password_not_set: "Первый пароль задаётся в боте командой /set_password",
+};
+
 /**
  * Смена пароля из шапки кабинета — та же пластика, что у входа (карточка,
  * заголовок, подзаголовок, кнопка во всю ширину), в общем диалоге админки.
  */
 export function ChangePasswordModal({ onClose }: { onClose: () => void }) {
+  const [current, setCurrent] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [error, setError] = useState("");
@@ -34,11 +40,14 @@ export function ChangePasswordModal({ onClose }: { onClose: () => void }) {
 
     setBusy(true);
     try {
-      await adminFetch("/password", { method: "POST", body: JSON.stringify({ password }) });
+      await adminFetch("/password", {
+        method: "POST",
+        body: JSON.stringify({ password, current_password: current }),
+      });
       setSuccess(true);
     } catch (err) {
       if (err instanceof ApiError && typeof err.detail === "string") {
-        setError(err.detail);
+        setError(ERROR_TEXT[err.detail] ?? err.detail);
       } else {
         setError("Не получилось связаться с сервером. Проверьте связь и попробуйте снова.");
       }
@@ -61,6 +70,7 @@ export function ChangePasswordModal({ onClose }: { onClose: () => void }) {
         </>
       ) : (
         <form noValidate onSubmit={(event) => void handleSubmit(event)}>
+          <PasswordField label="Текущий пароль" value={current} onChange={setCurrent} />
           <PasswordField
             label="Новый пароль"
             value={password}
