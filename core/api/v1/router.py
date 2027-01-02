@@ -16,8 +16,10 @@ from core.api.v1 import (
     admin_channels,
     admin_data,
     admin_operations,
+    analytics,
     briefs,
     cabinet,
+    cabinet_analytics,
     cabinets,
     campaigns,
     clients,
@@ -36,8 +38,11 @@ router.include_router(admin_campaigns.router)
 router.include_router(admin_channels.router)
 router.include_router(admin_data.router)
 router.include_router(admin_operations.router)
+router.include_router(analytics.admin_router)
+router.include_router(analytics.internal_router)
 router.include_router(briefs.router)
 router.include_router(cabinet.router)
+router.include_router(cabinet_analytics.router)
 router.include_router(cabinets.router)
 router.include_router(campaigns.router)
 router.include_router(clients.admin_router)
