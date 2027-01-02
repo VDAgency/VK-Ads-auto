@@ -8,13 +8,14 @@
 from __future__ import annotations
 
 from aiogram import F, Router
-from aiogram.filters import Command
+from aiogram.filters import Command, or_f
 from aiogram.types import CallbackQuery, Message
 
 from bot import help_content, screen
 from bot.access import OperatorOnly
 from bot.help_content import HelpSection
 from bot.keyboards import (
+    BTN_HELP,
     HELP_MENU_CD,
     HELP_PAGE_PREFIX,
     help_menu_keyboard,
@@ -85,7 +86,7 @@ def parse_page_callback(data: str) -> tuple[HelpSection, int] | None:
     return section, max(0, min(page, len(section.pages) - 1))
 
 
-@router.message(Command("help"))
+@router.message(or_f(Command("help"), F.text == BTN_HELP))
 @router.callback_query(F.data == HELP_MENU_CD)
 async def show_help(event: Message | CallbackQuery) -> None:
     """`/help`, «❓ Помощь» и «≡ Разделы справки»: список разделов."""

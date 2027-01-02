@@ -9,7 +9,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 from bot.screen import BTN_MENU, BTN_RETRY, MENU_CD
 
 # Кнопки нижней клавиатуры прошлых версий: у операторов она может ещё висеть. Нажатие
-# работает как раньше и заодно убирает клавиатуру (`bot/dialog.py`).
+# работает как раньше и заодно ставит нынешнюю (`bot/dialog.py`).
 BTN_SEND_BRIEF = "📨 Отправить бриф"
 BTN_PENDING = "📥 Ждём бриф"
 LEGACY_BUTTONS = (BTN_SEND_BRIEF, BTN_PENDING)
@@ -410,6 +410,7 @@ def email_fallback_keyboard(email: str) -> InlineKeyboardMarkup:
 # команду «следующая». Поэтому один хендлер отрисовывает любую комбинацию, а
 # позиция переживает рестарт бота: состояние целиком лежит в callback_data.
 HELP_MENU_CD: Final = "help:menu"
+BTN_HELP: Final = "❓ Помощь"
 HELP_PAGE_PREFIX: Final = "help:s:"
 
 # Подпись кнопки инлайн-клавиатуры ограничена 64 байтами — режем с запасом.

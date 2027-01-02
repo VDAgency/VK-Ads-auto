@@ -5,11 +5,15 @@
 
 from __future__ import annotations
 
+import logging
+import re
 from functools import lru_cache
 from typing import Annotated, Self
 
 from pydantic import SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
+
+logger = logging.getLogger(__name__)
 
 # Короче — подбираемо; дефолт ниже (22 символа) под этот порог тоже не проходит.
 _MIN_SECRET_KEY_LENGTH = 32
@@ -55,6 +59,12 @@ class Settings(BaseSettings):
     # Telegram ID операторов (бот принимает команды только от них). В env —
     # список через запятую: OPERATOR_TELEGRAM_IDS=5389520473,5481870843.
     operator_telegram_ids: Annotated[frozenset[int], NoDecode] = frozenset()
+
+    # Бот в мессенджере MAX. Пустой токен = бота нет.
+    max_bot_token: SecretStr = SecretStr("")
+    # Операторы в MAX: их ID в MAX и тот же человек в Telegram, через запятую:
+    # OPERATOR_MAX_IDS=1234567:7654321. В ядре оператор один, под Telegram ID.
+    operator_max_ids: Annotated[dict[int, int], NoDecode] = {}
 
     # VK Реклама (VK Ads): OAuth2-токен (Bearer) + refresh. Конфиг per-account
     # (см. PROJECT.md §6) — здесь дефолтные значения для единственного тенанта.
@@ -168,6 +178,21 @@ class Settings(BaseSettings):
         if isinstance(value, str):
             return [int(part) for part in value.split(",") if part.strip()]
         return value
+
+    @field_validator("operator_max_ids", mode="before")
+    @classmethod
+    def _parse_operator_max_ids(cls, value: object) -> object:
+        """Разобрать пары `<MAX>:<Telegram>` через запятую.
+
+        Ошибочную пару пропускаем: настройки общие, из-за неё не запустилось бы и ядро.
+        """
+        if not isinstance(value, str):
+            return value
+        parts = [part for part in value.replace(" ", "").split(",") if part]
+        pairs = [part.split(":") for part in parts if re.fullmatch(r"\d+:\d+", part)]
+        if len(pairs) != len(parts):
+            logger.warning("OPERATOR_MAX_IDS: some pairs are not <MAX ID>:<Telegram ID>, skipped")
+        return dict(pairs)
 
     @model_validator(mode="after")
     def _require_secret_key_in_production(self) -> Self:

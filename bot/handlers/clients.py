@@ -102,8 +102,11 @@ _MONTHS: Final = [
     "ноябрь",
     "декабрь",
 ]
-# Лимит бота на скачивание файла из Telegram.
+# Лимит бота на скачивание файла из чата.
 _MAX_TG_BYTES = 20 * 1024 * 1024
+_NOT_DOWNLOADED: Final = (
+    "⚠️ Не смог скачать файл. Проверьте, что он не больше 20 МБ, и пришлите ещё раз."
+)
 
 
 def _arg(callback: CallbackQuery, index: int = 2) -> int:
@@ -646,7 +649,7 @@ async def got_material(message: Message, state: FSMContext, bot: Bot) -> None:
     if (file.file_size or 0) > _MAX_TG_BYTES:
         await screen.show(
             message,
-            "⚠️ Файл больше 20 МБ, Telegram не даёт боту его скачать. Пришлите файл поменьше "
+            "⚠️ Файл больше 20 МБ, бот не может его скачать. Пришлите файл поменьше "
             "или добавьте его в панели управления.",
         )
         return
@@ -658,7 +661,7 @@ async def got_material(message: Message, state: FSMContext, bot: Bot) -> None:
         logger.warning("clients: file download failed: %s", type(exc).__name__)
         buffer = None
     if buffer is None:
-        await screen.show(message, "⚠️ Не смог скачать файл из Telegram. Пришлите его ещё раз.")
+        await screen.show(message, _NOT_DOWNLOADED)
         return
     name = getattr(file, "file_name", None) or ("photo.jpg" if message.photo else "video.mp4")
     done = await ask(

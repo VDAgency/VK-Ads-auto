@@ -80,6 +80,27 @@ services:
       userbot:
         condition: service_started
 
+  # Тот же бот в MAX. Профиль: без MAX_BOT_TOKEN сервис не поднимается (.github/workflows/ci.yml).
+  # Порт наружу не публикуется, события MAX приходят через Caddy.
+  bot-max:
+    build: *app-build
+    profiles: ["max"]
+    restart: unless-stopped
+    command: ["uv", "run", "--no-sync", "python", "-m", "bot.max_main"]
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      CORE_BASE_URL: http://api:8000
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      init-permissions:
+        condition: service_completed_successfully
+      api:
+        condition: service_started
+      redis:
+        condition: service_started
+
   # Сервис доставки в Telegram (Telethon). Порт наружу не публикуется — только
   # внутри compose-сети (ядро ходит по http://userbot:8001). Сессия — в ./secrets.
   userbot:

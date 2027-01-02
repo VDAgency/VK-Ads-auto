@@ -26,6 +26,7 @@ from bot import core_client, screen, step_secrets
 from bot.api_client import CoreUnavailable
 from bot.core_client import CoreRefused
 from bot.handlers.analytics import _change
+from bot.handlers.menu import MENU_BUTTONS
 from bot.help_content import STEP_HOWTO
 from bot.keyboards import LEGACY_BUTTONS
 from config.settings import get_settings
@@ -127,7 +128,7 @@ class _CoreEnv(_Env):
         """Пройти путь от главного меню; каждая кнопка должна быть на экране."""
         await self.write("/menu")
         for data in path:
-            assert data in self.buttons, (data, self.buttons, self.text)
+            assert data in {*self.buttons, *MENU_BUTTONS.values()}, (data, self.buttons, self.text)
             await self.press(data)
 
     async def jump(self, data: str) -> None:
@@ -302,7 +303,7 @@ def test_every_reachable_button_opens_a_living_screen(core: Any) -> None:
             home = path[-1:] in ((), ("screen:resume",)) or path[-1].startswith("help:")
             if not home and env.buttons[-1] != screen.MENU_CD:
                 broken.append(f"{where}: нет выхода, {env.buttons}")
-            for data in env.buttons:
+            for data in [*env.buttons, *([] if path else MENU_BUTTONS.values())]:
                 # Номера строк списка ведут на одинаковые экраны: хватит первого клиента.
                 if data not in seen and not _SKIP.match(data) and len(path) < 7:
                     seen.add(data)
@@ -387,7 +388,7 @@ def test_full_day_from_new_client_to_stopped_ads(core: Any, caplog: Any) -> None
         await env.press(f"go:stop:{campaign}")
         await env.press(f"camp:stop:{campaign}")
         assert ("stop", "tok-own") in FakeVk.calls and "остановлена" in env.text
-        assert len(env.chat.messages) == 1
+        assert len(env.chat.messages) == 2, "кнопки внизу и экран"
 
         everything = "\n".join([*env.chat.texts, caplog.text])
         assert not any(secret in everything for secret in _KEYS)
@@ -534,7 +535,7 @@ def test_wrong_keys_are_forgotten_and_named(core: Any) -> None:
         await env.write("pair-id-1\nwrong-secret")
         assert "⚠️" in env.text and "conn:keys:12" in env.buttons
         assert step_secrets.get(555) == {} and (await env.state())[1] == {}
-        assert len(env.chat.messages) == 1, "сообщение с ключами удалено"
+        assert len(env.chat.messages) == 2, "кнопки внизу и экран: сообщение с ключами удалено"
 
         await env.press("conn:keys:12")
         await env.write("pair-id-1")
@@ -679,7 +680,7 @@ def test_people_never_read_the_word_brief() -> None:
 def test_operator_is_told_that_a_client_link_is_not_for_them(core: Any) -> None:
     async def scenario(env: _CoreEnv) -> None:
         await env.write("/start c_somecode")
-        assert "ссылка для клиента" in env.text and "nav:clients" in env.buttons
+        assert "ссылка для клиента" in env.text and "Главное меню" in env.text
 
     core(scenario)
 

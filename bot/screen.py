@@ -58,8 +58,15 @@ from aiogram.enums import ContentType
 from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.fsm.storage.base import BaseStorage, StorageKey
 from aiogram.fsm.storage.memory import MemoryStorage
-from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    ReplyKeyboardMarkup,
+)
 
+from bot import channel
 from bot.help_content import STEP_HOWTO
 
 logger = logging.getLogger(__name__)
@@ -90,8 +97,9 @@ _REPEATED = "🔁 Снова то же самое.\n\n"
 # Сколько экранов назад помнит «Назад».
 _TRAIL_LIMIT = 12
 
-# Лимит Telegram — 4096 единиц UTF-16; запас нужен на строку с номером страницы.
-_PAGE_LIMIT = 4000
+# Лимит MAX — 4000 знаков, Telegram — 4096 единиц UTF-16; запас нужен на строку с номером
+# страницы.
+_PAGE_LIMIT = 3900
 
 _SECRET_NOT_DELETED = (
     "⚠️ Не смог удалить ваше сообщение с личными данными. Удалите его, пожалуйста, сами."
@@ -135,9 +143,14 @@ def _place(target: Message | CallbackQuery) -> tuple[Bot, int, int | None, bool]
     return bot, target.chat.id, target.message_id, own
 
 
+# Кнопки под строкой ввода присылают свой текст: он работает как команда.
+command_texts: Final[set[str]] = set()
+
+
 def is_command(text: str | None) -> bool:
-    """Похоже ли на команду Telegram: `/имя`, в том числе неизвестная или с опечаткой."""
-    return re.match(r"/[A-Za-z0-9_]{1,32}(@\w+)?(\s|$)", text or "") is not None
+    """Команда `/имя` (в том числе неизвестная или с опечаткой) или кнопка под строкой ввода."""
+    text = text or ""
+    return text in command_texts or re.match(r"/[A-Za-z0-9_]{1,32}(@\w+)?(\s|$)", text) is not None
 
 
 _FILES: Final = frozenset(
@@ -159,7 +172,8 @@ def has_file(message: Message) -> bool:
 
 
 def _goes_below(message: Message) -> bool:
-    return is_command(message.text) or has_file(message)
+    # Нижнюю кнопку нажимают из-под уведомлений, а в MAX ответ человека остаётся в чате.
+    return channel.is_max() or is_command(message.text) or has_file(message)
 
 
 def version(chat_id: int) -> int:
@@ -244,6 +258,8 @@ def _walk(trail: list[str], here: str) -> list[str]:
     """Путь с учётом нового экрана: возврат на пройденный экран обрезает путь до него."""
     if here == MENU_CD:
         return [here]
+    if here.startswith("nav:"):
+        return [MENU_CD, here]  # раздел открывают и нижней кнопкой, с любого экрана
     slots = [step.split("~")[0] for step in trail]
     slot = here.split("~")[0]
     if slot in slots:
@@ -326,14 +342,52 @@ async def _render(
         _busy.add(chat_id)
     else:
         _busy.discard(chat_id)
-    if working is not None and working != edit_id and not await _delete(bot, chat_id, working):
-        # Telegram не удаляет сообщения старше 48 часов: снимаем хотя бы кнопки.
+    if working is not None and working != edit_id:
+        await _retire(bot, chat_id, working)
+
+
+async def _retire(bot: Bot, chat_id: int, message_id: int) -> None:
+    """Убрать прежнее рабочее сообщение."""
+    if await _delete(bot, chat_id, message_id):
+        return
+    # Telegram не удаляет сообщения старше 48 часов: снимаем хотя бы кнопки.
+    try:
+        await bot.edit_message_reply_markup(
+            chat_id=chat_id, message_id=message_id, reply_markup=None
+        )
+    except TelegramAPIError:
+        logger.debug("screen: old keyboard was not removed")
+
+
+async def pin_keyboard(
+    target: Message | CallbackQuery, text: str, markup: ReplyKeyboardMarkup, *, renew: bool = False
+) -> None:
+    """Поставить кнопки под строку ввода, если их ещё нет (`renew` — поставить заново).
+
+    Telegram показывает их, пока цело сообщение, с которым они пришли: оно своё, бот его не
+    трогает. Рабочее сообщение убираем, следующий экран нарисуется под новым.
+    """
+    bot, chat_id, _, _ = _place(target)
+    key = StorageKey(bot_id=bot.id, chat_id=chat_id, user_id=chat_id, destiny="keyboard")
+    async with _locks[chat_id]:
         try:
-            await bot.edit_message_reply_markup(
-                chat_id=chat_id, message_id=working, reply_markup=None
-            )
+            old = (await _storage.get_data(key)).get("message_id")
+            if old is not None and not renew:
+                await _storage.set_data(key, {"message_id": old})  # продлить срок хранения
+                return
+            sent = await bot.send_message(chat_id, text, reply_markup=markup)
+            await _storage.set_data(key, {"message_id": sent.message_id})
         except TelegramAPIError:
-            logger.debug("screen: old keyboard was not removed")
+            raise
+        except Exception:  # noqa: BLE001 — см. `_load`
+            logger.warning("screen: storage is unavailable, keyboard state is unknown")
+            return
+        if old is not None:
+            await _delete(bot, chat_id, old)
+        working = (await _load(bot, chat_id)).get("message_id")
+        if working is not None:
+            await _retire(bot, chat_id, working)
+            await _save(bot, chat_id, {})
 
 
 async def busy(target: Message | CallbackQuery, text: str = _BUSY) -> None:
