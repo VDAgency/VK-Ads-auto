@@ -1,10 +1,8 @@
 """Клиентский мини-кабинет: magic-link, установка пароля, вход email+паролем, просмотр.
 
-Мини-отчёт (B1, ТЗ 4.2 / критерий приёмки Блока 2) сознательно БЕЗ расхода — не
-светим маржу, клиент платит за услугу, а не за медиабюджет (PROJECT.md §4.2.2):
-клиент видит свои брифы и их статус, а также свои кампании с показами, кликами,
-результатами и CTR — расхода в отдаваемых типах нет вовсе. Тонкий роутер — логика
-в сервисах/репозиториях (`services.client_report.build_client_report`).
+Клиент видит свои анкеты, ход работы и результаты рекламы, но управлять ей не может
+(D016). Расход, остаток и скидки отдаёт `cabinet_analytics`. Тонкий роутер — логика в
+сервисах/репозиториях.
 
 Первый вход — по magic-link (`?token=`) → обязательная установка пароля. Возвратный
 вход — email + пароль. Сессия — подписанный токен в HttpOnly-cookie (spec §5).
@@ -92,7 +90,7 @@ class BriefStatus(BaseModel):
 
 
 class ClientCampaignItem(BaseModel):
-    """Одна кампания клиента в мини-отчёте. Поля расхода здесь нет и не будет (B1)."""
+    """Одна кампания клиента в кратком отчёте. Расход смотрите в `/cabinet/analytics`."""
 
     external_id: str
     goal: str
@@ -106,7 +104,7 @@ class ClientCampaignItem(BaseModel):
 
 
 class ClientReportView(BaseModel):
-    """Мини-отчёт клиента: его кампании с метриками, без расхода."""
+    """Краткий отчёт клиента: его кампании и их результаты."""
 
     campaigns: list[ClientCampaignItem]
 
@@ -123,6 +121,8 @@ class CabinetView(BaseModel):
     report: ClientReportView
     email_confirmed: bool = False
     tours_seen: list[str] = []
+    # Присланная ссылка рабочая и принадлежит этому клиенту: по ней можно задать пароль.
+    link_valid: bool = False
 
 
 class BankDetailsIn(BaseModel):
@@ -171,7 +171,11 @@ async def _authenticated_client(
     session_cookie: str | None,
     token: str | None,
 ) -> Client:
-    """Клиент по cookie, а если она не годится, по magic-ссылке. 401/403/404 при неудаче.
+    """Клиент по cookie или по magic-ссылке. 401/403/404, если не годится ни то, ни другое.
+
+    Рабочая ссылка другого клиента важнее cookie: человек открыл письмо, и показать надо
+    тот личный кабинет, которому эта же ссылка сменит пароль. Негодная ссылка вошедшему не
+    мешает.
 
     Каждый пропуск проверяется целиком сам по себе: кто это и не отозван ли доступ
     именно у него. Границу отзыва неоткуда взять, пока не известен client_id, поэтому
@@ -179,6 +183,8 @@ async def _authenticated_client(
     вместе с рабочей ссылкой другого открывала чужой кабинет.
     """
     error = HTTPException(status_code=401, detail="Ссылка недействительна или истекла")
+    by_cookie: Client | None = None
+    by_link: Client | None = None
     for credential, verify in ((session_cookie, verify_session), (token, verify_token)):
         client_id = verify(credential, secret) if credential else None
         if credential is None or client_id is None:
@@ -189,16 +195,20 @@ async def _authenticated_client(
             error = HTTPException(status_code=404, detail="Клиент не найден")
         elif not can_log_in(client):
             error = HTTPException(status_code=403, detail=CLOSED_MESSAGE)
-        elif (
+        elif by_session and (
             verify_session(credential, secret, valid_from=client.sessions_valid_from) == client_id
-            if by_session
-            else link_opens(client, credential, secret)
         ):
-            await confirm_email_by_link(session, client, token, has_session=by_session)
-            return client
+            by_cookie = client
+        elif not by_session and link_opens(client, credential, secret):
+            by_link = client
         else:
             error = HTTPException(status_code=401, detail="Доступ отозван")
-    raise error
+    found = by_link or by_cookie
+    if found is None:
+        raise error
+    has_session = by_cookie is not None and by_cookie.id == found.id
+    await confirm_email_by_link(session, found, token, has_session=has_session)
+    return found
 
 
 def _ensure_open(client: Client) -> None:
@@ -321,6 +331,7 @@ async def request_link(
 
 @router.get("")
 async def view_cabinet(
+    response: Response,
     session: Annotated[AsyncSession, Depends(get_session)],
     token: Annotated[str | None, Query()] = None,
     session_cookie: Annotated[str | None, Cookie(alias=_SESSION_COOKIE)] = None,
@@ -335,6 +346,10 @@ async def view_cabinet(
     secret = get_settings().secret_key.get_secret_value()
     client = await _authenticated_client(session, secret, session_cookie, token)
     client_id = client.id
+    link_valid = token is not None and link_opens(client, token, secret)
+    if link_valid and session_cookie and verify_session(session_cookie, secret) != client_id:
+        # Открыли ссылку другого клиента: прежний вход в этом браузере закончен.
+        response.delete_cookie(_SESSION_COOKIE, path="/")
 
     briefs = await list_client_briefs(session, DEFAULT_ACCOUNT_ID, client_id)
     # Скоуп строго по client_id из сессии/токена, никогда из параметра запроса —
@@ -373,6 +388,7 @@ async def view_cabinet(
         ),
         email_confirmed=client.email_confirmed_at is not None,
         tours_seen=client.tours_seen,
+        link_valid=link_valid,
     )
 
 

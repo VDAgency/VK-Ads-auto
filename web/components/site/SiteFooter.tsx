@@ -37,9 +37,6 @@ export function SiteFooter() {
             <li>
               <a href="/instrukciya-vk-cabinet.html">Как создать рекламный кабинет</a>
             </li>
-            <li>
-              <a href="/admin.html">Вход для администратора</a>
-            </li>
           </ul>
         </nav>
         {entity ? (

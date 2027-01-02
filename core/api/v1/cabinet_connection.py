@@ -10,8 +10,9 @@ from typing import Annotated
 from config.settings import get_settings
 from db.models import Client
 from db.session import get_session
-from fastapi import APIRouter, Cookie, Depends, HTTPException
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
+from services.auth_magiclink import verify_token
 from services.client_connection import client_connection
 from services.client_keys import connect_by_keys
 from services.connections import get_connection
@@ -36,9 +37,15 @@ def require_oauth_enabled() -> None:
 async def session_client(
     session: Session,
     session_cookie: Annotated[str | None, Cookie(alias=_SESSION_COOKIE)] = None,
+    token: Annotated[str | None, Query()] = None,
 ) -> Client:
+    """Клиент по cookie. `token` — ссылка, по которой открыта страница: она не впускает, но
+    если она чужая, на экране другой человек, и ключи ушли бы не тому."""
     secret = get_settings().secret_key.get_secret_value()
-    return await _authenticated_client(session, secret, session_cookie, None)
+    client = await _authenticated_client(session, secret, session_cookie, None)
+    if token is not None and verify_token(token, secret) not in (None, client.id):
+        raise HTTPException(status_code=401, detail="Войдите в личный кабинет по паролю")
+    return client
 
 
 SessionClient = Annotated[Client, Depends(session_client)]

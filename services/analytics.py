@@ -161,6 +161,7 @@ class CampaignLine:
     goal: str
     status: str
     status_title: str
+    started_on: date
     client_id: int | None
     client_name: str
     measured: Measured
@@ -483,6 +484,7 @@ async def build_report(
             goal=goal_title(campaign),
             status=campaign.status,
             status_title=STATUS_TITLES.get(campaign.status, campaign.status),
+            started_on=_moscow_day(campaign.launched_at or campaign.created_at),
             client_id=campaign.client_id,
             client_name=names.get(campaign.client_id, _NO_CLIENT_TITLE),
             measured=measured[campaign.id],
