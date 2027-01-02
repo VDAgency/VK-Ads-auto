@@ -74,6 +74,10 @@ def _code_prompt(code: str) -> str:
     )
 
 
+async def _show_keypad(event: Message | CallbackQuery, code: str) -> None:
+    await screen.show(event, _code_prompt(code), code_keypad(), private=True, restore="code:show")
+
+
 @router.message(or_f(Command("link_userbot"), Command("link")))
 @router.callback_query(F.data == "go:link_userbot")
 async def start_link(event: Message | CallbackQuery, state: FSMContext) -> None:
@@ -135,7 +139,7 @@ async def enter_phone(message: Message, state: FSMContext) -> None:
         return
     step_secrets.put(message.from_user.id, phone=phone, phone_code_hash=phone_code_hash, code="")
     await state.set_state(LinkUserbot.entering_code)
-    await screen.show(message, _code_prompt(""), code_keypad(), private=True)
+    await _show_keypad(message, "")
 
 
 @router.message(LinkUserbot.entering_code)
@@ -143,7 +147,7 @@ async def code_typed_text(message: Message, state: FSMContext) -> None:
     """Текст на шаге кода: удалить и предупредить — такой код Telegram уже сжёг."""
     await screen.delete_secret(message)
     logger.info("link_userbot: text message during code entry deleted")
-    await screen.show(message, _TEXT_CODE_WARNING, code_keypad(), private=True)
+    await screen.show(message, _TEXT_CODE_WARNING, code_keypad(), private=True, restore="code:show")
 
 
 @router.callback_query(StateFilter(LinkUserbot.entering_code), F.data.startswith("code:"))
@@ -165,14 +169,18 @@ async def code_button(callback: CallbackQuery, state: FSMContext) -> None:
             return
         code += parts[2]
         step_secrets.put(callback.from_user.id, code=code)
-        await screen.show(callback, _code_prompt(code), code_keypad(), private=True)
+        await _show_keypad(callback, code)
+        return
+
+    if action == "show":  # возврат из инструкции
+        await _show_keypad(callback, code)
         return
 
     if action == "del":
         if code:
             code = code[:-1]
             step_secrets.put(callback.from_user.id, code=code)
-            await screen.show(callback, _code_prompt(code), code_keypad(), private=True)
+            await _show_keypad(callback, code)
         else:
             await screen.ack(callback)
         return

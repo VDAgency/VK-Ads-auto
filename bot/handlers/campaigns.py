@@ -33,6 +33,14 @@ STATUS: Final = {
     "stopped": "⏹ остановлена",
     "failed": "⚠️ не создалась",
 }
+_LOST_START: Final = (
+    "⚠️ Ответ не пришёл. Показы могли включиться, тогда деньги уже тратятся.\n\n"
+    "Проверьте состояние кампании или сразу остановите показы."
+)
+_LOST_STOP: Final = (
+    "⚠️ Ответ не пришёл. Остановка могла не пройти, показы могут продолжаться.\n\n"
+    "Проверьте состояние кампании или остановите её ещё раз."
+)
 _RUNNING: Final = ("launched", "moderation")
 _TABS: Final = {
     "all": ("Все", ()),
@@ -155,8 +163,9 @@ async def show_campaigns(
     rows: Rows = [
         [
             button(
-                f"№{item['id']} · {item['client_name'] or 'без имени'} · "
-                f"{STATUS.get(item['status'], 'состояние неизвестно')}",
+                # Имя последним: длинное обрежется, а состояние останется видно.
+                f"№{item['id']} · {STATUS.get(item['status'], 'состояние неизвестно')} · "
+                f"{item['client_name'] or 'без имени'}",
                 f"go:campaign:{item['id']}",
             )
         ]
@@ -256,7 +265,7 @@ async def show_campaign(event: Event, campaign_id: int) -> None:
     lines += [*_plan_lines(preview), numbers]
     rows: list[tuple[str, str]] = []
     if status in _RUNNING:
-        rows.append(("⏹ Остановить показы", f"go:stop:{campaign_id}"))
+        rows.append(_stop_button(campaign_id))
     elif preview["can_start"]:
         rows.append(("▶️ Включить показы", f"go:start:{campaign_id}"))
     elif status != "failed" and preview["blocker_message"]:
@@ -283,6 +292,38 @@ async def open_campaign(callback: CallbackQuery) -> None:
 # --- показы ----------------------------------------------------------------------
 
 
+def _stop_button(campaign_id: int) -> tuple[str, str]:
+    return "⏹ Остановить показы", f"go:stop:{campaign_id}"
+
+
+async def _switch(
+    callback: CallbackQuery, campaign_id: int, action: str, busy: str
+) -> dict[str, Any] | None:
+    """Включить или остановить. При любом неясном исходе остановка остаётся под рукой.
+
+    Повтор только через экран с вопросом: ответ мог потеряться уже после действия.
+    """
+    await screen.busy(callback, busy)
+    check = ("🔎 Проверить состояние", f"go:campaign:{campaign_id}")
+    try:
+        return await core_client.request(
+            "POST", f"/campaigns/{campaign_id}/{action}", timeout=LONG_TIMEOUT
+        )
+    except CoreUnavailable:
+        text = _LOST_START if action == "start" else _LOST_STOP
+        rows = [_stop_button(campaign_id), check]
+    except CoreRefused as exc:
+        text = f"⚠️ {plain(exc.text)}"
+        if exc.code == "campaign_not_found":
+            rows = []
+        elif action == "stop" or exc.code in ("start_uncertain", "already_running"):
+            rows = [_stop_button(campaign_id), check]
+        else:
+            rows = [(screen.BTN_RETRY, f"go:start:{campaign_id}"), check]
+    await screen.show(callback, text, buttons(*rows), back=LIST_CD, howto="stop_ads")
+    return None
+
+
 @router.callback_query(F.data.regexp(r"^go:start:\d+$"))
 async def preview_start(callback: CallbackQuery) -> None:
     """Последняя проверка перед тем, как начнут тратиться деньги."""
@@ -299,6 +340,8 @@ async def preview_start(callback: CallbackQuery) -> None:
     else:
         reason = preview["blocker_message"] or "Сейчас включить показы нельзя."
         lines.append(f"⚠️ {h(plain(reason))}")
+        if preview["status"] in _RUNNING:
+            rows.append(_stop_button(campaign_id))
     await screen.show(
         callback,
         "\n".join(lines),
@@ -313,14 +356,11 @@ async def preview_start(callback: CallbackQuery) -> None:
 @router.callback_query(F.data.regexp(r"^camp:start:\d+$"))
 async def start_campaign(callback: CallbackQuery) -> None:
     campaign_id = _campaign_id(callback)
-    # Повтор только через экран проверки: ответ мог потеряться уже после включения.
-    done = await ask(
+    done = await _switch(
         callback,
-        "POST",
-        f"/campaigns/{campaign_id}/start",
-        busy="⏳ Включаю показы. Это может занять пару минут, дождитесь ответа.",
-        retry=f"go:start:{campaign_id}",
-        timeout=LONG_TIMEOUT,
+        campaign_id,
+        "start",
+        "⏳ Включаю показы. Это может занять пару минут, дождитесь ответа.",
     )
     if done is not None:
         screen.note(callback, "✅ Показы включены. Первые цифры появятся в течение дня.")
@@ -361,14 +401,7 @@ async def _confirm_stop(event: Event, campaign_id: int) -> None:
 @router.callback_query(F.data.regexp(r"^camp:stop:\d+$"))
 async def stop_campaign(callback: CallbackQuery) -> None:
     campaign_id = _campaign_id(callback)
-    done = await ask(
-        callback,
-        "POST",
-        f"/campaigns/{campaign_id}/stop",
-        busy="⏳ Останавливаю показы…",
-        retry=callback.data,
-        timeout=LONG_TIMEOUT,
-    )
+    done = await _switch(callback, campaign_id, "stop", "⏳ Останавливаю показы…")
     if done is not None:
         screen.note(callback, plain(done["message"]))
         await show_campaign(callback, campaign_id)

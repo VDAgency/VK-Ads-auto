@@ -26,7 +26,8 @@
   Возврат перерисовывает тот же шаг, состояние диалога не меняется. На шаге диалога
   инструкция подставляется сама (`STEP_HOWTO`), `howto=""` её убирает.
 - `private=True` — на экране секрет (код входа, ссылка со входом): текст не
-  сохраняется в Redis. С `howto` не сочетается.
+  сохраняется в Redis. Чтобы на нём работала «❔ Как это сделать», нужен `restore`:
+  callback_data, по которой хендлер нарисует этот экран заново.
 - `note(event, "…")` — строка над следующим экраном этого же нажатия.
 - Ответ оператора удаляет `bot/dialog.py` после обработки. Секрет, телефон и логин
   хендлер удаляет сам и сразу: `await screen.delete_secret(message)`.
@@ -365,13 +366,14 @@ async def show(
     back: str | None = None,
     howto: str | None = None,
     private: bool = False,
+    restore: str | None = None,
     nav: bool = True,
 ) -> None:
     """Показать экран в рабочем сообщении чата. Правила — в докстринге модуля.
 
     `nav=False` — без общих кнопок: главное меню и справка, у которой они свои.
     """
-    if private and howto:
+    if private and howto and not restore:
         raise ValueError("экран с секретом не сохраняется, вернуться из инструкции некуда")
     bot, chat_id, _, _ = _place(target)
     async with _locks[chat_id]:
@@ -382,7 +384,7 @@ async def show(
             back = trail[-2] if len(trail) > 1 else back or MENU_CD
         else:
             back = back or record.get("here") or record.get("back") or MENU_CD
-        if howto is None and not private and nav:
+        if howto is None and nav and (restore or not private):
             howto = await _step_howto(bot, chat_id)
         rows = list(reply_markup.inline_keyboard) if reply_markup else []
         if howto:
@@ -404,6 +406,7 @@ async def show(
                 "here": here,
                 "trail": trail,
                 "private": private,
+                "restore": restore,
             },
         )
     if isinstance(target, CallbackQuery):
@@ -447,7 +450,9 @@ async def open_howto(callback: CallbackQuery, text: str) -> None:
     async with _locks[chat_id]:
         record = await _load(bot, chat_id)
         pages, parse_mode = _paginate(text, "HTML")
-        markup = InlineKeyboardMarkup(inline_keyboard=[_nav_row(RESUME_CD)])
+        # Инструкцию могли открыть дважды: путь к самому экрану тогда лежит в ней же.
+        restore = record.get("restore")
+        markup = InlineKeyboardMarkup(inline_keyboard=[_nav_row(restore or RESUME_CD)])
         await _render(
             callback,
             record,
@@ -460,6 +465,7 @@ async def open_howto(callback: CallbackQuery, text: str) -> None:
                 "here": record.get("here"),
                 "trail": record.get("trail"),
                 "private": False,
+                "restore": restore,
                 "resume": record,
             },
         )

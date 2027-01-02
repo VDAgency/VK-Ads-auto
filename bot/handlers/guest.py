@@ -107,6 +107,7 @@ async def ask_link(message: Message, command: CommandObject) -> None:
     if not _CODE_RE.fullmatch(code):
         await _failed(message, core_client.refusal_text("link_code_invalid"))
         return
+    step_secrets.drop(message.from_user.id)  # и отметка о прошлой ссылке тоже
     step_secrets.put(message.from_user.id, link_code=code)
     await _preview(message, message.from_user.id)
 
@@ -158,6 +159,9 @@ async def check_again(callback: CallbackQuery) -> None:
 async def link(callback: CallbackQuery) -> None:
     user_id = callback.from_user.id
     code = step_secrets.get(user_id).get("link_code")
+    if "linked" in step_secrets.get(user_id):
+        await _linked(callback)  # второе нажатие «Да»: код уже потрачен, но не зря
+        return
     if code is None:
         await _failed(callback, core_client.refusal_text("link_code_invalid"))
         return
@@ -169,10 +173,18 @@ async def link(callback: CallbackQuery) -> None:
         await _unavailable(callback, "guest:link")
         return
     except CoreRefused as exc:
+        if "linked" in step_secrets.get(user_id):
+            await _linked(callback)  # пока ждали ответ, сработало первое нажатие
+            return
         step_secrets.drop(user_id)
         await _failed(callback, exc.text)
         return
     step_secrets.drop(user_id)
+    step_secrets.put(user_id, linked="1")
+    await _linked(callback)
+
+
+async def _linked(callback: CallbackQuery) -> None:
     await _show(
         callback,
         "✅ Готово, Telegram подключён. Личный кабинет открывается кнопкой ниже.",

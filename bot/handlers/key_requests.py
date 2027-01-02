@@ -57,7 +57,7 @@ _NO_CHATS = (
 )
 _STATUS = {
     "creating": "⏳ создаём рекламный кабинет",
-    "create_failed": "⚠️ не удалось создать, повторите из карточки клиента",
+    "create_failed": "⚠️ не удалось создать, повторите в подключении клиента",
     "draft": "📝 не отправлен",
     "sent": "⏳ ждём ответ kotbot",
     "review": "❓ нужно ваше решение",
@@ -72,10 +72,14 @@ def _button(text: str, data: str) -> InlineKeyboardButton:
 
 def _request_keyboard(item: KeyRequestItem) -> InlineKeyboardMarkup:
     rows: list[list[InlineKeyboardButton]] = []
+    connection = [_button("🔌 Подключение клиента", f"go:conn:{item.client_id}")]
+    if item.status in ("creating", "create_failed"):
+        # Кабинета ещё нет: принимать ключи и подтверждать нечего.
+        return InlineKeyboardMarkup(inline_keyboard=[connection])
     if item.status == "done":
         if item.brief_id is not None:
             rows.append([_button("📄 Открыть анкету и запустить", f"brief:{item.brief_id}")])
-        return InlineKeyboardMarkup(inline_keyboard=rows)
+        return InlineKeyboardMarkup(inline_keyboard=[*rows, connection])
     if item.status == "draft":
         if item.channel == "vk_chat":
             rows.append([_button("📨 Отправить в чат kotbot", f"keys:send:{item.id}")])
@@ -90,6 +94,7 @@ def _request_keyboard(item: KeyRequestItem) -> InlineKeyboardMarkup:
     else:
         rows.append([_button("📎 Прислать полученные ключи", f"keys:file:{item.id}")])
     rows.append([_button("✖ Снять запрос", f"keys:cancel:{item.id}")])
+    rows.append(connection)
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 

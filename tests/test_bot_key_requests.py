@@ -27,6 +27,7 @@ SECRET = "S3cretFake" * 5
 def _item(status: str = "draft", channel: str = "manual", **extra: Any) -> KeyRequestItem:
     values: dict[str, Any] = {
         "id": 3,
+        "client_id": 5,
         "brief_id": 7,
         "client_name": "Иван <b>",
         "cabinet_ref": "aaa1@agency_client",
@@ -119,7 +120,7 @@ def test_draft_offers_sending_only_when_chat_is_connected() -> None:
 def test_done_leads_to_the_brief() -> None:
     message = _Message()
     asyncio.run(handler._show_request(message, _item("done", found_title="Каб")))  # type: ignore[arg-type]
-    assert message.buttons == ["brief:7"]
+    assert message.buttons == ["brief:7", "go:conn:5"]
 
 
 def test_review_shows_found_cabinet() -> None:

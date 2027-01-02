@@ -34,6 +34,7 @@ _OUTCOMES: Final = {
     "unchanged": "👌 Хорошо, ждём ответа. Бот напишет, как только ключи придут.",
     "failed": "⚠️ Не получилось.",
 }
+_BUSY_ELSEWHERE: Final = "⏳ Сейчас создаются другие кабинеты, нажмите ещё раз через пару минут."
 _WORKING: Final = "⏳ Работаю с kotbot. Это может занять несколько минут, дождитесь ответа."
 _ASK_ID: Final = (
     "🔑 Ключи рекламного кабинета, шаг 1 из 2.\n\n"
@@ -45,6 +46,11 @@ _ASK_SECRET: Final = (
 )
 # Ключи верные или проверить их не удалось: набирать их заново не нужно.
 _KEEP_KEYS: Final = frozenset({"needs_operator", "vk_unavailable"})
+
+
+def _can_remind(request: dict[str, Any]) -> bool:
+    """Напоминание одно и только в чат, куда просьбу отправил сам бот."""
+    return request["channel"] == "vk_personal" and not request["repeated_at"]
 
 
 def _client_id(callback: CallbackQuery) -> int:
@@ -95,7 +101,8 @@ def _hint(view: dict[str, Any]) -> str:
     if state == "creating":
         return "Бот создаёт кабинет в kotbot. Если остановился, нажмите «Повторить»."
     if state == "waiting_keys" and view["request"]:
-        return "Ждём ответа kotbot. Можно напомнить, сменить способ или ввести ключи самой."
+        remind = "напомнить, " if _can_remind(view["request"]) else ""
+        return f"Ждём ответа kotbot. Можно {remind}сменить способ или ввести ключи самой."
     if method == "client_keys":
         return "Отправьте клиенту инструкцию или введите ключи сами, если они у вас есть."
     if method == "kotbot":
@@ -115,11 +122,10 @@ def _rows(client_id: int, view: dict[str, Any]) -> Rows:
         elif status == "review":
             rows.append([button("❓ Проверить ключи", f"go:key:{request['id']}")])
         elif status == "sent":
-            rows += [
-                [button("⏳ Ждать дальше", f"conn:kotbot:{client_id}:wait")],
-                [button("🔁 Повторить просьбу", f"conn:kotbot:{client_id}:repeat")],
-                [button("📎 Прислать полученные ключи", f"keys:file:{request['id']}")],
-            ]
+            rows.append([button("⏳ Ждать дальше", f"conn:kotbot:{client_id}:wait")])
+            if _can_remind(request):
+                rows.append([button("🔁 Повторить просьбу", f"conn:kotbot:{client_id}:repeat")])
+            rows.append([button("📎 Прислать полученные ключи", f"keys:file:{request['id']}")])
         else:
             rows.append([button("🔁 Повторить", f"conn:kotbot:{client_id}:repeat")])
             if status == "draft":
@@ -194,9 +200,41 @@ async def choose_method(callback: CallbackQuery) -> None:
     )
 
 
-@router.callback_query(F.data.regexp(r"^conn:method:\d+:\w+$"))
+async def _loses_request(callback: CallbackQuery, client_id: int, method: str) -> bool | None:
+    """Отменит ли новый способ открытый запрос ключей. `None`: узнать не вышло, экран показан."""
+    view = await ask(
+        callback, "GET", f"/clients/{client_id}/connection", retry=f"go:method:{client_id}"
+    )
+    if view is None:
+        return None
+    if view["request"] is None:
+        return False
+    if method == "default":
+        settings = await ask(callback, "GET", "/settings", retry=f"go:method:{client_id}")
+        if settings is None:
+            return None
+        method = settings["default_connection_method"]
+    return bool(method != view["method"])
+
+
+@router.callback_query(F.data.regexp(r"^conn:method(ok)?:\d+:\w+$"))
 async def set_method(callback: CallbackQuery) -> None:
-    client_id, method = _client_id(callback), (callback.data or "").split(":")[3]
+    _, step, _, method = (callback.data or "").split(":")
+    client_id = _client_id(callback)
+    if step == "method":
+        loses = await _loses_request(callback, client_id, method)
+        if loses is None:
+            return
+        if loses:
+            await screen.show(
+                callback,
+                "⚠️ Сменить способ подключения?\n\nОткрытый запрос ключей будет отменён: бот "
+                "перестанет ждать ответ. Вернуть этот запрос нельзя.",
+                buttons(("🔀 Да, сменить способ", f"conn:methodok:{client_id}:{method}")),
+                back=f"go:conn:{client_id}",
+                howto="method",
+            )
+            return
     done = await ask(
         callback,
         "PATCH",
@@ -256,7 +294,12 @@ async def _kotbot(
     if outcome == "copy_text":
         await _show_text(callback, client_id, result["connection"]["request"])
         return
-    screen.note(callback, _OUTCOMES.get(outcome, "Готово."))
+    request = result["connection"]["request"]
+    if outcome == "in_progress" and (request is None or request["status"] != "creating"):
+        # Занята очередь, а не этот клиент: для него ничего не началось.
+        screen.note(callback, _BUSY_ELSEWHERE)
+    else:
+        screen.note(callback, _OUTCOMES.get(outcome, "Готово."))
     await show_connection(callback, client_id)
 
 

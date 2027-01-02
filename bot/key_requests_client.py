@@ -61,6 +61,7 @@ class KeyRequestRefused(RuntimeError):
 @dataclass(frozen=True, slots=True)
 class KeyRequestItem:
     id: int
+    client_id: int
     brief_id: int | None
     client_name: str | None
     cabinet_ref: str | None
@@ -109,6 +110,7 @@ async def _request(
 def _item(data: dict[str, Any]) -> KeyRequestItem:
     return KeyRequestItem(
         id=int(data["id"]),
+        client_id=int(data["client_id"]),
         # Запрос автомата kotbot живёт без анкеты, а до создания кабинета и без номера.
         brief_id=data.get("brief_id"),
         client_name=data.get("client_name"),

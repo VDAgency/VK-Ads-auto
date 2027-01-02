@@ -19,6 +19,7 @@ from typing import Any
 import httpx
 import pytest
 import services.client_keys as client_keys
+import services.kotbot_cabinets as kotbot_cabinets
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.types import File, PhotoSize
 from bot import core_client, screen, step_secrets
@@ -41,6 +42,13 @@ from db.models import (
     Stat,
 )
 from db.session import get_session
+from integrations.adapter import CampaignPartlyStartedError
+from integrations.kotbot_http import (
+    KotbotAdvertiser,
+    KotbotConfirmCabinet,
+    KotbotFlowFailed,
+    KotbotReauthRequired,
+)
 from integrations.vk_oauth import VkOAuthInvalidCredentials, VkOAuthToken
 from PIL import Image
 from pydantic import SecretStr
@@ -50,7 +58,13 @@ from services.vk_identity import VkIdentity
 from sqlalchemy import select
 
 from tests._clients_db import Maker, database
-from tests.test_bot_screen import _Chat, _detach_routers, _Env, run  # noqa: F401 — фикстура
+from tests.test_bot_screen import (  # noqa: F401 — фикстура
+    _OPERATOR,
+    _Chat,
+    _detach_routers,
+    _Env,
+    run,
+)
 from tests.test_launch_reliability import _PAYLOAD, FakeVk, _fake_vk  # noqa: F401 — фикстура
 
 REAL_SCREEN = True
@@ -665,7 +679,7 @@ def test_operator_is_told_that_a_client_link_is_not_for_them(core: Any) -> None:
 
 
 # --- автомат kotbot ---------------------------------------------------------------
-# Пути автомата живут в соседней ветке, поэтому ядро здесь подменено.
+# Ответы экрана по отдельности: ядро подменено. Вся цепочка через ядро — ниже.
 
 
 def _kotbot_core(monkeypatch: pytest.MonkeyPatch, *answers: Any) -> list[tuple[str, Any]]:
@@ -685,6 +699,8 @@ def _kotbot_core(monkeypatch: pytest.MonkeyPatch, *answers: Any) -> list[tuple[s
             "cabinet_ref": None,
             "cabinet_title": "Анна",
             "sent_at": None,
+            "channel": "vk_personal",
+            "repeated_at": None,
             "last_error": None,
             "message_text": "Пришлите ключи <срочно>",
         },
@@ -838,3 +854,348 @@ def test_panel_email_is_saved_only_after_the_button(
         assert "подтверждена" in env.text and calls[-1] == "/operator/email/confirm"
 
     run(scenario)
+
+
+# --- деньги: включение и остановка без ответа --------------------------------------
+
+
+def _lose_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Ядро выполнило действие, но ответ до бота не дошёл."""
+    real = core_client.request
+
+    async def request(method: str, path: str, **kwargs: Any) -> dict[str, Any]:
+        answer = await real(method, path, **kwargs)
+        if path.endswith(("/start", "/stop")):
+            raise CoreUnavailable("ReadTimeout")
+        return answer
+
+    monkeypatch.setattr("bot.core_client.request", request)
+
+
+def test_uncertain_start_can_be_stopped_at_once(core: Any) -> None:
+    async def scenario(env: _CoreEnv) -> None:
+        FakeVk.launch_error = CampaignPartlyStartedError("x")
+        FakeVk.stop_error = RuntimeError("y")
+        await env.write("/menu")
+        await env.jump("go:start:1")
+        await env.press("camp:start:1")
+        assert "могут идти и тратить деньги" in env.text
+        assert "go:stop:1" in env.buttons
+
+        # Остановка тоже не прошла: повторить можно с этого же экрана.
+        await env.press("go:stop:1")
+        await env.press("camp:stop:1")
+        assert "показы могут продолжаться" in env.text and "go:stop:1" in env.buttons
+
+        # Экран включения, открытый позже, тоже ведёт к остановке.
+        await env.jump("go:start:1")
+        assert "уже включены" in env.text and "go:stop:1" in env.buttons
+
+        FakeVk.stop_error = None
+        await env.press("go:stop:1")
+        await env.press("camp:stop:1")
+        assert "остановлена в VK" in env.text and "go:start:1" in env.buttons
+
+    core(scenario)
+
+
+def test_rejected_start_says_nothing_is_running(core: Any) -> None:
+    async def scenario(env: _CoreEnv) -> None:
+        FakeVk.launch_error = RuntimeError("x")
+        await env.write("/menu")
+        await env.jump("go:start:1")
+        await env.press("camp:start:1")
+        assert "Показы не включены" in env.text
+        assert "go:start:1" in env.buttons and "go:stop:1" not in env.buttons
+
+    core(scenario)
+
+
+def test_lost_answers_warn_about_money(core: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    _lose_answers(monkeypatch)
+
+    async def scenario(env: _CoreEnv) -> None:
+        await env.write("/menu")
+        await env.jump("go:start:1")
+        await env.press("camp:start:1")
+        assert "Показы могли включиться" in env.text
+        assert {"go:stop:1", "go:campaign:1"} <= set(env.buttons)
+        assert "camp:start:1" not in env.buttons, "повторять вслепую нельзя"
+
+        await env.press("go:stop:1")
+        await env.press("camp:stop:1")
+        assert "могут продолжаться" in env.text and "go:stop:1" in env.buttons
+
+    core(scenario)
+
+
+def test_stop_of_a_campaign_that_never_reached_vk_is_honest(core: Any) -> None:
+    async def scenario(env: _CoreEnv) -> None:
+        async with env.maker() as session:
+            campaign = await session.get_one(Campaign, 2)
+            campaign.external_id = None
+            await session.commit()
+        await env.write("/stop_campaign 2")
+        await env.press("camp:stop:2")
+        assert "В VK её не создавали" in env.text and FakeVk.calls == []
+
+        await env.write("/stop_campaign 999")
+        await env.press("camp:stop:999")
+        assert "не найдена" in env.text and "go:stop:999" not in env.buttons
+
+    core(scenario)
+
+
+def test_long_client_name_does_not_hide_the_campaign_state(core: Any) -> None:
+    async def scenario(env: _CoreEnv) -> None:
+        async with env.maker() as session:
+            client = await session.get_one(Client, 1)
+            client.full_name = "Общество с ограниченной ответственностью " * 3
+            await session.commit()
+        await env.write("/menu")
+        await env.jump("go:campaigns")
+        markup = env.chat.messages[env.screen_id]["markup"]
+        labels = {b.callback_data: b.text for row in markup.inline_keyboard for b in row}
+        assert labels["go:campaign:1"].startswith("№1 · ⏸ готова, показы выключены")
+        assert labels["go:campaign:2"].startswith("№2 · ▶️ показы идут · Общество")
+
+    core(scenario)
+
+
+# --- автомат kotbot через настоящее ядро --------------------------------------------
+
+
+class _Kotbot:
+    """Сервис kotbot по сценарию: ответы по очереди, исключение вместо ответа — отказ."""
+
+    def __init__(self, created: list[Any], sent: list[Any] | None = None) -> None:
+        self.created, self.sent = created, sent or []
+        self.calls: list[str] = []
+
+    async def create_advertiser(self, *args: Any, **kwargs: Any) -> KotbotAdvertiser:
+        self.calls.append("create")
+        await asyncio.sleep(0.01)
+        answer: KotbotAdvertiser = self._next(self.created)
+        return answer
+
+    async def send_chat_message(self, peer_id: int, text: str) -> int:
+        self.calls.append("send")
+        answer: int = self._next(self.sent)
+        return answer
+
+    @staticmethod
+    def _next(queue: list[Any]) -> Any:
+        answer = queue.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+
+_FIRST = KotbotAdvertiser("aaa1@agency_client", "Один")
+_SECOND = KotbotAdvertiser("bbb2@agency_client", "Два")
+
+
+def _kotbot_on(monkeypatch: pytest.MonkeyPatch, service: _Kotbot) -> None:
+    settings = get_settings()
+    monkeypatch.setattr(settings, "kotbot_auto_enabled", True)
+    monkeypatch.setattr(settings, "kotbot_base_url", "http://kotbot.test")
+    monkeypatch.setattr(settings, "kotbot_vk_peer_id", 2000000001)
+    monkeypatch.setattr(kotbot_cabinets, "_adapter", lambda _settings: service)
+
+
+async def _kotbot_client(env: _CoreEnv) -> None:
+    async with env.maker() as session:
+        client = await session.get_one(Client, 12)
+        client.full_name, client.tax_id = "ООО Ромашка", "7707083893"
+        client.connection_method = "kotbot"
+        await session.commit()
+    await env.write("/menu")
+    await env.jump("go:conn:12")
+
+
+async def _kotbot_request(env: _CoreEnv) -> KeyRequest:
+    async with env.maker() as session:
+        row = await session.scalar(select(KeyRequest).where(KeyRequest.client_id == 12))
+        assert row is not None
+        return row
+
+
+def test_kotbot_chain_by_hand(core: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Выбор кабинета, текст для ручной отправки, ожидание, отмена."""
+    service = _Kotbot([KotbotConfirmCabinet((_FIRST, _SECOND)), _SECOND], [KotbotReauthRequired()])
+    _kotbot_on(monkeypatch, service)
+
+    async def scenario(env: _CoreEnv) -> None:
+        await _kotbot_client(env)
+        number = env.screen_id
+        await asyncio.gather(*(env.press("conn:kotbot:12:create", number) for _ in range(3)))
+        assert "непонятно, этого ли он клиента" in env.text and service.calls == ["create"]
+        await env.press("conn:pick:1")
+        assert "Отправьте просьбу сами" in env.text
+        row = await _kotbot_request(env)
+        assert row.cabinet_ref == _SECOND.external_ref
+        await env.press(f"keys:sent:{row.id}")
+        assert "ждём ответ kotbot" in env.text
+
+        # Просьбу отправил человек: бот сам в чат не пишет, и кнопки напоминания нет.
+        await env.press("go:conn:12")
+        assert "conn:kotbot:12:wait" in env.buttons
+        assert "conn:kotbot:12:repeat" not in env.buttons and "напомнить" not in env.text
+        await env.press("conn:kotbot:12:wait")
+        assert "ждём ответа" in env.text
+        await env.press("conn:off:12")
+        await env.press("conn:kotbot:12:cancel")
+        assert "Запрос отменён" in env.text and "conn:kotbot:12:create" in env.buttons
+
+    core(scenario)
+
+
+def test_kotbot_is_reminded_only_once(core: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    service = _Kotbot([_SECOND], [7, 8])
+    _kotbot_on(monkeypatch, service)
+
+    async def scenario(env: _CoreEnv) -> None:
+        await _kotbot_client(env)
+        await env.press("conn:kotbot:12:create")
+        assert "получил просьбу" in env.text
+        await env.press("conn:kotbot:12:repeat")
+        assert "через 30 минут" in env.text
+        async with env.maker() as session:
+            row = await session.get_one(KeyRequest, (await _kotbot_request(env)).id)
+            row.sent_at = datetime.now(UTC) - timedelta(hours=1)
+            await session.commit()
+        await env.jump("go:conn:12")
+        await env.press("conn:kotbot:12:repeat")
+        assert service.calls == ["create", "send", "send"]
+        assert "conn:kotbot:12:repeat" not in env.buttons
+
+    core(scenario)
+
+
+def test_stopped_kotbot_notice_opens_a_living_request(
+    core: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _kotbot_on(monkeypatch, _Kotbot([KotbotFlowFailed("cabinet_pending"), _SECOND], [7]))
+
+    async def scenario(env: _CoreEnv) -> None:
+        await _kotbot_client(env)
+        await env.press("conn:kotbot:12:create")
+        number = (await _kotbot_request(env)).id
+        await env.jump(f"go:key:{number}")
+        assert "не удалось создать" in env.text and "ещё не показал" in env.text
+        # Ключи к несозданному кабинету ядро не примет: таких кнопок нет.
+        assert not [data for data in env.buttons if data.startswith("keys:")]
+        await env.press("go:conn:12")
+        await env.press("conn:kotbot:12:repeat")
+        await env.jump(f"go:key:{number}")
+        assert "ждём ответ kotbot" in env.text and "go:conn:12" in env.buttons
+        await env.jump("go:keys")
+        assert f"keys:open:{number}" in env.buttons
+
+    core(scenario)
+
+
+def test_busy_kotbot_says_that_nothing_has_started(
+    core: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _kotbot_on(monkeypatch, _Kotbot([]))
+    monkeypatch.setattr(kotbot_cabinets, "_chains", kotbot_cabinets.MAX_CHAINS)
+
+    async def scenario(env: _CoreEnv) -> None:
+        await _kotbot_client(env)
+        await env.press("conn:kotbot:12:create")
+        assert "Сейчас создаются другие кабинеты" in env.text
+        assert "Уже выполняется" not in env.text and "conn:kotbot:12:create" in env.buttons
+
+    core(scenario)
+
+
+def test_method_change_asks_before_cancelling_the_request(
+    core: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _kotbot_on(monkeypatch, _Kotbot([_SECOND], [7]))
+
+    async def scenario(env: _CoreEnv) -> None:
+        await _kotbot_client(env)
+        await env.press("conn:kotbot:12:create")
+        await env.press("go:method:12")
+        await env.press("conn:method:12:client_keys")
+        assert "будет отменён" in env.text
+        assert (await _kotbot_request(env)).status == "sent"
+        await env.press("conn:methodok:12:client_keys")
+        assert "Способ изменён" in env.text
+        assert (await _kotbot_request(env)).status == "cancelled"
+        # Запроса больше нет: терять нечего, вопрос не нужен.
+        await env.press("go:method:12")
+        await env.press("conn:method:12:kotbot")
+        assert "Способ изменён" in env.text
+
+    core(scenario)
+
+
+# --- клиент и подсказки на экранах с секретом ---------------------------------------
+
+
+def test_double_yes_keeps_the_good_news(core: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(get_settings(), "bot_username", "test_bot")
+
+    async def scenario(env: _CoreEnv) -> None:
+        async with env.maker() as session:
+            client = await session.get_one(Client, 1)
+            code = (await create_link(session, client)).partition("start=")[2]
+            await session.commit()
+        await env.write(f"/start {code}", user_id=777)
+        number = max(env.chat.messages)
+        await asyncio.gather(
+            *(env.press("guest:link", number, user_id=777) for _ in range(3)),
+        )
+        assert "Telegram подключён" in env.last
+        async with env.maker() as session:
+            assert (await session.get_one(Client, 1)).telegram_user_id == 777
+        # Следующая, уже потраченная ссылка честно называется устаревшей.
+        await env.write(f"/start {code}", user_id=777)
+        assert "устарела" in env.last
+
+    core(scenario)
+
+
+def test_help_on_the_sign_in_link_screen(core: Any) -> None:
+    async def scenario(env: _CoreEnv) -> None:
+        await env.write("/menu")
+        await env.jump("go:admin")
+        assert "token=" in env.text and "howto:panel_link" in env.buttons
+        await env.press("howto:panel_link")
+        assert "token=" not in env.text
+        await env.press(env.buttons[-2])
+        assert "token=" in env.text
+        assert "token=" not in str(await screen._load(env.bot, _OPERATOR))
+
+    core(scenario)
+
+
+def test_help_on_the_telegram_code_step_keeps_the_digits(
+    core: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("bot.api_client.userbot_configured", lambda: True)
+
+    async def status(_user: int) -> Any:
+        return SimpleNamespace(authorized=False, unreachable=False)
+
+    async def start(_user: int, _phone: str) -> str:
+        return "fake-hash"
+
+    monkeypatch.setattr("bot.api_client.userbot_status", status)
+    monkeypatch.setattr("bot.api_client.userbot_start_auth", start)
+
+    async def scenario(env: _CoreEnv) -> None:
+        await env.write("/link_userbot")
+        await env.write("+70000000000")
+        await env.press("code:d:1")
+        await env.press("code:d:2")
+        await env.press("howto:userbot_phone")
+        assert "Наберите код кнопками" in env.text
+        await env.press(env.buttons[-2])
+        assert "Код: 1 2" in env.text and "code:ok" in env.buttons
+        assert (await env.state())[0] == "LinkUserbot:entering_code"
+
+    core(scenario)
