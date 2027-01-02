@@ -16,6 +16,7 @@ from config.settings import get_settings
 
 from bot import api_client
 from bot.api_client import KotbotUnavailable
+from bot.keyboards import buttons
 
 logger = logging.getLogger(__name__)
 
@@ -53,7 +54,11 @@ async def _notify_operators(bot: Bot) -> None:
     """Разослать уведомление всем операторам; сбой одному — не валит остальных."""
     for operator_id in sorted(get_settings().operator_telegram_ids):
         try:
-            await bot.send_message(operator_id, REAUTH_MESSAGE)
+            await bot.send_message(
+                operator_id,
+                REAUTH_MESSAGE,
+                reply_markup=buttons(("🤖 Подключить kotbot", "go:link_kotbot")),
+            )
         except Exception:  # noqa: BLE001 — недоставка одному оператору не блокер поллера
             logger.warning("kotbot_watch: failed to notify operator %s", operator_id)
 

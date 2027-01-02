@@ -95,7 +95,7 @@ from services.mapping import (
     build_campaign_spec,
     campaign_dates,
 )
-from services.notifier import notify_operator
+from services.notifier import NotifyButton, notify_operator
 from services.secret_box import NotConfiguredError
 from services.senler import detect_senler
 from services.stats import fetch_campaign_stats, store_snapshot
@@ -1195,7 +1195,8 @@ async def launch_from_creative(
     )
     session.add(campaign)
     await session.flush()
-    await campaign_status.transition(session, campaign, status)
+    # С `issue` показы только возможны: о запуске клиенту не сообщаем.
+    await campaign_status.transition(session, campaign, status, notify_client=not result.issue)
 
     message = _outcome_message(
         status,
@@ -1208,7 +1209,12 @@ async def launch_from_creative(
         message = f"{message}\n{senler_note}"
     if fallback or result.issue:
         # Честная обратная связь: успех не имитируем (CLAUDE.md §7).
-        await notify_operator(message)
+        button = (
+            NotifyButton("🚀 Открыть кампании", "campaign", campaign.id)
+            if result.issue
+            else NotifyButton("📄 Открыть анкету", "brief", brief_id)
+        )
+        await notify_operator(message, [button])
     return LaunchOutcome(campaign_status=status, campaign_id=campaign.id, message=message)
 
 
@@ -1575,13 +1581,17 @@ async def _undo_failed_start(
         )
     except Exception as exc:  # noqa: BLE001
         logger.exception("campaign %s may be running after a failed start", campaign.id)
-        await campaign_status.transition(session, campaign, campaign_status.LAUNCHED)
+        await campaign_status.transition(
+            session, campaign, campaign_status.LAUNCHED, notify_client=False
+        )
         message = (
             f"🚨 Кампания №{campaign.id}: включение показов оборвалось, остановить её не "
             "удалось. Показы могут идти и тратить деньги. Проверьте её в рекламном "
             f"кабинете VK. Номер кампании в VK: {campaign.external_id}"
         )
-        await notify_operator(message)
+        await notify_operator(
+            message, [NotifyButton("🚀 Открыть кампании", "campaign", campaign.id)]
+        )
         raise CampaignStartError("start_uncertain", message) from exc
 
 

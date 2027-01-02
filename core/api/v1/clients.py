@@ -143,6 +143,17 @@ class DuplicateOut(BaseModel):
     telegram: str | None
 
 
+class NotificationOut(BaseModel):
+    """Последнее уведомление клиенту. `status`: `pending` | `sent` | `failed`."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    kind: str
+    channel: str
+    status: str
+    created_at: datetime
+
+
 class ClientDetailOut(BaseModel):
     id: int
     full_name: str | None
@@ -161,6 +172,7 @@ class ClientDetailOut(BaseModel):
     created_at: datetime
     possible_duplicate_of: DuplicateOut | None
     connection: ConnectionOut
+    last_notification: NotificationOut | None
 
 
 class ClientCreateIn(BaseModel):
@@ -280,6 +292,11 @@ async def _card(session: AsyncSession, client_id: int) -> ClientDetailOut:
             else None
         ),
         connection=ConnectionOut.model_validate(card.connection),
+        last_notification=(
+            NotificationOut.model_validate(card.last_notification)
+            if card.last_notification is not None
+            else None
+        ),
     )
 
 

@@ -69,7 +69,7 @@ def notices(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     async def fetch(token: str, peer_id: int, cmid: int) -> list[ChatMessage]:
         return [ChatMessage(3, KEYS, False, 2, ())] if cmid < 3 else []
 
-    async def notify(text: str) -> None:
+    async def notify(text: str, buttons: Any = ()) -> None:
         sent.append(text)
 
     monkeypatch.setattr(kr, "request_own_account_token", issue)

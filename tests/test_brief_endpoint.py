@@ -77,11 +77,11 @@ def test_submit_brief_with_known_email_does_not_return_login_link(
     """Чужая почта в анкете не даёт входа в кабинет: ссылка уходит на почту клиента."""
     sent: list[tuple[str, str]] = []
 
-    async def fake_send(email: str, magic_link: str, **kwargs: Any) -> bool:
-        sent.append((email, magic_link))
+    async def fake_send(email: str, _subject: str, body: str) -> bool:
+        sent.append((email, body))
         return True
 
-    monkeypatch.setattr("services.client_access.send_login_link", fake_send)
+    monkeypatch.setattr("services.client_notify.send_letter", fake_send)
 
     victim = {**VALID_INDIVIDUAL, "email": "victim@e.com", "phone": "+79990000001"}
     stranger = {**VALID_INDIVIDUAL, "email": " Victim@E.com ", "phone": "+79990000002"}

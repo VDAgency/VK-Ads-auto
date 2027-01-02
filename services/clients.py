@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+from db.client_notifications import get_last_client_notification
 from db.clients import (
     delete_client_rows,
     find_client_by_phone_or_telegram,
@@ -26,7 +27,7 @@ from db.clients import (
 from db.community_tokens import list_community_token_rows
 from db.contacts import normalize_email
 from db.key_requests import cancel_client_requests
-from db.models import Brief, Client, ClientBankDetails
+from db.models import Brief, Client, ClientBankDetails, ClientNotification
 from db.repositories import (
     archive_ad_account,
     count_briefs_by_client,
@@ -39,9 +40,10 @@ from db.repositories import (
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from services.account_settings import ensure_method_available
+from services.account_settings import CLIENT_KEYS, ensure_method_available
 from services.client_access import change_email, revoke_access
 from services.client_errors import ClientError
+from services.client_notify import record_keys_needed
 from services.connections import ConnectionView, get_connection, get_connections
 from services.contact import Contact, ContactParseError, ContactType, detect_contact
 from services.launch_service import _community_reference
@@ -78,6 +80,7 @@ class ClientCard:
     bank_details: ClientBankDetails | None
     connection: ConnectionView
     possible_duplicate_of: Client | None
+    last_notification: ClientNotification | None
 
 
 def display_name(client: Client) -> str:
@@ -194,6 +197,7 @@ async def get_card(session: AsyncSession, account_id: int, client_id: int) -> Cl
         possible_duplicate_of=(
             await get_client(session, account_id, original_id) if original_id is not None else None
         ),
+        last_notification=await get_last_client_notification(session, account_id, client_id),
     )
 
 
@@ -235,6 +239,8 @@ async def create_by_operator(
     client.connection_attempt = int(connection_method is not None)
     client.possible_duplicate_of_id = same.id if same is not None else None
     await session.flush()
+    if connection_method == CLIENT_KEYS:
+        await record_keys_needed(session, client)
     return client
 
 

@@ -29,6 +29,7 @@ from bot.handlers import (
     link_kotbot,
     link_userbot,
     menu,
+    notify_go,
     pending,
     send_brief,
     senler,
@@ -77,6 +78,8 @@ def routers() -> list[Router]:
         surfaces.router,
         userbot_status.router,
         key_requests.router,
+        # `go:<действие>:<id>` с уведомлений; разделы `go:<раздел>` разобраны выше.
+        notify_go.router,
         # Непонятный текст и неизвестные кнопки — после всех операторских роутеров.
         fallback.router,
         # Визитка для чужих — последней: ловит только не-операторские апдейты.
