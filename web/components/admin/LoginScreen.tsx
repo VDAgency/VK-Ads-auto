@@ -2,168 +2,167 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 
+import { useAction } from "@/lib/adminAction";
+import { adminSend, errorText } from "@/lib/adminApi";
 import { ApiError } from "@/lib/api";
-import { adminFetch } from "@/lib/adminApi";
 
+import { QuestionIcon } from "../tour/QuestionIcon";
+import { AuthCard } from "./AuthCard";
 import { LoginHelp } from "./LoginHelp";
+import { Notice } from "./ui/Notice";
 import { PasswordField } from "./ui/PasswordField";
 
-/**
- * Вход в панель оператора: user ID в Telegram + пароль (spec 2026-08-31 §3).
- *
- * Пластика — эталон `LoginModal.tsx` (карточка, бейдж, кикер, заголовок,
- * подзаголовок, кнопка во всю ширину), но не сама модалка: здесь это не
- * оверлей поверх страницы, а единственный экран, пока нет сессии.
- *
- * Старый вход по одноразовой ссылке (`?token=` → `/admin/authenticate`)
- * обрабатывается до этого компонента, в `page.tsx` — здесь только пароль.
- */
+/** Вход в панель управления: почта или Telegram ID и пароль. */
 export function LoginScreen({
   notice,
   onLoggedIn,
 }: {
-  /** Сообщение над формой: магик-линк не сработал либо сессия закончилась
-   * (`onSessionExpired` в `page.tsx`) — оба случая показываются тут же, чтобы
-   * оператор понимал, почему его вернуло на вход, а не гадал. */
-  notice: string;
-  onLoggedIn: () => void;
+  /** Почему человек здесь: ссылка не сработала, сессия закончилась, пароль сменён. */
+  notice: { text: string; ok: boolean } | null;
+  onLoggedIn: () => Promise<void>;
 }) {
-  const [telegramId, setTelegramId] = useState("");
+  const [login, setLogin] = useState("");
   const [password, setPassword] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
   const [showHelp, setShowHelp] = useState(false);
+  const [forgot, setForgot] = useState(false);
+  const { busy, message, setMessage, run } = useAction();
 
-  // Бот после `/set_password` присылает ссылку `/admin.html#user_id=…`. Именно
-  // hash, а не query: он не уходит на сервер и не оседает в журналах. Прочитать
-  // его можно только после монтирования (страница пререндерится статически),
-  // поэтому одноразовый setState на старте; из адреса ID сразу убираем.
+  // Бот после `/set_password` присылает `/admin.html#user_id=…`. Прочитать адрес можно
+  // только в браузере, после монтирования.
   useEffect(() => {
     const linkedId = /^#user_id=(\d+)$/.exec(location.hash)?.[1];
     if (!linkedId) return;
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setTelegramId(linkedId);
+    setLogin(linkedId);
     history.replaceState(null, "", location.pathname + location.search);
   }, []);
 
-  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+  if (forgot) return <ForgotPassword onBack={() => setForgot(false)} />;
+
+  function submit(event: FormEvent) {
     event.preventDefault();
-    setError("");
-
-    const idValue = telegramId.trim();
-    if (!idValue || !password) {
-      setError("Введите user ID и пароль.");
+    const value = login.trim();
+    if (!value || !password) {
+      setMessage({ text: "Введите почту или Telegram ID и пароль.", ok: false });
       return;
     }
-    if (/^(\+|[78]\d{10}$)/.test(idValue.replace(/[\s()-]/g, ""))) {
-      setError(
-        "Похоже на номер телефона, а нужен user ID. Его пришлёт бот по команде /set_password.",
-      );
-      return;
-    }
-    if (!/^\d+$/.test(idValue)) {
-      setError("User ID состоит только из цифр. Его пришлёт бот по команде /set_password.");
-      return;
-    }
-
-    setBusy(true);
-    try {
-      await adminFetch("/login", {
-        method: "POST",
-        body: JSON.stringify({ telegram_id: Number(idValue), password }),
+    if (!value.includes("@") && !/^\d+$/.test(value)) {
+      setMessage({
+        text: "Нужна почта или Telegram ID, это число. Его пришлёт бот по команде /set_password.",
+        ok: false,
       });
-      onLoggedIn();
       return;
-    } catch (err) {
-      if (err instanceof ApiError) {
-        setError(
-          err.status === 429
-            ? "Слишком много попыток. Подождите минуту."
-            : "Не подходит user ID или пароль.",
-        );
-      } else {
-        setError("Не получилось связаться с сервером. Проверьте связь и попробуйте снова.");
-      }
     }
-    setBusy(false);
+    void run(
+      async () => {
+        await adminSend("POST", "/login", { login: value, password });
+        await onLoggedIn();
+      },
+      (error) =>
+        error instanceof ApiError && error.status === 401
+          ? "Не подходит логин или пароль."
+          : errorText(error),
+    );
   }
 
-  const shownError = error || notice;
-
   return (
-    <main className="adm-auth">
-      <div className="adm-auth__card">
-        <span className="adm-auth__badge" aria-hidden="true">
-          A
-        </span>
-        <span className="adm-auth__kicker">Панель оператора</span>
-        <h1 className="adm-auth__title">
-          Ads<span className="adm-brand__dot">·</span>auto
-        </h1>
-        <p className="adm-auth__sub">Брифы, кампании и кабинеты клиентов — в одном месте.</p>
-
-        <form noValidate onSubmit={(event) => void handleSubmit(event)}>
-          <div className="form-field">
-            <div className="adm-auth__label">
-              <label htmlFor="op-telegram-id">Ваш user ID в Telegram</label>
-              <button
-                className="adm-auth__help"
-                type="button"
-                aria-label="Как узнать user ID и пароль"
-                title="Как узнать user ID и пароль"
-                aria-haspopup="dialog"
-                onClick={() => setShowHelp(true)}
-              >
-                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-                  <circle cx="12" cy="12" r="9.5" stroke="currentColor" strokeWidth="1.8" />
-                  <path
-                    d="M9.4 9.3a2.7 2.7 0 1 1 4 2.4c-.9.5-1.4 1-1.4 1.9"
-                    stroke="currentColor"
-                    strokeWidth="1.8"
-                    strokeLinecap="round"
-                  />
-                  <circle cx="12" cy="16.7" r="1.1" fill="currentColor" />
-                </svg>
-              </button>
-            </div>
-            <input
-              id="op-telegram-id"
-              name="telegram_id"
-              type="text"
-              inputMode="numeric"
-              autoComplete="username"
-              placeholder="Например, 123456789"
-              value={telegramId}
-              onChange={(event) => setTelegramId(event.target.value)}
-              required
-            />
+    <AuthCard
+      title="Вход в панель управления"
+      sub="Клиенты, анкеты и реклама в одном месте. Для администраторов сервиса."
+    >
+      <form noValidate onSubmit={submit}>
+        <div className="form-field">
+          <div className="adm-auth__label">
+            <label htmlFor="op-login">Почта или Telegram ID</label>
+            <button
+              className="adm-help-link"
+              type="button"
+              aria-label="Как получить логин и пароль"
+              title="Как получить логин и пароль"
+              aria-haspopup="dialog"
+              onClick={() => setShowHelp(true)}
+            >
+              <QuestionIcon />
+            </button>
           </div>
+          <input
+            id="op-login"
+            name="login"
+            type="text"
+            autoComplete="username"
+            autoCapitalize="none"
+            spellCheck={false}
+            value={login}
+            onChange={(event) => setLogin(event.target.value)}
+            required
+          />
+        </div>
 
-          <PasswordField label="Пароль" value={password} onChange={setPassword} />
+        <PasswordField label="Пароль" value={password} onChange={setPassword} />
+        <Notice message={message ?? notice} />
 
-          <div className="adm-auth__error" role="alert" hidden={!shownError}>
-            {shownError}
-          </div>
+        <button className="btn btn--primary adm-auth__submit" type="submit" disabled={busy}>
+          {busy ? "Входим…" : "Войти"}
+        </button>
+      </form>
 
-          <button
-            className={
-              busy
-                ? "btn btn--primary adm-auth__submit is-loading"
-                : "btn btn--primary adm-auth__submit"
-            }
-            type="submit"
-            disabled={busy}
-          >
-            {busy ? "Входим…" : "Войти"}
-          </button>
-        </form>
-
-        <p className="adm-auth__hint">
-          Задать пароль и узнать user ID: команда /set_password в боте.
-        </p>
-      </div>
+      <button className="adm-link" type="button" onClick={() => setForgot(true)}>
+        Забыли пароль?
+      </button>
+      <p className="adm-auth__hint">Первый пароль задаётся в боте командой /set_password.</p>
 
       {showHelp ? <LoginHelp onClose={() => setShowHelp(false)} /> : null}
-    </main>
+    </AuthCard>
+  );
+}
+
+function ForgotPassword({ onBack }: { onBack: () => void }) {
+  const [email, setEmail] = useState("");
+  const { busy, message, setMessage, run } = useAction();
+
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    const value = email.trim();
+    if (!value.includes("@")) {
+      setMessage({ text: "Введите почту, привязанную к панели.", ok: false });
+      return;
+    }
+    void run(async () => {
+      await adminSend("POST", "/request-link", { email: value });
+      // Ядро не говорит, есть ли такая почта, и мы не обещаем лишнего.
+      return (
+        "Если эта почта привязана к панели, письмо со ссылкой придёт в течение нескольких минут. " +
+        "Проверьте и папку «Спам»."
+      );
+    });
+  }
+
+  return (
+    <AuthCard title="Забыли пароль?" sub="Пришлём на почту ссылку, по ней вы зададите новый.">
+      <form noValidate onSubmit={submit}>
+        <div className="form-field">
+          <label htmlFor="op-email">Почта</label>
+          <input
+            id="op-email"
+            name="email"
+            type="email"
+            autoComplete="email"
+            autoFocus
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+          />
+        </div>
+        <Notice message={message} />
+        <button className="btn btn--primary adm-auth__submit" type="submit" disabled={busy}>
+          {busy ? "Отправляем…" : "Прислать ссылку"}
+        </button>
+      </form>
+      <button className="adm-link" type="button" onClick={onBack}>
+        Ко входу
+      </button>
+      <p className="adm-auth__hint">
+        Почта не привязана? Задайте новый пароль в боте командой /set_password.
+      </p>
+    </AuthCard>
   );
 }

@@ -592,7 +592,7 @@ async def _hand_over(session: AsyncSession, account_id: int, request_id: int) ->
     await notify_operator(
         f"🔐 Вход ВКонтакте слетел, написать kotbot не получилось: {label}.\n"
         "Скопируйте и отправьте в чат kotbot текст из следующего сообщения, затем в /keys нажмите "
-        "«Я отправил(а) сам(а)». Ответ пришлите туда же файлом. Вернуть автомат: /link_kotbot",
+        "«✅ Я отправила». Ответ пришлите туда же файлом. Вернуть автомат: /link_kotbot",
         [_key_button(request_id)],
     )
     await notify_operator(text)

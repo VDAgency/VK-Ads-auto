@@ -11,6 +11,9 @@ import { MaterialsSection } from "@/components/client/MaterialsSection";
 import { PasswordForm } from "@/components/client/PasswordForm";
 import { ProfileSection } from "@/components/client/ProfileSection";
 import { ProgressSection } from "@/components/client/ProgressSection";
+import { CLIENT_TOURS } from "@/components/tour/hints";
+import { TourButton } from "@/components/tour/TourButtons";
+import { TourHost } from "@/components/tour/TourHost";
 import { ApiError, apiFetch, withToken, type CabinetView } from "@/lib/api";
 import { forgetLinkToken, linkToken, takeLinkToken } from "@/lib/linkToken";
 import { goToLogin } from "@/lib/login";
@@ -150,9 +153,10 @@ export function CabinetApp({ contactUrl }: { contactUrl: string | null }) {
       <header className="cab-header">
         <div className="cab-header__inner">
           <Link className="cab-brand" href="/">
-            Ads<span className="cab-brand__dot">·</span>auto
+            VK Ads <span className="cab-brand__dot">Auto</span>
           </Link>
           {contactUrl ? <ContactLink className="btn cab-contact" href={contactUrl} /> : null}
+          {ready ? <TourButton tour="client-tour-button" /> : null}
         </div>
         {ready ? (
           <nav className="cab-nav" aria-label="Разделы личного кабинета" data-tour="client-nav">
@@ -254,6 +258,15 @@ export function CabinetApp({ contactUrl }: { contactUrl: string | null }) {
                   onLogout={() => void logout()}
                 />
               ) : null}
+              <TourHost
+                tours={CLIENT_TOURS}
+                screen={section}
+                home={{ screen: "progress", hash: "#progress" }}
+                scope="cabinet"
+                userId={view.client_id}
+                seen={view.tours_seen}
+                token={token}
+              />
             </ClosedContext>
           ) : null}
         </div>

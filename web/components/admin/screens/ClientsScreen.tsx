@@ -1,29 +1,60 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
-import { ApiError } from "@/lib/api";
-import {
-  adminFetch,
-  contactLine,
-  STATUS_RU,
-  type ClientBankDetails,
-  type ClientDetail,
-  type ClientRow,
-} from "@/lib/adminApi";
+import { contactLine, type ClientRow, type Paged } from "@/lib/adminApi";
+import { plural } from "@/lib/adminFormat";
+import { routeHash } from "@/lib/adminRoute";
 import { useAdminResource } from "@/lib/useAdminResource";
 
-import { SendBrief } from "../SendBrief";
-import { BackLink } from "../ui/BackLink";
+import { AddClient } from "../clients/AddClient";
+import { SendForm } from "../clients/SendForm";
+import { Badge, ConnectionBadge } from "../ui/Badge";
 import { EmptyState } from "../ui/EmptyState";
 import { ErrorState } from "../ui/ErrorState";
+import { Pager } from "../ui/Pager";
 import { Row } from "../ui/Row";
-import { SkeletonCard, SkeletonRows } from "../ui/Skeleton";
+import { SkeletonRows } from "../ui/Skeleton";
+import { Tabs } from "../ui/Tabs";
 
-function ClientList({ onOpenClient }: { onOpenClient: (id: number) => void }) {
-  const [state, retry] = useAdminResource<{ items: ClientRow[] }>("/clients");
-  const [query, setQuery] = useState("");
-  const [showSend, setShowSend] = useState(false);
+const PER_PAGE = 20;
+const SEARCH_DELAY_MS = 300;
+const STATUSES = ["active", "duplicates", "archived"] as const;
+
+// Запрос переживает переход в карточку и обратно, но в адрес не попадает: там имена людей.
+let rememberedQuery = "";
+
+export function ClientsScreen({ filter }: { filter: URLSearchParams }) {
+  const status = STATUSES.find((item) => item === filter.get("status")) ?? "active";
+  const page = Math.max(1, Number(filter.get("page")) || 1);
+  const adding = filter.get("add");
+  const [typed, setTyped] = useState(rememberedQuery);
+  const [query, setQuery] = useState(rememberedQuery);
+
+  useEffect(() => {
+    if (typed.trim() === query) return;
+    const timer = setTimeout(() => {
+      rememberedQuery = typed.trim();
+      setQuery(rememberedQuery);
+      // Другой запрос — другой список: со второй страницы результатов начинать нельзя.
+      if (page > 1) location.hash = routeHash.clients({ status: statusParam(status) });
+    }, SEARCH_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [typed, query, page, status]);
+
+  const params = new URLSearchParams({ status, page: String(page), per_page: String(PER_PAGE) });
+  if (query) params.set("q", query);
+  const [state, reload] = useAdminResource<Paged<ClientRow>>(`/clients?${params}`, { keep: true });
+
+  // Страницы с таким номером уже нет (клиентов стало меньше): показываем последнюю.
+  const lastPage =
+    state.status === "ready" && state.data.page === page && state.data.total > 0
+      ? state.data.pages
+      : page;
+  useEffect(() => {
+    if (page > lastPage)
+      location.replace(routeHash.clients({ status: statusParam(status), page: lastPage }));
+  }, [page, lastPage, status]);
 
   return (
     <>
@@ -31,213 +62,154 @@ function ClientList({ onOpenClient }: { onOpenClient: (id: number) => void }) {
         <input
           className="adm-search"
           type="search"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-          placeholder="Поиск по имени или контакту"
-          aria-label="Поиск по клиентам"
+          value={typed}
+          onChange={(event) => setTyped(event.target.value)}
+          placeholder="Имя, почта, телефон или @имя"
+          aria-label="Поиск клиента"
+          data-tour="clients-search"
         />
-        <button className="btn" type="button" onClick={() => setShowSend((value) => !value)}>
-          {showSend ? "Свернуть" : "Отправить бриф клиенту"}
-        </button>
+        <a
+          className="btn btn--primary"
+          href={routeHash.clients({ add: "form" })}
+          data-tour="clients-send-form"
+        >
+          Отправить анкету
+        </a>
+        <a className="btn" href={routeHash.clients({ add: "client" })} data-tour="clients-add">
+          Добавить без анкеты
+        </a>
+        <a className="btn btn--ghost" href={routeHash.briefs()}>
+          Все анкеты
+        </a>
       </div>
 
-      {showSend ? <SendBrief /> : null}
+      {adding === "form" ? <SendForm closeHref={routeHash.clients()} /> : null}
+      {adding === "client" ? <AddClient closeHref={routeHash.clients()} /> : null}
+
+      <Tabs
+        label="Какие клиенты показаны"
+        tour="clients-filter"
+        active={status}
+        items={[
+          { key: "active", label: "В работе", href: routeHash.clients() },
+          {
+            key: "duplicates",
+            label: "Возможные дубли",
+            href: routeHash.clients({ status: "duplicates" }),
+          },
+          { key: "archived", label: "Архив", href: routeHash.clients({ status: "archived" }) },
+        ]}
+      />
 
       {state.status === "loading" ? <SkeletonRows /> : null}
-      {state.status === "error" ? <ErrorState onRetry={retry} /> : null}
-      {state.status === "ready" ? (
-        <ClientListReady items={state.data.items} query={query} onOpenClient={onOpenClient} />
-      ) : null}
-    </>
-  );
-}
-
-function ClientListReady({
-  items,
-  query,
-  onOpenClient,
-}: {
-  items: ClientRow[];
-  query: string;
-  onOpenClient: (id: number) => void;
-}) {
-  if (!items.length) {
-    return (
-      <EmptyState
-        title="Клиентов пока нет."
-        description="Они появятся здесь после первой отправки брифа."
-      />
-    );
-  }
-
-  // Поиск по имени и контактам — на сервере фильтрации нет, при сотнях
-  // клиентов список без него неприменим.
-  const needle = query.trim().toLowerCase();
-  const shown = needle
-    ? items.filter((client) =>
-        `${client.full_name ?? ""} ${contactLine(client)}`.toLowerCase().includes(needle),
-      )
-    : items;
-
-  if (!shown.length) {
-    return <EmptyState title={`Никто не найден по запросу «${query.trim()}».`} />;
-  }
-
-  return (
-    <div className="adm-list">
-      {shown.map((client) => (
-        <Row
-          key={client.id}
-          title={client.full_name || "Без имени"}
-          subtitle={contactLine(client)}
-          badge={<span className="badge">брифов: {client.brief_count}</span>}
-          onClick={() => onOpenClient(client.id)}
-        />
-      ))}
-    </div>
-  );
-}
-
-/** Реквизиты клиента — только на чтение (spec 2026-09-19 §E). Заполняет их сам
- * клиент в своём кабинете; оператору здесь править нечего. */
-function BankDetailsCard({ details }: { details: ClientBankDetails | null }) {
-  if (!details) {
-    return (
-      <div className="card">
-        <h3>Реквизиты</h3>
-        <p>Клиент ещё не заполнил.</p>
-      </div>
-    );
-  }
-  const rows: [string, string][] = [
-    ["Плательщик", details.payer_name],
-    ["Банк", details.bank_name],
-    ["БИК", details.bik],
-    ["Расчётный счёт", details.settlement_account],
-    ["Корр. счёт", details.correspondent_account],
-  ];
-  return (
-    <div className="card">
-      <h3>Реквизиты</h3>
-      <dl className="adm-bank">
-        {rows.map(([label, value]) => (
-          <div key={label}>
-            <dt>{label}</dt>
-            <dd>{value}</dd>
-          </div>
-        ))}
-      </dl>
-    </div>
-  );
-}
-
-function ClientDetailView({
-  id,
-  onBack,
-  onOpenBrief,
-}: {
-  id: number;
-  onBack: () => void;
-  onOpenBrief: (briefId: number) => void;
-}) {
-  const [state, retry] = useAdminResource<ClientDetail>(`/clients/${id}`, [id]);
-  const [revoking, setRevoking] = useState(false);
-  const [revokeError, setRevokeError] = useState("");
-  const [revoked, setRevoked] = useState(false);
-
-  async function handleRevoke() {
-    const confirmed = window.confirm(
-      "Отозвать доступ клиенту? Он выйдет из кабинета на всех устройствах, " +
-        "а выданные ему ссылки перестанут работать. Понадобится новая ссылка " +
-        "или вход по паролю.",
-    );
-    if (!confirmed) return;
-
-    setRevokeError("");
-    setRevoking(true);
-    try {
-      await adminFetch(`/clients/${id}/revoke-access`, { method: "POST" });
-      setRevoked(true);
-    } catch (err) {
-      if (err instanceof ApiError && typeof err.detail === "string") {
-        setRevokeError(err.detail);
-      } else {
-        setRevokeError("Не получилось связаться с сервером. Проверьте связь и попробуйте снова.");
-      }
-    }
-    setRevoking(false);
-  }
-
-  return (
-    <>
-      <BackLink label="← к клиентам" onClick={onBack} />
-      {state.status === "loading" ? <SkeletonCard /> : null}
-      {state.status === "error" ? (
-        <ErrorState message="Не удалось открыть клиента." onRetry={retry} />
-      ) : null}
+      {state.status === "error" ? <ErrorState error={state.error} onRetry={reload} /> : null}
       {state.status === "ready" ? (
         <>
-          <div className="card">
-            <h2>{state.data.full_name || "Клиент"}</h2>
-            <p>
-              {[state.data.email, state.data.phone, state.data.telegram]
-                .filter(Boolean)
-                .map((line, index) => (
-                  <span key={line}>
-                    {index > 0 ? <br /> : null}
-                    {line}
-                  </span>
-                ))}
-            </p>
-            <button
-              className="btn"
-              type="button"
-              disabled={revoking || revoked}
-              onClick={() => void handleRevoke()}
-            >
-              {revoked ? "Доступ отозван" : "Отозвать доступ"}
-            </button>
-            {revokeError ? (
-              <div className="result show err" role="status">
-                {revokeError}
-              </div>
-            ) : null}
-          </div>
-          <BankDetailsCard details={state.data.bank_details} />
-          <h2 className="section-title">Брифы</h2>
-          {state.data.briefs.length ? (
-            <div className="adm-list">
-              {state.data.briefs.map((brief) => (
-                <Row
-                  key={brief.id}
-                  title={`Бриф №${brief.id}`}
-                  badge={<span className="badge">{STATUS_RU[brief.status] ?? brief.status}</span>}
-                  onClick={() => onOpenBrief(brief.id)}
-                />
+          <p className="visually-hidden" role="status">
+            {`Найдено: ${plural(state.data.total, "клиент", "клиента", "клиентов")}`}
+          </p>
+          {state.data.items.length ? (
+            <div className="adm-list" data-tour="clients-list">
+              {state.data.items.map((client) => (
+                <ClientItem key={client.id} client={client} />
               ))}
             </div>
           ) : (
-            <EmptyState title="Брифов нет." description="Этот клиент ещё не присылал бриф." />
+            <NoClients
+              status={status}
+              query={query}
+              onReset={() => {
+                rememberedQuery = "";
+                setTyped("");
+                setQuery("");
+              }}
+            />
           )}
+          <Pager
+            page={state.data.page}
+            pages={state.data.pages}
+            hash={(next) => routeHash.clients({ status: statusParam(status), page: next })}
+          />
         </>
       ) : null}
     </>
   );
 }
 
-export function ClientsScreen({
-  clientId,
-  onOpenClient,
-  onCloseClient,
-  onOpenBrief,
+function statusParam(status: string): string | null {
+  return status === "active" ? null : status;
+}
+
+function ClientItem({ client }: { client: ClientRow }) {
+  const contacts = contactLine(client);
+  return (
+    <Row
+      title={client.display_name}
+      // Без имени контакт уже стоит в заголовке.
+      subtitle={[
+        contacts !== client.display_name ? contacts : null,
+        client.brief_count
+          ? plural(client.brief_count, "анкета", "анкеты", "анкет")
+          : "анкеты ещё нет",
+      ]
+        .filter(Boolean)
+        .join(" · ")}
+      href={routeHash.client(client.id)}
+      side={
+        <>
+          {client.possible_duplicate_of_id != null ? (
+            <Badge tone="warn">Возможен дубль</Badge>
+          ) : null}
+          {client.archived ? (
+            <Badge>В архиве</Badge>
+          ) : (
+            <ConnectionBadge
+              state={client.connection_state}
+              title={`Рекламный кабинет: ${client.connection_state_title.toLowerCase()}`}
+            />
+          )}
+        </>
+      }
+    />
+  );
+}
+
+function NoClients({
+  status,
+  query,
+  onReset,
 }: {
-  clientId: number | null;
-  onOpenClient: (id: number) => void;
-  onCloseClient: () => void;
-  onOpenBrief: (briefId: number) => void;
+  status: string;
+  query: string;
+  onReset: () => void;
 }) {
-  if (clientId != null) {
-    return <ClientDetailView id={clientId} onBack={onCloseClient} onOpenBrief={onOpenBrief} />;
+  if (query) {
+    return (
+      <EmptyState
+        title={`По запросу «${query}» никого нет.`}
+        description={
+          status === "archived"
+            ? "Ищем только в архиве."
+            : "Проверьте написание или поищите в архиве."
+        }
+        action={{ label: "Сбросить поиск", onClick: onReset }}
+      />
+    );
   }
-  return <ClientList onOpenClient={onOpenClient} />;
+  if (status === "archived") return <EmptyState title="Архив пуст." />;
+  if (status === "duplicates") {
+    return (
+      <EmptyState
+        title="Возможных дублей нет."
+        description="Если два клиента совпадут по контактам, оба появятся здесь."
+      />
+    );
+  }
+  return (
+    <EmptyState
+      title="Клиентов пока нет."
+      description="Отправьте анкету или добавьте клиента сами."
+      action={{ label: "Отправить анкету", href: routeHash.clients({ add: "form" }) }}
+    />
+  );
 }

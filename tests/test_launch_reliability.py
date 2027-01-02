@@ -420,7 +420,7 @@ def test_prepared_text_names_the_disabled_flag() -> None:
         await _account(session)
         campaign, message = await _launch(session, vk_live_campaigns=False)
         assert campaign.status == "prepared"
-        assert "VK_LIVE_CAMPAIGNS" in message
+        assert "в VK ничего не создано" in message and "VK_LIVE" not in message
 
     _run(scenario)
     assert FakeVk.calls == []
@@ -731,7 +731,7 @@ def test_archived_ad_account_is_replaced_only_by_the_same_vk_number() -> None:
 def test_stop_is_not_faked_while_vk_is_disabled() -> None:
     async def scenario(session: AsyncSession) -> None:
         campaign = await _campaign(session, await _account(session), status="launched")
-        with pytest.raises(CampaignStopError, match="VK_LIVE_CAMPAIGNS"):
+        with pytest.raises(CampaignStopError, match="Управление рекламой в VK пока выключено"):
             await stop_campaign(
                 session, 1, campaign.id, settings=_settings(vk_live_campaigns=False)
             )

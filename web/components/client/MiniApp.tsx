@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 
 import { ContactLink } from "@/components/client/ContactLink";
 import { Skeleton } from "@/components/client/LoadState";
+import { routeHash } from "@/lib/adminRoute";
 import { ApiError, apiFetch } from "@/lib/api";
 import { forgetLinkToken } from "@/lib/linkToken";
 import { goToLogin } from "@/lib/login";
@@ -14,6 +15,14 @@ type Screen = "loading" | "guest" | "stale" | "outside" | "closed" | "offline";
 // Кнопки входа ведут на форму, а не в личный кабинет: в браузере могла остаться сессия
 // другого человека, и она открылась бы без вопроса.
 const HOME = { operator: "/admin.html", client: "/cabinet.html" } as const;
+
+/** Бот открывает оператору карточку клиента: `/app?client=12`. */
+function homeOf(role: keyof typeof HOME): string {
+  const client = new URLSearchParams(location.search).get("client") ?? "";
+  return role === "operator" && /^\d+$/.test(client)
+    ? HOME.operator + routeHash.client(Number(client))
+    : HOME[role];
+}
 
 /** Забрать данные Telegram из адреса. Это пропуск: в адресе и в истории он не остаётся. */
 function takeInitData(): string | null {
@@ -53,10 +62,10 @@ export function MiniApp({ contactUrl }: { contactUrl: string | null }) {
           },
         );
         if (role === "guest") setScreen("guest");
-        else location.replace(HOME[role]);
+        else location.replace(homeOf(role));
         return;
       }
-      if (await opens("/admin/me")) location.replace(HOME.operator);
+      if (await opens("/admin/me")) location.replace(homeOf("operator"));
       else if (await opens("/cabinet")) location.replace(HOME.client);
       else setScreen(insideTelegram() ? "stale" : "outside");
     } catch (error) {
@@ -81,7 +90,7 @@ export function MiniApp({ contactUrl }: { contactUrl: string | null }) {
       <header className="cab-header">
         <div className="cab-header__inner">
           <span className="cab-brand">
-            Ads<span className="cab-brand__dot">·</span>auto
+            VK Ads <span className="cab-brand__dot">Auto</span>
           </span>
           {contactUrl ? <ContactLink className="btn cab-contact" href={contactUrl} /> : null}
         </div>

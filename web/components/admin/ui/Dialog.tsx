@@ -17,34 +17,43 @@ import {
 export function Dialog({
   title,
   sub,
-  onClose,
+  onClose: close,
+  locked = false,
   children,
 }: {
   title: string;
   sub?: string;
   onClose: () => void;
+  /** Идёт запрос: закрыть окно сейчас значит не увидеть, чем он кончился. */
+  locked?: boolean;
   children: ReactNode;
 }) {
   const titleId = useId();
+  const onClose = () => {
+    if (!locked) close();
+  };
   const cardRef = useRef<HTMLDivElement>(null);
   // Родитель обычно передаёт новую функцию на каждый рендер. Держим её в ref,
   // чтобы эффект ниже не перезапускался и не выдёргивал фокус из поля.
   const onCloseRef = useRef(onClose);
   useEffect(() => {
     onCloseRef.current = onClose;
-  }, [onClose]);
+  });
 
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
     document.body.style.overflow = "hidden";
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") onCloseRef.current();
+      // Поверх окна может стоять вход в панель: Esc тогда не для нас.
+      if (event.key === "Escape" && !cardRef.current?.closest("[inert]")) onCloseRef.current();
     };
     document.addEventListener("keydown", onKeyDown);
     // Сразу в поле, если оно есть; иначе — на крестик.
     const timer = setTimeout(() => {
       const card = cardRef.current;
-      (card?.querySelector("input") ?? card?.querySelector("button"))?.focus();
+      (
+        card?.querySelector<HTMLElement>("input, select, textarea") ?? card?.querySelector("button")
+      )?.focus();
     }, 20);
     return () => {
       document.body.style.overflow = "";
@@ -59,7 +68,7 @@ export function Dialog({
     if (event.key !== "Tab" || !cardRef.current) return;
     const focusable = Array.from(
       cardRef.current.querySelectorAll<HTMLElement>(
-        'a[href], button:not([disabled]), input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])',
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
       ),
     ).filter((el) => el.offsetParent !== null);
     if (!focusable.length) return;

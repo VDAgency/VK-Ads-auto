@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 // а клиентские компоненты не могут экспортировать metadata. Поэтому заголовок
 // задаётся здесь, в layout маршрута.
 export const metadata: Metadata = {
-  title: "Личный кабинет — Ads·auto",
+  title: "Личный кабинет | VK Ads Auto",
 };
 
 export default function CabinetLayout({ children }: { children: ReactNode }) {

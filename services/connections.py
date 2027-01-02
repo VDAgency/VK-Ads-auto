@@ -14,6 +14,7 @@ from db.clients import list_own_ad_accounts, lock_client
 from db.key_requests import (
     CREATE_FAILED,
     CREATING,
+    DRAFT,
     REVIEW,
     cancel_client_requests,
     list_unfinished_client_requests,
@@ -48,6 +49,7 @@ STATE_TITLES = {
     ATTENTION: "Доступ перестал работать",
     NOT_STARTED: "Не подключён",
 }
+_DRAFT_TITLE = "Нужно отправить запрос ключей"
 _CREATE_FAILED_TITLE = "Не получилось создать рекламный кабинет"
 
 
@@ -147,12 +149,15 @@ async def get_connections(
         method = client.connection_method or default_method
         state = resolve_state(method, own, waiting)
         request = _main_request(waiting)
-        failed = (
-            state == CABINET_CREATING and request is not None and request.status == CREATE_FAILED
-        )
+        title = STATE_TITLES[state]
+        if request is not None and state == CABINET_CREATING and request.status == CREATE_FAILED:
+            title = _CREATE_FAILED_TITLE
+        elif request is not None and state == WAITING_KEYS and request.status == DRAFT:
+            # Ждать пока нечего: просьбу ещё никто не отправил.
+            title = _DRAFT_TITLE
         result[client.id] = ConnectionView(
             state=state,
-            state_title=_CREATE_FAILED_TITLE if failed else STATE_TITLES[state],
+            state_title=title,
             method=method,
             method_title=METHOD_TITLES.get(method, method),
             method_is_default=client.connection_method is None,

@@ -312,7 +312,9 @@ def test_every_reachable_button_opens_a_living_screen(core: Any) -> None:
         technical = re.compile(r"[Бб]риф|[Юю]зер|[Тт]окен|[A-Z]+_[A-Z]+|None|/api/|(?<![/_])\bid\b")
         shown = {
             text[max(0, found.start() - 40) : found.end() + 20]
-            for text in {*env.chat.texts, *env.chat.labels}
+            for raw in {*env.chat.texts, *env.chat.labels}
+            # В случайном коде ссылки может встретиться что угодно.
+            for text in [re.sub(r"([?&]t=)[\w-]+", r"\1", raw)]
             for found in technical.finditer(text)
         }
         assert not shown
@@ -341,6 +343,9 @@ def test_full_day_from_new_client_to_stopped_ads(core: Any, caplog: Any) -> None
         await env.press(f"go:newad:{number}")
         assert "ещё нет анкеты" in env.text
         await env.press(f"go:cinv:{number}")
+        rows = env.chat.messages[env.screen_id]["markup"].inline_keyboard
+        apps = [b.web_app.url for row in rows for b in row if b.web_app]
+        assert apps == [f"https://site.test/app?client={number}"]  # заполнить за клиента
         await env.press(f"cl:inv:{number}:individual")
         async with env.maker() as session:
             session.add(

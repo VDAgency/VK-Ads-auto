@@ -1,7 +1,7 @@
 """Автомат kotbot и решения по ключам: панель управления и внутренние маршруты бота.
 
 `POST /clients/{id}/connection/kotbot/create|wait|repeat|cancel`, у панели то же под
-`/admin`. `/admin/key-requests/{id}/confirm|reject` зовут те же функции, что и бот.
+`/admin`. `/admin/key-requests/{id}/confirm|reject|sent` зовут те же функции, что и бот.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ from core.api.v1.key_requests import (
     ConfirmIn,
     KeyRequestOut,
     confirm_key_request,
+    mark_key_request_sent,
     reject_key_request,
 )
 
@@ -151,6 +152,12 @@ async def admin_confirm(request_id: int, payload: ConfirmIn, session: Session) -
 async def admin_reject(request_id: int, session: Session) -> KeyRequestOut:
     """Ключи не те: стереть и ждать дальше."""
     return await reject_key_request(request_id, session)
+
+
+@admin_router.post("/key-requests/{request_id}/sent")
+async def admin_mark_sent(request_id: int, session: Session) -> KeyRequestOut:
+    """Оператор сам отправил текст в чат kotbot: начинаем ждать ответа."""
+    return await mark_key_request_sent(request_id, session)
 
 
 admin_router.include_router(_shared)

@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 
 // Страница админки — клиентский компонент, поэтому заголовок задаётся здесь.
 export const metadata: Metadata = {
-  title: "Админ-панель — VK-Ads-auto",
+  title: "Панель управления | VK Ads Auto",
 };
 
 export default function AdminLayout({ children }: { children: ReactNode }) {

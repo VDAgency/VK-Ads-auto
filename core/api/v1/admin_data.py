@@ -23,6 +23,7 @@ from db.repositories import (
 from db.session import get_session
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
+from services import campaign_status
 from services.ad_accounts import (
     AccountNotFoundError,
     AmbiguousAdAccountError,
@@ -76,6 +77,8 @@ class OverviewOut(BaseModel):
     pending: int
     recent: int
     campaigns: int
+    # Создание рекламы в VK включено на сервере: без него предлагать создание бесполезно.
+    vk_enabled: bool
 
 
 class AdminBriefItem(BaseModel):
@@ -123,6 +126,8 @@ class CampaignRow(BaseModel):
     status: str
     objective: str
     created_at: datetime
+    # `False`: кампания только подготовлена у нас, включать нечего.
+    in_vk: bool
 
 
 class CampaignsOut(BaseModel):
@@ -190,6 +195,7 @@ async def overview(session: Annotated[AsyncSession, Depends(get_session)]) -> Ov
         pending=len(pending),
         recent=len(recent),
         campaigns=await count_campaigns(session, DEFAULT_ACCOUNT_ID),
+        vk_enabled=get_settings().vk_live_campaigns,
     )
 
 
@@ -314,6 +320,7 @@ async def upload_creative(
         campaign_status=outcome.campaign_status,
         campaign_id=outcome.campaign_id,
         message=outcome.message,
+        in_vk=outcome.in_vk,
     )
 
 
@@ -405,6 +412,7 @@ async def campaigns_response(
                 status=c.status,
                 objective=c.objective,
                 created_at=c.created_at,
+                in_vk=campaign_status.in_vk(c),
             )
             for c in rows
         ],

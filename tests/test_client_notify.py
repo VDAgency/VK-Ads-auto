@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from config.settings import get_settings
 from db.models import AdAccount, Brief, Campaign, Client, ClientNotification
 from httpx import AsyncClient
 from services import client_notify
@@ -55,6 +56,12 @@ def outbox(monkeypatch: pytest.MonkeyPatch) -> _Outbox:
     monkeypatch.setattr(client_notify, "send_telegram_message", box.send_telegram)
     monkeypatch.setattr(client_notify, "send_letter", box.send_letter)
     return box
+
+
+@pytest.fixture
+def kotbot_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Способ «через kotbot» можно выбрать, только когда автомат включён."""
+    monkeypatch.setattr(get_settings(), "kotbot_auto_enabled", True)
 
 
 def _client(**extra: Any) -> Client:
@@ -332,6 +339,7 @@ def test_exhausted_attempts_end_as_failed(outbox: _Outbox) -> None:
     assert outbox.letters == []
 
 
+@pytest.mark.usefixtures("kotbot_on")
 def test_card_shows_the_undelivered_message_that_still_matters(outbox: _Outbox) -> None:
     async def scenario(session: AsyncSession, maker: Maker) -> None:
         async def shown() -> tuple[str, str]:
@@ -379,6 +387,7 @@ def test_later_brief_letter_covers_the_failed_one(outbox: _Outbox) -> None:
 
 
 @pytest.mark.parametrize("default", ["kotbot", "client_keys"])
+@pytest.mark.usefixtures("kotbot_on")
 def test_keys_are_not_asked_after_the_method_changed(outbox: _Outbox, default: str) -> None:
     """Способ без своего выбора берётся из настроек, номер попытки при этом тот же."""
 
@@ -466,6 +475,7 @@ def test_archived_client_gets_nothing(outbox: _Outbox) -> None:
     assert (outbox.letters, outbox.telegram) == ([], [])
 
 
+@pytest.mark.usefixtures("kotbot_on")
 def test_keys_needed_follows_the_connection_attempt(outbox: _Outbox) -> None:
     async def scenario(session: AsyncSession, maker: Maker) -> None:
         for method in ("client_keys", "client_keys", "kotbot", "client_keys"):

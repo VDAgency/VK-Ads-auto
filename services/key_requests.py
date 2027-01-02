@@ -427,6 +427,8 @@ async def mark_sent(session: AsyncSession, account_id: int, request_id: int) -> 
     row = await _locked(session, account_id, request_id, DRAFT, SENT)
     if row.status == DRAFT:
         row.channel = CHANNEL_MANUAL
+        # Там была просьба отправить текст самому, она выполнена.
+        row.last_error = None
         _mark_sent(row)
         await session.flush()
     return await _view(session, account_id, row)
@@ -827,12 +829,12 @@ async def _assign_access(
     balance = f" Баланс: {view.balance_rub} ₽." if view.balance_rub else ""
     warning = f"\n⚠️ {row.last_error}" if row.last_error else ""
     ready = (
-        f"\nМожно запускать: откройте /keys, проверьте бриф №{row.brief_id} и загрузите креатив."
+        f"\nДальше проверьте анкету №{row.brief_id} и добавьте фото или видео."
         if row.brief_id is not None
         else ""
     )
     report.notices.append(
-        f"🔑 Кабинет {label} клиента «{client}»: ключи получены, кабинет подключён.{balance}"
+        f"🔑 Рекламный кабинет {label} клиента «{client}» подключён, ключи получены.{balance}"
         f"{ready}{warning}"
     )
     return row

@@ -3,188 +3,217 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { AdminShell } from "@/components/admin/AdminShell";
-import { ChangePasswordModal } from "@/components/admin/ChangePasswordModal";
 import { LoginScreen } from "@/components/admin/LoginScreen";
+import { ResetPassword } from "@/components/admin/ResetPassword";
+import { AnalyticsScreen } from "@/components/admin/screens/AnalyticsScreen";
 import { BriefsScreen } from "@/components/admin/screens/BriefsScreen";
+import { CampaignScreen } from "@/components/admin/screens/CampaignScreen";
 import { CampaignsScreen } from "@/components/admin/screens/CampaignsScreen";
-import { ChannelsScreen } from "@/components/admin/screens/ChannelsScreen";
+import { ClientScreen } from "@/components/admin/screens/ClientScreen";
 import { ClientsScreen } from "@/components/admin/screens/ClientsScreen";
+import { HelpScreen } from "@/components/admin/screens/HelpScreen";
+import { LaunchScreen } from "@/components/admin/screens/LaunchScreen";
 import { OverviewScreen } from "@/components/admin/screens/OverviewScreen";
+import { SettingsScreen } from "@/components/admin/screens/SettingsScreen";
+import { PANEL_TOURS } from "@/components/tour/hints";
+import { TourHost } from "@/components/tour/TourHost";
+import { adminFetch, adminSend, onSessionExpired, type AdminMe } from "@/lib/adminApi";
 import { ApiError } from "@/lib/api";
-import { adminFetch, onSessionExpired, type AdminMe, type Flash } from "@/lib/adminApi";
 import { parseRoute, routeHash, type Route } from "@/lib/adminRoute";
+import { retryFailed } from "@/lib/useAdminResource";
 
 import "./admin.css";
 
 type Auth = "checking" | "need" | "ok";
+type LoginNotice = { text: string; ok: boolean } | null;
 
-/** Сколько показывать обратимое подтверждение, прежде чем убрать само
- * (spec 2026-08-31 §7: «успех — короткое подтверждение, исчезающее само»). */
-const FLASH_AUTO_HIDE_MS = 4000;
+function takeResetToken(): string | null {
+  const raw = /^#reset=(.+)$/.exec(location.hash)?.[1];
+  if (!raw) return null;
+  // Сразу убираем из адреса: токен не должен остаться в истории браузера.
+  history.replaceState(null, "", location.pathname);
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
 
 export default function AdminPage() {
   const [auth, setAuth] = useState<Auth>("checking");
-  const [operatorId, setOperatorId] = useState<number | null>(null);
-  // Показывается на экране входа — либо магик-линк не сработал, либо сессия
-  // закончилась и оператора вернуло сюда (см. подписку на `onSessionExpired` ниже).
-  const [loginNotice, setLoginNotice] = useState("");
-  const [route, setRoute] = useState<Route>({ screen: "overview" });
-  const [flash, setFlash] = useState<Flash>(null);
-  const [showChangePassword, setShowChangePassword] = useState(false);
+  const [me, setMe] = useState<AdminMe | null>(null);
+  /** Сессия кончилась посреди работы: вход показываем поверх, панель с набранным не трогаем. */
+  const [expired, setExpired] = useState(false);
+  const [loginNotice, setLoginNotice] = useState<LoginNotice>(null);
+  const [resetToken, setResetToken] = useState<string | null>(null);
+  const [route, setRoute] = useState<Route>(() => parseRoute(""));
 
-  const enterApp = useCallback(async () => {
-    const me = await adminFetch<AdminMe>("/me");
-    setOperatorId(me.operator_id);
+  const loadMe = useCallback(async () => {
+    setMe(await adminFetch<AdminMe>("/me"));
     setAuth("ok");
   }, []);
 
-  // Единообразная реакция на «сессия больше не действует» (spec: 401 от любого
-  // запроса `/api/v1/admin/*` — не только по сроку, но и если оператора убрали
-  // из списка на сервере). Реагируем только из состояния «ok»: на экране входа
-  // (пароль не подошёл, магик-линк истёк) это событие тоже долетает через тот
-  // же `adminFetch`, но там уже есть своё, более точное сообщение — не перебиваем.
+  // Отказ на самом экране входа тоже приходит как 401, но там уже есть своё сообщение:
+  // на вход возвращаем только из рабочей панели.
   const authRef = useRef(auth);
+  const focusBefore = useRef<HTMLElement | null>(null);
   useEffect(() => {
     authRef.current = auth;
   }, [auth]);
 
-  useEffect(() => {
-    return onSessionExpired(() => {
-      if (authRef.current !== "ok") return;
-      setOperatorId(null);
-      setAuth("need");
-      setLoginNotice("Нужно войти заново — доступ пришлось подтвердить снова.");
-    });
-  }, []);
+  useEffect(
+    () =>
+      onSessionExpired(() => {
+        if (authRef.current !== "ok") return;
+        // Второй отказ подряд приходит уже при открытом входе: прежнее место не затираем.
+        focusBefore.current ??= document.activeElement as HTMLElement | null;
+        setExpired(true);
+        setLoginNotice({
+          text: "Вход закончился. Войдите ещё раз, продолжите с того же места.",
+          ok: false,
+        });
+      }),
+    [],
+  );
 
-  // Магик-линк из бота (`?token=`) продолжает работать как раньше: меняем его
-  // на сессию и убираем из адресной строки, чтобы не осталось в истории.
+  // Панель под входом неактивна, фокус с неё слетает: ставим в поле, потом возвращаем.
+  useEffect(() => {
+    if (!expired) return;
+    document.getElementById("op-login")?.focus();
+    return () => {
+      const before = focusBefore.current;
+      before?.focus();
+      // Нажатая кнопка окна могла выключиться: тогда в само окно.
+      if (document.activeElement !== before) {
+        document.querySelector<HTMLElement>('[role="dialog"] button:not(:disabled)')?.focus();
+      }
+      focusBefore.current = null;
+    };
+  }, [expired]);
+
+  async function signInAgain() {
+    const next = await adminFetch<AdminMe>("/me");
+    // Вошёл другой человек: чужие черновики ему не показываем.
+    if (next.operator_id !== me?.operator_id) {
+      location.reload();
+      return;
+    }
+    setMe(next);
+    setExpired(false);
+    retryFailed();
+  }
+
+  // Ссылка из бота (`?token=`) меняется на сессию и пропадает из адреса.
   useEffect(() => {
     async function init() {
       const token = new URLSearchParams(location.search).get("token");
-
-      if (token) {
-        try {
-          await adminFetch("/authenticate", {
-            method: "POST",
-            body: JSON.stringify({ token }),
-          });
-          history.replaceState(null, "", "/admin.html");
-          await enterApp();
-        } catch {
-          setAuth("need");
-          setLoginNotice(
-            "Ссылка недействительна или истекла. Войдите по паролю или запросите новую в боте: /admin.",
-          );
-        }
-        return;
-      }
-
+      if (token) history.replaceState(null, "", location.pathname + location.hash);
       try {
-        await enterApp();
-      } catch {
+        if (token) await adminSend("POST", "/authenticate", { token });
+        await loadMe();
+      } catch (error) {
         setAuth("need");
+        if (token) {
+          setLoginNotice({
+            text: "Ссылка устарела или уже использована. Войдите по паролю или запросите новую в боте: /admin.",
+            ok: false,
+          });
+        } else if (!(error instanceof ApiError && error.status === 401)) {
+          setLoginNotice({
+            text: "Не получилось связаться с сервером. Обновите страницу через минуту.",
+            ok: false,
+          });
+        }
       }
     }
-
     void init();
-  }, [enterApp]);
+  }, [loadMe]);
 
-  // Раздел читается из hash при загрузке и при «назад»/«вперёд» браузера.
-  // Начальное состояние — фиксированный «overview»: `location` недоступен на
-  // этапе статического рендера, читать его можно только после монтирования.
+  // Адрес доступен только в браузере, поэтому читаем его после монтирования.
   useEffect(() => {
-    const applyHash = () => setRoute(parseRoute(location.hash));
+    const applyHash = () => {
+      const token = takeResetToken();
+      if (token) setResetToken(token);
+      // Якоря внутри страницы раздел не меняют.
+      if (!location.hash || location.hash.startsWith("#/")) setRoute(parseRoute(location.hash));
+    };
     applyHash();
     window.addEventListener("hashchange", applyHash);
     return () => window.removeEventListener("hashchange", applyHash);
   }, []);
 
-  // Обратимые подтверждения исчезают сами; необратимые (`persistent`) остаются
-  // до следующего действия оператора.
-  useEffect(() => {
-    if (!flash || !flash.ok || flash.persistent) return;
-    const timer = setTimeout(() => setFlash(null), FLASH_AUTO_HIDE_MS);
-    return () => clearTimeout(timer);
-  }, [flash]);
-
-  function navigate(hash: string) {
-    location.hash = hash;
-  }
-
   async function logout() {
     try {
-      await adminFetch("/logout", { method: "POST" });
+      await adminSend("POST", "/logout");
     } catch {
-      // Даже если сервер не ответил, уводим оператора со страницы.
+      // Сервер не ответил, но со страницы уводим всё равно.
     }
     location.href = "/admin.html";
   }
 
-  async function handleLogoutAll() {
-    const confirmed = window.confirm(
-      "Выйти на всех устройствах? Текущее устройство тоже выйдет — " + "войти нужно будет заново.",
+  if (resetToken) {
+    return (
+      <ResetPassword
+        token={resetToken}
+        onCancel={() => setResetToken(null)}
+        onDone={() => {
+          setResetToken(null);
+          setMe(null);
+          setExpired(false);
+          setAuth("need");
+          setLoginNotice({ text: "Пароль сохранён. Войдите с ним.", ok: true });
+        }}
+      />
     );
-    if (!confirmed) return;
-    try {
-      await adminFetch("/logout-all", { method: "POST" });
-    } catch (err) {
-      if (err instanceof ApiError && err.status === 401) {
-        // Сессия уже недействительна на сервере — тот же исход, что при успехе.
-        window.location.reload();
-        return;
-      }
-      // Причину (сеть или отказ сервера) не различаем — важно не соврать про неё,
-      // а честно сказать главное: действие не выполнено, доступ на других
-      // устройствах остаётся, чужие сессии живы (spec: тихий отказ хуже громкого).
-      window.alert(
-        "Не удалось выйти на всех устройствах: не получилось связаться с сервером " +
-          "или сервер ответил ошибкой. " +
-          "Доступ на других устройствах НЕ отозван — повторите попытку.",
-      );
-      return;
-    }
-    window.location.reload();
   }
 
-  if (auth !== "ok") {
-    return <LoginScreen notice={loginNotice} onLoggedIn={() => void enterApp()} />;
-  }
+  if (auth !== "ok" || !me) return <LoginScreen notice={loginNotice} onLoggedIn={loadMe} />;
+
+  const { page, filter } = route;
+  const pageKey = "id" in page ? `${page.name}-${page.id}` : page.name;
 
   return (
     <>
-      <AdminShell
-        active={route.screen}
-        operatorId={operatorId as number}
-        onChangePassword={() => setShowChangePassword(true)}
-        onLogoutAll={() => void handleLogoutAll()}
-        onLogout={() => void logout()}
-      >
-        {route.screen === "overview" ? <OverviewScreen onNavigate={navigate} /> : null}
-        {route.screen === "clients" ? (
-          <ClientsScreen
-            clientId={route.id}
-            onOpenClient={(id) => navigate(routeHash.clients(id))}
-            onCloseClient={() => navigate(routeHash.clients())}
-            onOpenBrief={(id) => navigate(routeHash.briefs(id))}
-          />
-        ) : null}
-        {route.screen === "briefs" ? (
-          <BriefsScreen
-            briefId={route.id}
-            onOpenBrief={(id) => navigate(routeHash.briefs(id))}
-            onCloseBrief={() => navigate(routeHash.briefs())}
-            flash={flash}
-            onFlash={setFlash}
-          />
-        ) : null}
-        {route.screen === "campaigns" ? <CampaignsScreen /> : null}
-        {route.screen === "channels" ? <ChannelsScreen /> : null}
-      </AdminShell>
-
-      {showChangePassword ? (
-        <ChangePasswordModal onClose={() => setShowChangePassword(false)} />
+      {expired ? (
+        <div className="adm-relogin">
+          <LoginScreen notice={loginNotice} onLoggedIn={signInAgain} />
+        </div>
       ) : null}
+      <div inert={expired}>
+        <AdminShell active={route.screen} pageKey={pageKey} onLogout={() => void logout()}>
+          {page.name === "overview" ? <OverviewScreen /> : null}
+          {page.name === "clients" ? <ClientsScreen filter={filter} /> : null}
+          {page.name === "client" ? (
+            <ClientScreen key={page.id} id={page.id} tab={page.tab} />
+          ) : null}
+          {page.name === "briefs" ? <BriefsScreen filter={filter} /> : null}
+          {page.name === "launch" ? (
+            <LaunchScreen
+              key={page.id}
+              id={page.id}
+              materialId={Number(filter.get("material")) || null}
+            />
+          ) : null}
+          {page.name === "campaigns" ? <CampaignsScreen filter={filter} /> : null}
+          {page.name === "campaign" ? <CampaignScreen key={page.id} id={page.id} /> : null}
+          {page.name === "analytics" ? <AnalyticsScreen filter={filter} /> : null}
+          {page.name === "settings" ? (
+            <SettingsScreen tab={page.tab} me={me} onMeChange={loadMe} />
+          ) : null}
+          {page.name === "help" ? <HelpScreen topic={filter.get("topic")} /> : null}
+          {expired ? null : (
+            <TourHost
+              tours={PANEL_TOURS}
+              screen={page.name}
+              home={{ screen: "overview", hash: routeHash.overview() }}
+              scope="admin"
+              userId={me.operator_id}
+              seen={me.tours_seen}
+              helpHref={`${routeHash.help()}?topic=${route.screen}`}
+            />
+          )}
+        </AdminShell>
+      </div>
     </>
   );
 }

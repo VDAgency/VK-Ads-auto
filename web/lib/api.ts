@@ -168,6 +168,17 @@ export function uploadFile<T>(path: string, file: File, options: UploadOptions):
   });
 }
 
+// --- подсказки -------------------------------------------------------------
+
+/** Запомнить, что набор подсказок просмотрен: на других устройствах он не повторится. */
+export function markTourSeen(
+  scope: "admin" | "cabinet",
+  key: string,
+  token: string | null,
+): Promise<{ tours_seen: string[] }> {
+  return apiFetch(withToken(`/${scope}/tours/${key}`, token), { method: "POST" });
+}
+
 // --- личный кабинет клиента (зеркало `core/api/v1/cabinet*.py`, `materials.py`) --
 
 export type CabinetView = {

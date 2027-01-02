@@ -8,14 +8,16 @@ import { useId, useState } from "react";
 
 export function PasswordField({
   label,
+  hint,
   value,
   onChange,
   autoComplete = "current-password",
 }: {
   label: string;
+  hint?: string;
   value: string;
   onChange: (value: string) => void;
-  autoComplete?: "current-password" | "new-password";
+  autoComplete?: "current-password" | "new-password" | "off";
 }) {
   const [visible, setVisible] = useState(false);
   const id = useId();
@@ -30,6 +32,7 @@ export function PasswordField({
           type={visible ? "text" : "password"}
           autoComplete={autoComplete}
           required
+          aria-describedby={hint ? `${id}-hint` : undefined}
           value={value}
           onChange={(event) => onChange(event.target.value)}
         />
@@ -50,6 +53,11 @@ export function PasswordField({
           </svg>
         </button>
       </div>
+      {hint ? (
+        <p className="adm-hint" id={`${id}-hint`}>
+          {hint}
+        </p>
+      ) : null}
     </div>
   );
 }

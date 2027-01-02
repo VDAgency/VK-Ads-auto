@@ -606,7 +606,7 @@ def test_cabinet_page_shell_has_header() -> None:
     client = TestClient(create_app())
     body = client.get("/cabinet.html").text
     assert "cab-header" in body
-    assert 'Ads<span class="cab-brand__dot">·</span>auto' in body
+    assert 'VK Ads <span class="cab-brand__dot">Auto</span>' in body
 
 
 def test_cabinet_page_shell_served() -> None:
@@ -659,12 +659,13 @@ def test_admin_page_served_with_login_screen() -> None:
     # В статике лежит только экран входа: разделы кабинета и их данные рисуются
     # после авторизации, уже в браузере. Поэтому проверяем вход, а поведение
     # разделов — прогоном в браузере (§7).
-    assert "Ваш user ID в Telegram" in body  # вход по паролю
+    assert "Почта или Telegram ID" in body  # вход по паролю
     assert "номер в Telegram" not in body  # подпись читали как «номер телефона»
-    assert "Как узнать user ID и пароль" in body  # знак вопроса с подсказкой
+    assert "Как получить логин и пароль" in body  # подсказка у формы
+    assert "Забыли пароль?" in body
     assert "Пароль" in body
     assert "/set_password" in body  # подсказка, где взять пароль
-    assert "панель оператора" in body.lower()  # операторский режим шапки
+    assert "панель управления" in body.lower()
 
 
 def test_operator_login_lives_in_the_login_window() -> None:
@@ -726,7 +727,7 @@ def test_brief_forms_mark_email_and_phone_required() -> None:
     client = TestClient(create_app())
     for form in _BRIEF_PAGES.values():
         body = client.get(form).text
-        assert "E-mail" in body
+        assert "Почта" in body
         assert "Телефон / WhatsApp" in body
         # Звёздочка обязательности — отдельный span, скрытый от скринридера
         # (обязательность ему сообщает атрибут required на самом поле).
@@ -989,3 +990,23 @@ def test_extensionless_path_serves_html_file() -> None:
 def test_unknown_extensionless_path_is_not_found() -> None:
     client = TestClient(create_app())
     assert client.get("/no-such-page").status_code == 404
+
+
+def test_tour_hints_point_to_existing_elements() -> None:
+    """Подсказка на пропавший элемент молча пропускается, поэтому опечатку ловим здесь."""
+    web = Path(__file__).parent.parent / "web"
+    hints = (web / "components/tour/hints.ts").read_text(encoding="utf-8")
+    targets = set(re.findall(r'target: "([^"]+)"', hints))
+    assert len(targets) > 40
+    code = "\n".join(
+        path.read_text(encoding="utf-8")
+        for folder in ("app", "components")
+        for path in (web / folder).rglob("*.tsx")
+    )
+    known = set(re.findall(r'(?:data-tour|tour)="([^"]+)"', code))
+    # Пункты меню собираются из названия раздела: `nav-${item.screen}`.
+    shell = (web / "components/admin/AdminShell.tsx").read_text(encoding="utf-8")
+    known |= {f"nav-{name}" for name in re.findall(r'screen: "(\w+)"', shell)}
+    client = (web / "components/client/CabinetApp.tsx").read_text(encoding="utf-8")
+    known |= {f"client-nav-{name}" for name in re.findall(r'\{ id: "(\w+)"', client)}
+    assert targets <= known, targets - known
