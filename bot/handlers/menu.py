@@ -1,5 +1,6 @@
 """Главное меню оператора и его разделы, `/cancel`, возврат из инструкции (§8.1, §8.2).
 
+Разделы открывают кнопки под строкой ввода. В MAX таких кнопок нет, там они под сообщением.
 Раздел — экран с кнопками `go:*`; каждую обрабатывает модуль своей функции.
 """
 
@@ -9,12 +10,12 @@ from typing import Final, NamedTuple
 
 from aiogram import F, Router
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, KeyboardButton, Message, ReplyKeyboardMarkup
 
-from bot import screen
+from bot import channel, screen
 from bot.access import OperatorOnly
 from bot.help_content import HOWTO
-from bot.keyboards import HELP_MENU_CD, buttons
+from bot.keyboards import BTN_HELP, HELP_MENU_CD, buttons
 
 router = Router(name="menu")
 router.message.filter(OperatorOnly())
@@ -87,17 +88,43 @@ SECTIONS: Final[dict[str, Section]] = {
     ),
 }
 
+# Подпись кнопки → что она открывает, в порядке показа.
+_ITEMS: Final = [(section.title, cd) for cd, section in SECTIONS.items()]
+_ITEMS.insert(4, (BTN_HELP, HELP_MENU_CD))
+MENU_BUTTONS: Final[dict[str, str]] = dict(_ITEMS)
+screen.command_texts.update(MENU_BUTTONS)
+
 _MENU = "🏠 <b>Главное меню</b>\n\nВыберите раздел."
+_MENU_BELOW = (
+    "🏠 <b>Главное меню</b>\n\nВыберите раздел кнопкой внизу, под строкой ввода.\n\n"
+    "Не видно кнопок? Нажмите значок клавиатуры справа в строке ввода или отправьте /menu."
+)
+_PINNED = "👇 Разделы бота теперь внизу, под строкой ввода."
 _CANCELLED = "Действие прервано, введённое не сохранено."
+
+
+async def pin_menu(event: Message | CallbackQuery, *, renew: bool = False) -> None:
+    """Кнопки разделов под строкой ввода, по две в ряд."""
+    if channel.is_max():
+        return
+    titles = [KeyboardButton(text=title) for title in MENU_BUTTONS]
+    rows = [titles[start : start + 2] for start in range(0, len(titles), 2)]
+    markup = ReplyKeyboardMarkup(keyboard=rows, resize_keyboard=True, is_persistent=True)
+    await screen.pin_keyboard(event, _PINNED, markup, renew=renew)
 
 
 async def show_main_menu(event: Message | CallbackQuery) -> None:
     """Показать главное меню в рабочем сообщении."""
-    items = [(section.title, cd) for cd, section in SECTIONS.items()]
-    items.insert(4, ("❓ Помощь", HELP_MENU_CD))
-    items.append((screen.BTN_HOWTO, f"{screen.HOWTO_PREFIX}menu"))
+    await pin_menu(event)
+    howto = (screen.BTN_HOWTO, f"{screen.HOWTO_PREFIX}menu")
+    items = [*_ITEMS, howto] if channel.is_max() else [howto]
     await screen.show(
-        event, _MENU, buttons(*items), parse_mode="HTML", here=screen.MENU_CD, nav=False
+        event,
+        _MENU if channel.is_max() else _MENU_BELOW,
+        buttons(*items),
+        parse_mode="HTML",
+        here=screen.MENU_CD,
+        nav=False,
     )
 
 
@@ -121,17 +148,19 @@ async def cancel(message: Message) -> None:
     await show_main_menu(message)
 
 
+@router.message(F.text.in_({section.title for section in SECTIONS.values()}))
 @router.callback_query(F.data.in_(SECTIONS))
-async def open_section(callback: CallbackQuery) -> None:
-    section = SECTIONS[callback.data or ""]
+async def open_section(event: Message | CallbackQuery) -> None:
+    pressed = MENU_BUTTONS[event.text or ""] if isinstance(event, Message) else event.data or ""
+    section = SECTIONS[pressed]
     await screen.show(
-        callback,
+        event,
         f"<b>{section.title}</b>\n\n{section.hint}",
         buttons(*section.items),
         parse_mode="HTML",
-        here=callback.data,
+        here=pressed,
         back=screen.MENU_CD,
-        howto=(callback.data or "").removeprefix("nav:"),
+        howto=pressed.removeprefix("nav:"),
     )
 
 

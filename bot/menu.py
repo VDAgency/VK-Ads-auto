@@ -6,8 +6,13 @@
 
 from __future__ import annotations
 
+import logging
+
 from aiogram import Bot
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import BotCommand
+
+logger = logging.getLogger(__name__)
 
 # (команда, описание). Порядок = порядок показа.
 _COMMANDS: tuple[tuple[str, str], ...] = (
@@ -23,5 +28,8 @@ def bot_commands() -> list[BotCommand]:
 
 
 async def setup_bot_commands(bot: Bot) -> None:
-    """Зарегистрировать нативное меню команд (идемпотентно)."""
-    await bot.set_my_commands(bot_commands())
+    """Зарегистрировать нативное меню команд (идемпотентно). Отказ боту не мешает."""
+    try:
+        await bot.set_my_commands(bot_commands())
+    except TelegramAPIError as exc:
+        logger.warning("bot: commands were not registered: %s", type(exc).__name__)

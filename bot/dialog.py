@@ -15,11 +15,11 @@ from typing import Any
 from aiogram import BaseMiddleware
 from aiogram.fsm.storage.base import StorageKey
 from aiogram.fsm.storage.memory import SimpleEventIsolation
-from aiogram.types import CallbackQuery, Message, ReplyKeyboardRemove, TelegramObject
+from aiogram.types import CallbackQuery, Message, TelegramObject
 
 from bot import screen, step_secrets
 from bot.access import OperatorOnly
-from bot.handlers.menu import show_main_menu, show_stale
+from bot.handlers.menu import MENU_BUTTONS, pin_menu, show_main_menu, show_stale
 from bot.keyboards import LEGACY_BUTTONS
 
 Handler = Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]]
@@ -52,12 +52,6 @@ async def _interrupt(user_id: int, data: dict[str, Any]) -> None:
     await data["state"].clear()
     data["raw_state"] = None  # фильтры состояний читают его, а не хранилище
     step_secrets.drop(user_id)
-
-
-async def _remove_reply_keyboard(message: Message) -> None:
-    """Убрать нижнюю клавиатуру прошлых версий: Telegram снимает её только сообщением."""
-    sent = await message.answer("Обновляю меню…", reply_markup=ReplyKeyboardRemove())
-    await screen.delete_reply(sent)
 
 
 class MessageGuard(BaseMiddleware):
@@ -93,8 +87,10 @@ class MessageGuard(BaseMiddleware):
         try:
             if legacy or screen.is_command(text):
                 await _interrupt(event.from_user.id, data)
-            if legacy or text.startswith("/start"):
-                await _remove_reply_keyboard(event)
+            if legacy or text.startswith(("/start", "/menu")):
+                await pin_menu(event, renew=True)
+            elif text in MENU_BUTTONS:
+                await pin_menu(event)  # продлить срок записи о кнопках
             return await handler(event, data)
         finally:
             if not stays:

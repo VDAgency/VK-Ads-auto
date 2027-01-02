@@ -29,13 +29,14 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     Message,
     PhotoSize,
+    ReplyKeyboardMarkup,
     Update,
     User,
 )
 from aiohttp import ClientError
 from bot import screen, states, step_secrets
 from bot.api_client import BriefCard, CoreUnavailable, CreativeResult
-from bot.handlers.menu import SECTIONS
+from bot.handlers.menu import MENU_BUTTONS, SECTIONS
 from bot.key_requests_client import KeyRequestRefused
 from bot.keyboards import (
     BTN_PENDING,
@@ -170,6 +171,9 @@ class _Env:
         inaccessible: bool = False,
         user_id: int = _OPERATOR,
     ) -> None:
+        if message_id is None and data in MENU_BUTTONS.values() and data not in self.buttons:
+            await self.section(data)
+            return
         number = message_id or self.screen_id
         chat = Chat(id=user_id, type="private")
         message: Any = (
@@ -214,11 +218,23 @@ class _Env:
         return str(self.chat.messages[max(self.chat.messages)]["text"])
 
     @property
+    def keyboards(self) -> dict[int, ReplyKeyboardMarkup]:
+        """Сообщения, с которыми пришли кнопки под строкой ввода."""
+        shown = {number: message["markup"] for number, message in self.chat.messages.items()}
+        return {n: markup for n, markup in shown.items() if isinstance(markup, ReplyKeyboardMarkup)}
+
+    @property
     def screen_id(self) -> int:
-        """Номер единственного сообщения чата."""
-        assert len(self.chat.messages) == 1, self.chat.messages
-        (number,) = self.chat.messages
+        """Номер единственного сообщения чата, не считая кнопок под строкой ввода."""
+        assert len(self.keyboards) <= 1, self.chat.messages
+        (number,) = self.chat.messages.keys() - self.keyboards.keys()
         return number
+
+    async def section(self, data: str) -> None:
+        """Нажать раздел под строкой ввода."""
+        (markup,) = self.keyboards.values()
+        titles = [button.text for row in markup.keyboard for button in row]
+        await self.write(next(title for title in titles if MENU_BUTTONS[title] == data))
 
     @property
     def text(self) -> str:
@@ -288,19 +304,77 @@ def _stub(monkeypatch: pytest.MonkeyPatch, name: str, result: Any) -> list[tuple
 # --- одно рабочее сообщение и меню (AC15, AC16) --------------------------------
 
 
+def test_bottom_menu_is_sent_once_and_renewed_by_start(run: Any) -> None:
+    async def scenario(env: _Env) -> None:
+        await env.write("/menu")
+        (first,) = env.keyboards
+        await env.press("nav:clients")
+        await env.press(screen.MENU_CD)
+        assert list(env.keyboards) == [first], "кнопки уже стоят, второе сообщение ни к чему"
+        await env.write("/start")
+        (second,) = env.keyboards
+        assert second > first and env.screen_id > second
+
+    run(scenario)
+
+
+def test_bottom_menu_appears_for_operator_who_never_pressed_start(run: Any) -> None:
+    """Бот обновился: у оператора висит прежний экран с кнопками разделов под сообщением."""
+
+    async def scenario(env: _Env) -> None:
+        await env.write("/menu")
+        (number,) = env.keyboards
+        del env.chat.messages[number]
+        await env.storage.set_data(
+            StorageKey(bot_id=_BOT_ID, chat_id=_OPERATOR, user_id=_OPERATOR, destiny="keyboard"), {}
+        )
+        await env.write("/help")
+        assert not env.keyboards
+        await env.press(screen.MENU_CD)
+        (number,) = env.keyboards
+        assert env.screen_id > number
+
+    run(scenario)
+
+
+def test_bottom_button_opens_section_below_notifications(run: Any) -> None:
+    async def scenario(env: _Env) -> None:
+        await env.write("/menu")
+        old = env.screen_id
+        notice = env.chat.add("Пришла анкета", own=True)
+        await env.section("nav:clients")
+        assert old not in env.chat.messages and max(env.chat.messages) > notice
+        assert "Клиенты" in env.last
+
+    run(scenario)
+
+
+@pytest.mark.parametrize("title", MENU_BUTTONS)
+def test_bottom_button_opens_section_and_interrupts_input(run: Any, title: str) -> None:
+    async def scenario(env: _Env) -> None:
+        await env.write("/set_password")
+        assert (await env.state())[0] == states.SetPassword.entering_password.state
+        await env.write(title)
+        assert await env.state() == (None, {})
+        assert title.split(" ", 1)[1] in env.text or "Справочник" in env.text
+        if title != "❓ Помощь":
+            assert env.buttons[-2:] == [screen.MENU_CD, screen.MENU_CD], "назад — в главное меню"
+
+    run(scenario)
+
+
 def test_start_opens_menu_with_six_sections(run: Any) -> None:
     async def scenario(env: _Env) -> None:
         await env.write("/start")
         assert "Главное меню" in env.text
-        assert env.buttons == [
-            "nav:clients",
-            "nav:ads",
-            "nav:stats",
-            "nav:settings",
-            "help:menu",
-            "nav:site",
-            "howto:menu",
+        assert env.buttons == ["howto:menu"]
+        (below,) = env.keyboards.values()
+        assert [[MENU_BUTTONS[button.text] for button in row] for row in below.keyboard] == [
+            ["nav:clients", "nav:ads"],
+            ["nav:stats", "nav:settings"],
+            ["help:menu", "nav:site"],
         ]
+        assert below.is_persistent and below.resize_keyboard
 
     run(scenario)
 
@@ -308,12 +382,12 @@ def test_start_opens_menu_with_six_sections(run: Any) -> None:
 def test_every_section_has_back_and_menu(run: Any) -> None:
     async def scenario(env: _Env) -> None:
         await env.write("/menu")
-        first = env.screen_id
         for section in SECTIONS:
-            await env.press(section)
+            await env.section(section)
+            opened = env.screen_id
             assert env.buttons[-2:] == [screen.MENU_CD, screen.MENU_CD]
             await env.press(screen.MENU_CD)
-        assert env.screen_id == first, "меню должно меняться на месте"
+            assert env.screen_id == opened, "кнопка под сообщением меняет его на месте"
 
     run(scenario)
 
@@ -374,8 +448,8 @@ def test_command_moves_screen_below_notification(run: Any) -> None:
         notification = env.chat.add("Пришла анкета", own=True)
         await env.write("/menu")
         assert old not in env.chat.messages
-        assert sorted(env.chat.messages)[0] == notification
-        assert len(env.chat.messages) == 2
+        assert max(env.chat.messages) > notification
+        assert len(env.chat.messages) == 3, "кнопки внизу, уведомление и экран"
 
     run(scenario)
 
@@ -385,10 +459,10 @@ def test_uneditable_message_is_replaced(run: Any) -> None:
         await env.write("/menu")
         old = env.screen_id
         env.chat.locked.add(old)
-        await env.press("nav:ads")
+        await env.press("howto:menu")
         newest = max(env.chat.messages)
         assert newest != old
-        assert "Реклама" in env.chat.messages[newest]["text"]
+        assert "С чего начать" in env.chat.messages[newest]["text"]
         # Удалить старое Telegram не дал, но дальше живёт только новое.
         await env.press("nav:menu", newest)
         assert max(env.chat.messages) == newest
@@ -402,8 +476,8 @@ def test_simultaneous_presses_keep_one_message(run: Any) -> None:
         env.chat.locked.add(env.screen_id)  # худший случай: каждое нажатие шлёт новое
         number = env.screen_id
         env.chat.edit_delay = 0.01
-        await asyncio.gather(*(env.press("nav:ads", number) for _ in range(3)))
-        assert len(env.chat.messages) == 2, "старое, которое нельзя удалить, и одно новое"
+        await asyncio.gather(*(env.press("howto:menu", number) for _ in range(3)))
+        assert len(env.chat.messages) == 3, "кнопки внизу, старое и одно новое"
 
     run(scenario)
 
@@ -548,7 +622,7 @@ def test_stale_button_opens_menu(run: Any, data: str) -> None:
         assert env.chat.toasts[0] == screen.STALE
         assert env.chat.messages.pop(old)["text"] == "Экран из прошлой жизни"
         assert screen.STALE in env.text
-        assert "nav:clients" in env.buttons
+        assert "Главное меню" in env.text
 
     run(scenario)
 
@@ -845,7 +919,7 @@ def test_file_outside_dialog_is_explained(run: Any, content: dict[str, Any]) -> 
         await env.write("/menu")
         number = await env.write(None, **content)
         assert number in env.chat.messages
-        assert len(env.chat.messages) == 2
+        assert len(env.chat.messages) == 3, "кнопки внизу, файл и экран"
         assert "Создать рекламу" in env.last and "ключи" in env.last
         del env.chat.messages[number]
         assert {"go:pending", "go:keys"} <= set(env.buttons)
@@ -1047,7 +1121,7 @@ def test_message_after_restart_during_busy_is_answered(
             await env.enter(state)
         await env.write(text)
         assert "Бот перезапускался" in env.text and "Проверьте кампании" in env.text
-        assert "nav:ads" in env.buttons
+        assert "Главное меню" in env.text
         assert await env.state() == (None, {})
         await env.write("/menu")
         assert "перезапускался" not in env.text
@@ -1060,7 +1134,7 @@ def test_press_after_restart_during_busy_is_answered(run: Any) -> None:
         env = await _restart_while_busy(old)
         await env.press("nocre_confirm:7:3")
         assert "Бот перезапускался" in env.text
-        assert "nav:ads" in env.buttons
+        assert "Главное меню" in env.text
 
     run(scenario)
 

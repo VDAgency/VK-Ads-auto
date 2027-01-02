@@ -76,7 +76,10 @@ async def handler_failed(event: ErrorEvent) -> None:
     try:
         if isinstance(target, Message):
             # Сбой мог случиться раньше `bot/dialog.py`, а в сообщении может быть пароль.
-            await screen.delete_secret(target)
+            if screen.is_command(target.text):
+                await screen.delete_reply(target)
+            else:
+                await screen.delete_secret(target)
         if not isinstance(event.exception, RedisError):
             await screen.show(target, _FAILED)
         elif isinstance(target, Message):
