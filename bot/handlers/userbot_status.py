@@ -24,11 +24,12 @@ router.message.filter(OperatorOnly())
 router.callback_query.filter(OperatorOnly())
 
 _NOT_CONFIGURED = (
-    "🤖 <b>Юзербот</b>\n\nСервис не настроен на этом сервере (пустой USERBOT_BASE_URL)."
+    "📱 <b>Telegram-аккаунт</b>\n\nОтправка на сервере ещё не настроена. Нужна помощь "
+    "администратора."
 )
-_UNAVAILABLE = "Сервис юзербота недоступен, попробуйте позже."
-_CHECKING = "⏳ Проверяю сессию, это занимает до минуты…"
-_PROBING = "⏳ Снимаю матрицу точек подключения…"
+_UNAVAILABLE = "Сервис отправки в Telegram недоступен, попробуйте позже."
+_CHECKING = "⏳ Проверяю подключение, это занимает до минуты…"
+_PROBING = "⏳ Проверяю связь с Telegram…"
 
 
 async def _render_screen() -> str:
@@ -37,7 +38,7 @@ async def _render_screen() -> str:
     try:
         sessions = await api_client.userbot_health_all()
     except UserbotUnavailable:
-        return render_status(service_up=False, proxy_configured=False, sessions=[])
+        return render_status(service_up=False, sessions=[])
     reports = [
         SessionReport(
             sender_id=sender_id,
@@ -49,7 +50,7 @@ async def _render_screen() -> str:
         )
         for sender_id, state in sorted(sessions.items())
     ]
-    return render_status(service_up=True, proxy_configured=False, sessions=reports)
+    return render_status(service_up=True, sessions=reports)
 
 
 async def _show_screen(target: Message | CallbackQuery) -> None:
@@ -59,8 +60,10 @@ async def _show_screen(target: Message | CallbackQuery) -> None:
         await _render_screen(),
         userbot_status_keyboard(),
         parse_mode="HTML",
+        here="go:userbot_status",
         back="nav:settings",
         private=True,
+        howto="userbot_phone",
     )
 
 

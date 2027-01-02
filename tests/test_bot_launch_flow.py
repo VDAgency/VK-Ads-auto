@@ -1,6 +1,6 @@
 """Поток запуска в боте: кабинет → цель → креатив (spec 2026-07-27 §9).
 
-Порядок принципиален: если запускать некуда, оператор должен узнать об этом
+Порядок принципиален: если нет рекламного кабинета, оператор должен узнать об этом
 до того, как выгрузит материалы, а не после.
 """
 
@@ -129,8 +129,8 @@ def test_no_cabinets_stops_before_asking_for_media(monkeypatch: pytest.MonkeyPat
     _stub_list(monkeypatch, [])
     callback, state = _FakeCallback("creative:5"), _FakeState()
     asyncio.run(creative.start_creative(callback, state))
-    assert "запускать некуда" in callback.message.answers[0]
-    assert "/cabinets" in callback.message.answers[0]
+    assert "нет рекламного кабинета" in callback.message.answers[0]
+    assert "Подключите рекламный кабинет" in callback.message.answers[0]
     assert state.state is None
 
 
@@ -138,7 +138,7 @@ def test_all_cabinets_dead_stops_early(monkeypatch: pytest.MonkeyPatch) -> None:
     _stub_list(monkeypatch, [_item(health="unauthorized", is_usable=False)])
     callback, state = _FakeCallback("creative:5"), _FakeState()
     asyncio.run(creative.start_creative(callback, state))
-    assert "не годится" in callback.message.answers[0]
+    assert "не принимает ключи" in callback.message.answers[0]
     assert state.state is None
 
 
@@ -244,7 +244,7 @@ def test_goal_keyboard_offers_all_four_implemented_goals(monkeypatch: pytest.Mon
 def test_unimplemented_goal_explains_itself() -> None:
     callback = _FakeCallback("goal:soon")
     asyncio.run(creative.goal_not_ready(callback))
-    assert any("ещё не реализована" in alert for alert in callback.alerts)
+    assert any("пока недоступна" in alert for alert in callback.alerts)
 
 
 def test_picking_goal_finally_asks_for_media() -> None:

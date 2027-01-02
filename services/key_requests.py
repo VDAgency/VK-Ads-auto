@@ -376,13 +376,13 @@ async def create_request(
 
 
 async def list_requests(session: AsyncSession, account_id: int) -> list[KeyRequestView]:
-    """Незавершённые запросы и кабинеты, подключённые за последние две недели.
+    """Незавершённые запросы (и на шаге создания) и кабинеты, подключённые за две недели.
 
     Подключённые нужны, чтобы дойти до брифа: `/pending` показывает брифы только за
     неделю, а kotbot может отвечать дольше.
     """
     rows = [
-        *await list_open_key_requests(session, account_id),
+        *await list_open_key_requests(session, account_id, UNFINISHED_STATUSES),
         *await list_completed_key_requests(session, account_id, datetime.now(UTC) - _SHOW_DONE),
     ]
     return [await _view(session, account_id, row) for row in rows]

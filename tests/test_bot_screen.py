@@ -34,7 +34,7 @@ from aiogram.types import (
 )
 from aiohttp import ClientError
 from bot import screen, states, step_secrets
-from bot.api_client import BriefCard, CampaignItem, CampaignStopped, CoreUnavailable
+from bot.api_client import BriefCard, CoreUnavailable, CreativeResult
 from bot.handlers.menu import SECTIONS
 from bot.key_requests_client import KeyRequestRefused
 from bot.keyboards import (
@@ -163,10 +163,15 @@ class _Env:
         return number
 
     async def press(
-        self, data: str, message_id: int | None = None, *, inaccessible: bool = False
+        self,
+        data: str,
+        message_id: int | None = None,
+        *,
+        inaccessible: bool = False,
+        user_id: int = _OPERATOR,
     ) -> None:
         number = message_id or self.screen_id
-        chat = Chat(id=_OPERATOR, type="private")
+        chat = Chat(id=user_id, type="private")
         message: Any = (
             InaccessibleMessage(chat=chat, message_id=number, date=0)
             if inaccessible
@@ -181,7 +186,7 @@ class _Env:
         await self._feed(
             callback_query=CallbackQuery(
                 id="1",
-                from_user=User(id=_OPERATOR, is_bot=False, first_name="op"),
+                from_user=User(id=user_id, is_bot=False, first_name="op"),
                 chat_instance="1",
                 message=message,
                 data=data,
@@ -244,6 +249,8 @@ def _detach_routers() -> None:
         router._parent_router = None
 
 
+_CREATED = CreativeResult(campaign_status="prepared", campaign_id=12, message="Кампания создана")
+
 Scenario = Callable[[_Env], Awaitable[None]]
 
 
@@ -292,6 +299,7 @@ def test_start_opens_menu_with_six_sections(run: Any) -> None:
             "nav:settings",
             "help:menu",
             "nav:site",
+            "howto:menu",
         ]
 
     run(scenario)
@@ -312,7 +320,7 @@ def test_every_section_has_back_and_menu(run: Any) -> None:
 
 def test_every_section_button_is_handled(run: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """Каждая кнопка разделов открывает экран с «Назад» и «Главное меню»."""
-    for name in ("get_pending", "get_recent", "get_cabinets", "list_ad_accounts", "list_campaigns"):
+    for name in ("get_pending", "get_recent", "list_ad_accounts"):
         _stub(monkeypatch, name, [])
     monkeypatch.setattr("bot.api_client.userbot_configured", lambda: False)
     monkeypatch.setattr("bot.api_client.kotbot_configured", lambda: False)
@@ -321,6 +329,11 @@ def test_every_section_button_is_handled(run: Any, monkeypatch: pytest.MonkeyPat
         return [], None
 
     monkeypatch.setattr("bot.key_requests_client.list_requests", no_requests)
+
+    async def down(*args: Any, **kwargs: Any) -> Any:
+        raise CoreUnavailable("down")
+
+    monkeypatch.setattr("bot.core_client.request", down)
 
     async def scenario(env: _Env) -> None:
         for cd, section in SECTIONS.items():
@@ -397,7 +410,7 @@ def test_simultaneous_presses_keep_one_message(run: Any) -> None:
 
 def test_second_press_does_not_repeat_action(run: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     """Двойное нажатие «Запустить»: один запуск, его результат остаётся на экране."""
-    calls = _stub(monkeypatch, "launch_brief", SimpleNamespace(message="Кампания создана"))
+    calls = _stub(monkeypatch, "launch_brief", _CREATED)
 
     async def scenario(env: _Env) -> None:
         await env.write("/menu")
@@ -487,12 +500,12 @@ def test_menu_and_back_buttons_interrupt_input(run: Any) -> None:
 
 
 def test_notification_button_interrupts_input(run: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    _stub(monkeypatch, "get_cabinets", [])
+    _stub(monkeypatch, "list_ad_accounts", [])
 
     async def scenario(env: _Env) -> None:
         await env.write("/set_password")
         notification = env.chat.add("Кампания остановлена", own=True)
-        await env.press("go:stats", notification)
+        await env.press("go:cabinets", notification)
         assert (await env.state())[0] is None
         assert notification in env.chat.messages, "уведомление остаётся в чате"
         assert len(env.chat.messages) == 2
@@ -555,10 +568,10 @@ def test_handler_crash_is_reported(run: Any, monkeypatch: pytest.MonkeyPatch) ->
     async def broken() -> Any:
         raise KeyError("boom")
 
-    monkeypatch.setattr("bot.api_client.get_cabinets", broken)
+    monkeypatch.setattr("bot.api_client.list_ad_accounts", broken)
 
     async def scenario(env: _Env) -> None:
-        await env.write("/stats")
+        await env.write("/cabinets")
         assert "Не получилось" in env.text
 
     run(scenario)
@@ -670,7 +683,7 @@ def test_queued_action_keeps_launch_result(
             calls += 1
             started.set()
             await finish.wait()
-            return SimpleNamespace(message="Кампания создана")
+            return _CREATED
 
         monkeypatch.setattr("bot.api_client.launch_brief", slow)
         number = await env.draw("Запускаем?", launch_confirm_keyboard(7, 3))
@@ -738,7 +751,7 @@ def test_busy_screen_keeps_parent(run: Any) -> None:
 
 
 def test_undeletable_old_screen_loses_buttons(run: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    calls = _stub(monkeypatch, "launch_brief", SimpleNamespace(message="Кампания создана"))
+    calls = _stub(monkeypatch, "launch_brief", _CREATED)
 
     async def scenario(env: _Env) -> None:
         old = await env.draw("Запускаем?", launch_confirm_keyboard(7, 3))
@@ -754,11 +767,11 @@ def test_undeletable_old_screen_loses_buttons(run: Any, monkeypatch: pytest.Monk
 
 
 def test_notification_survives_lost_record(run: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    _stub(monkeypatch, "get_cabinets", [])
+    _stub(monkeypatch, "list_ad_accounts", [])
 
     async def scenario(env: _Env) -> None:
         number = env.chat.add("Пришла анкета", own=True)
-        await env.press("go:stats", number)
+        await env.press("go:cabinets", number)
         await env.write("/menu")
         assert env.chat.messages.pop(number)["text"] == "Пришла анкета"
         assert "Главное меню" in env.text
@@ -828,7 +841,7 @@ def test_file_outside_dialog_is_explained(run: Any, content: dict[str, Any]) -> 
         number = await env.write(None, **content)
         assert number in env.chat.messages
         assert len(env.chat.messages) == 2
-        assert "Загрузить креатив" in env.last and "ключи" in env.last
+        assert "Создать рекламу" in env.last and "ключи" in env.last
         del env.chat.messages[number]
         assert {"go:pending", "go:keys"} <= set(env.buttons)
 
@@ -855,7 +868,7 @@ def test_album_does_not_become_empty_description(run: Any) -> None:
         state, data = await env.state()
         assert state == states.UploadCreative.waiting_description.state
         assert "title" not in data
-        assert "нужен текст" in env.text and "описание" in env.text
+        assert "нужен текст" in env.text and "текст рекламы" in env.text
 
     run(scenario)
 
@@ -941,7 +954,7 @@ _CREATIVE = {
 
 
 def test_creative_survives_core_outage(run: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    calls = _flaky(monkeypatch, "upload_creative", SimpleNamespace(message="Кампания создана"))
+    calls = _flaky(monkeypatch, "upload_creative", _CREATED)
 
     async def download(*args: Any, **kwargs: Any) -> Any:
         return io.BytesIO(b"x")
@@ -967,7 +980,7 @@ def test_creative_survives_core_outage(run: Any, monkeypatch: pytest.MonkeyPatch
 def test_failed_download_offers_retry(
     run: Any, monkeypatch: pytest.MonkeyPatch, error: Exception
 ) -> None:
-    calls = _stub(monkeypatch, "upload_creative", SimpleNamespace(message="Кампания создана"))
+    calls = _stub(monkeypatch, "upload_creative", _CREATED)
     attempts = 0
 
     async def download(*args: Any, **kwargs: Any) -> Any:
@@ -1073,7 +1086,7 @@ def test_hashtags_survive_core_outage(run: Any, monkeypatch: pytest.MonkeyPatch)
 
 
 def test_launch_without_creative_offers_retry(run: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    calls = _flaky(monkeypatch, "launch_brief", SimpleNamespace(message="Кампания создана"))
+    calls = _flaky(monkeypatch, "launch_brief", _CREATED)
 
     async def scenario(env: _Env) -> None:
         number = await env.draw("Ещё одну?", relaunch_confirm_keyboard_no_creative(7, 3))
@@ -1085,34 +1098,7 @@ def test_launch_without_creative_offers_retry(run: Any, monkeypatch: pytest.Monk
     run(scenario)
 
 
-# --- остановка кампании, клавиатура кода -----------------------------------------------
-
-
-def test_campaign_is_stopped_from_the_list(run: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-    items = [
-        CampaignItem(id=12, client_name="Тест", status="launched"),
-        CampaignItem(id=11, client_name=None, status="stopped"),
-    ]
-    _stub(monkeypatch, "list_campaigns", items)
-    calls = _stub(
-        monkeypatch,
-        "stop_campaign",
-        CampaignStopped(campaign_id=12, status="stopped", external_id="900"),
-    )
-
-    async def scenario(env: _Env) -> None:
-        await env.write("/menu")
-        await env.press("nav:ads")
-        await env.press("go:stop_campaign")
-        assert "stop:ask:12" in env.buttons
-        assert "stop:ask:11" not in env.buttons, "уже остановлена"
-        await env.press("stop:ask:12")
-        assert calls == [], "сначала подтверждение"
-        await env.press("stop:do:12")
-        assert calls == [(12,)]
-        assert "остановлена" in env.text
-
-    run(scenario)
+# --- клавиатура кода -----------------------------------------------
 
 
 def test_erase_on_empty_code_answers(run: Any) -> None:
@@ -1169,7 +1155,7 @@ def test_result_is_shown_when_storage_dies_during_launch(
         async def launch(*args: Any, **kwargs: Any) -> Any:
             monkeypatch.setattr(env.storage, "get_data", down)
             monkeypatch.setattr(env.storage, "set_data", down)
-            return SimpleNamespace(message="Кампания создана")
+            return _CREATED
 
         monkeypatch.setattr("bot.api_client.launch_brief", launch)
         await env.press("nocre_confirm:7:3", number)

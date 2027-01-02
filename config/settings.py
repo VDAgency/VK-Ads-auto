@@ -50,6 +50,8 @@ class Settings(BaseSettings):
     # Имя бота без @: из него собирается ссылка «Подключить Telegram» в личном кабинете.
     # Пусто = кнопка отвечает, что подключение не настроено.
     bot_username: str = ""
+    # Кому в Telegram пишет клиент по кнопке «Написать специалисту», без @.
+    operator_contact_username: str = "zhuknastya"
     # Telegram ID операторов (бот принимает команды только от них). В env —
     # список через запятую: OPERATOR_TELEGRAM_IDS=5389520473,5481870843.
     operator_telegram_ids: Annotated[frozenset[int], NoDecode] = frozenset()
@@ -140,7 +142,13 @@ class Settings(BaseSettings):
     smtp_support_password: SecretStr = SecretStr("")
     smtp_support_from_name: str = "VK Ads Auto"
 
-    @field_validator("site_legal_published", "site_media_dir", "kotbot_vk_peer_id", mode="before")
+    @field_validator(
+        "site_legal_published",
+        "site_media_dir",
+        "operator_contact_username",
+        "kotbot_vk_peer_id",
+        mode="before",
+    )
     @classmethod
     def _blank_means_default(cls, value: object, info: ValidationInfo) -> object:
         """Пустая строка в `.env` — то же, что не заданная переменная, а не падение ядра."""
@@ -148,7 +156,7 @@ class Settings(BaseSettings):
             return value.strip() or cls.model_fields[str(info.field_name)].default
         return value
 
-    @field_validator("bot_username")
+    @field_validator("bot_username", "operator_contact_username")
     @classmethod
     def _strip_at(cls, value: str) -> str:
         return value.strip().removeprefix("@")

@@ -16,9 +16,9 @@ _TIMEOUT = httpx.Timeout(120.0)
 _POLL_TIMEOUT = httpx.Timeout(900.0)
 
 _REASONS = {
-    "not_found": "Запрос не найден — откройте список заново: /keys.",
+    "not_found": "Этот запрос не найден. Откройте «🔑 Ключи от kotbot» ещё раз.",
     "invalid_cabinet_ref": (
-        "Не похоже на номер кабинета. Скопируйте его из kotbot целиком, "
+        "Не похоже на номер рекламного кабинета. Скопируйте его из kotbot целиком, "
         "например a1b2c3d4e5@agency_client или 12345678."
     ),
     "keys_not_found": "Ключей здесь нет. Нужны client_id и client_secret — файлом или текстом.",
@@ -28,16 +28,16 @@ _REASONS = {
     ),
     "bad_keys": "VK не принял эти ключи. Проверьте, что скопировано целиком, или запросите новые.",
     "token_limit": (
-        "Ключи верные, но по ним уже выдано пять токенов, больше VK не даёт. Нужны новые ключи."
+        "Ключи верные, но VK больше не даёт по ним доступ. Попросите у kotbot новые ключи."
     ),
     "other_client": (
-        "Этот кабинет уже закреплён за другим клиентом. Проверьте привязку в /cabinets."
+        "Этот рекламный кабинет закреплён за другим клиентом. Проверьте в «💼 Рекламные кабинеты»."
     ),
     "community_unreachable": "VK не принял ключ сообщества. Проверьте, что он скопирован целиком.",
-    "duplicate_request": "По этому кабинету запрос уже открыт — смотрите /keys.",
-    "wrong_status": "Состояние запроса уже изменилось — откройте список заново: /keys.",
+    "duplicate_request": "По этому рекламному кабинету запрос уже открыт: «🔑 Ключи от kotbot».",
+    "wrong_status": "Запрос уже изменился. Откройте «🔑 Ключи от kotbot» ещё раз.",
     "chat_not_connected": (
-        "Чат с kotbot не подключён. Отправьте текст сами или подключите чат: /keys."
+        "Чат с kotbot не подключён. Отправьте текст сами или подключите чат в «🔑 Ключи от kotbot»."
     ),
     "chat_rejected": (
         "VK не пустил бота сообщества в сообщения. Проверьте, что у ключа есть право на "
@@ -45,8 +45,7 @@ _REASONS = {
     ),
     "vk_unavailable": "VK сейчас не отвечает. Попробуйте ещё раз через пару минут.",
     "encryption_key_missing": (
-        "На сервере не задан или сменился ключ шифрования VK_ADS_SECRET_KEY. "
-        "Нужна помощь администратора."
+        "Сервер не может сохранить ключи: не хватает настройки. Нужна помощь администратора."
     ),
 }
 
@@ -62,6 +61,7 @@ class KeyRequestRefused(RuntimeError):
 @dataclass(frozen=True, slots=True)
 class KeyRequestItem:
     id: int
+    client_id: int
     brief_id: int | None
     client_name: str | None
     cabinet_ref: str | None
@@ -110,6 +110,7 @@ async def _request(
 def _item(data: dict[str, Any]) -> KeyRequestItem:
     return KeyRequestItem(
         id=int(data["id"]),
+        client_id=int(data["client_id"]),
         # Запрос автомата kotbot живёт без анкеты, а до создания кабинета и без номера.
         brief_id=data.get("brief_id"),
         client_name=data.get("client_name"),

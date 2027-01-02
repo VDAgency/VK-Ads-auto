@@ -105,7 +105,7 @@ def test_mock_mode_start_shows_notice(monkeypatch: pytest.MonkeyPatch) -> None:
     state = _FakeState()
     asyncio.run(link_userbot.start_link(message, state))
 
-    assert any("Демо" in a for a in message.answers)
+    assert any("Пробный режим" in a for a in message.answers)
     assert state.state == LinkUserbot.entering_phone
 
 
@@ -123,7 +123,7 @@ def test_mock_mode_full_flow_no_network(monkeypatch: pytest.MonkeyPatch) -> None
 
     screen = _FakeMessage()
     _press(state, screen, "code:d:1", "code:d:2", "code:ok")
-    assert any("Демо" in e for e in screen.answers)
+    assert any("Пробный режим" in e for e in screen.answers)
     assert state.state is None  # завершили демо на коде
 
 
@@ -183,7 +183,7 @@ def test_keypad_cancel_clears_state(monkeypatch: pytest.MonkeyPatch) -> None:
 
     _press(state, screen, "code:d:9", "code:cancel")
     assert state.state is None
-    assert any("Отменено" in e for e in screen.answers)
+    assert any("отменено" in e for e in screen.answers)
 
 
 def test_keypad_ok_with_empty_code_alerts(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -208,7 +208,7 @@ def test_keypad_code_triggers_password_step(monkeypatch: pytest.MonkeyPatch) -> 
 
     _press(state, screen, "code:d:1", "code:ok")
     assert state.state == LinkUserbot.entering_password
-    assert any("2FA" in e for e in screen.answers)
+    assert any("облачный пароль" in e for e in screen.answers)
 
 
 def test_keypad_invalid_code_shows_hint(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -258,7 +258,7 @@ def test_typed_code_deleted_with_warning(monkeypatch: pytest.MonkeyPatch) -> Non
     asyncio.run(link_userbot.code_typed_text(message, state))
 
     assert message.deleted
-    assert any("кнопками" in a for a in message.answers)
+    assert any("удалено" in a for a in message.answers)
     assert state.state == LinkUserbot.entering_code  # FSM не сломан
 
 

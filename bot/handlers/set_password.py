@@ -19,7 +19,7 @@ import logging
 from aiogram import F, Router
 from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from config.settings import get_settings
 
 from bot import api_client, screen
@@ -34,11 +34,11 @@ router.message.filter(OperatorOnly())
 router.callback_query.filter(OperatorOnly())
 
 _ASK_PASSWORD = (
-    "Пришлите пароль для входа в панель управления сообщением — я сразу удалю его из "
-    "чата.\n\nНе меньше 10 символов."
+    "🔒 Пришлите новый пароль для входа в панель управления, не меньше 10 символов. "
+    "Сообщение я сразу удалю."
 )
 _UNAVAILABLE = "Сервис временно недоступен, попробуйте позже."
-_EMPTY_PASSWORD = "Пустое сообщение — пришлите пароль ещё раз."
+_EMPTY_PASSWORD = "⚠️ Здесь нужен пароль текстом. Пришлите его ещё раз."
 
 
 def _redact(value: str) -> str:
@@ -84,8 +84,13 @@ async def got_password(message: Message, state: FSMContext) -> None:
     await screen.show(
         message,
         "✅ Пароль сохранён.\n\n"
-        f"Ваш user ID: <code>{user.id}</code>\n\n"
-        "Для входа в панель управления нужны user ID и пароль. Откройте ссылку — user ID "
-        f"подставится сам, останется ввести пароль:\n{url}",
-        parse_mode="HTML",
+        "Чтобы входить по почте и паролю, укажите ещё почту. Без неё откройте панель кнопкой "
+        "ниже и введите только пароль.",
+        InlineKeyboardMarkup(
+            inline_keyboard=[
+                [InlineKeyboardButton(text="🌐 Открыть панель управления", url=url)],
+                [InlineKeyboardButton(text="📧 Указать почту", callback_data="go:panel_email")],
+            ]
+        ),
+        back="nav:settings",
     )

@@ -140,7 +140,7 @@ def test_start_creative_asks_for_cabinet_first(monkeypatch: pytest.MonkeyPatch) 
     asyncio.run(creative.start_creative(callback, state))
 
     assert state.state is None
-    assert any("некуда" in text for text, _ in callback.message.answers)
+    assert any("нет рекламного кабинета" in text for text, _ in callback.message.answers)
 
 
 def test_got_media_photo_advances_to_description() -> None:

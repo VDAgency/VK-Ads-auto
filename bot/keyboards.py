@@ -27,19 +27,9 @@ def variant_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="Физлицо", callback_data="variant:individual"),
-                InlineKeyboardButton(text="ИП / бизнес", callback_data="variant:community"),
+                InlineKeyboardButton(text="Частное лицо", callback_data="variant:individual"),
+                InlineKeyboardButton(text="Бизнес", callback_data="variant:community"),
             ]
-        ]
-    )
-
-
-def cabinets_keyboard(items: list[tuple[str, str]]) -> InlineKeyboardMarkup:
-    """Список кабинетов инлайн-кнопками. `items` = [(cabinet_id, подпись)]."""
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text=label, callback_data=f"cabinet:{cid}")]
-            for cid, label in items
         ]
     )
 
@@ -60,7 +50,9 @@ def recent_briefs_keyboard(items: list[tuple[int, str]]) -> InlineKeyboardMarkup
     )
 
 
-def brief_card_keyboard(brief_id: int, *, needs_creative: bool = True) -> InlineKeyboardMarkup:
+def brief_card_keyboard(
+    brief_id: int, *, needs_creative: bool = True, client_id: int | None = None
+) -> InlineKeyboardMarkup:
     """Действия над карточкой брифа: правки, креатив либо запуск без него.
 
     Продвижение готового поста, клипа или трека креатива не требует — объявлением
@@ -70,13 +62,13 @@ def brief_card_keyboard(brief_id: int, *, needs_creative: bool = True) -> Inline
     rows = [[InlineKeyboardButton(text="✏️ Внести правки", callback_data=f"edit:{brief_id}")]]
     if needs_creative:
         rows.append(
-            [InlineKeyboardButton(text="🖼 Загрузить креатив", callback_data=f"creative:{brief_id}")]
+            [InlineKeyboardButton(text="🚀 Создать рекламу", callback_data=f"creative:{brief_id}")]
         )
     else:
         rows.append(
             [
                 InlineKeyboardButton(
-                    text="🚀 Запустить без креатива", callback_data=f"launch:{brief_id}"
+                    text="🚀 Создать рекламу без картинки", callback_data=f"launch:{brief_id}"
                 )
             ]
         )
@@ -87,6 +79,14 @@ def brief_card_keyboard(brief_id: int, *, needs_creative: bool = True) -> Inline
             )
         ]
     )
+    if client_id is not None:
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text="👤 Карточка клиента", callback_data=f"go:client:{client_id}"
+                )
+            ]
+        )
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
@@ -101,7 +101,7 @@ def creative_confirm_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [
-                InlineKeyboardButton(text="🚀 Запустить", callback_data="creative_send"),
+                InlineKeyboardButton(text="✅ Создать кампанию", callback_data="creative_send"),
                 InlineKeyboardButton(text="✖ Отмена", callback_data="creative_cancel"),
             ]
         ]
@@ -151,7 +151,8 @@ def launch_confirm_keyboard(brief_id: int, ad_account_id: int) -> InlineKeyboard
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="🚀 Запустить", callback_data=f"nocre_confirm:{brief_id}:{ad_account_id}"
+                    text="✅ Создать кампанию",
+                    callback_data=f"nocre_confirm:{brief_id}:{ad_account_id}",
                 ),
                 InlineKeyboardButton(text="✖ Отмена", callback_data="nocre_cancel"),
             ]
@@ -167,7 +168,7 @@ def relaunch_confirm_keyboard(brief_id: int) -> InlineKeyboardMarkup:
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="🚀 Запустить ещё одну", callback_data=f"creative_relaunch:{brief_id}"
+                    text="✅ Создать ещё одну", callback_data=f"creative_relaunch:{brief_id}"
                 ),
                 InlineKeyboardButton(text="✖ Отмена", callback_data="creative_cancel"),
             ]
@@ -185,7 +186,7 @@ def relaunch_confirm_keyboard_no_creative(
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="🚀 Запустить ещё одну",
+                    text="✅ Создать ещё одну",
                     callback_data=f"nocre_relaunch:{brief_id}:{ad_account_id}",
                 ),
                 InlineKeyboardButton(text="✖ Отмена", callback_data="nocre_cancel"),
@@ -223,24 +224,8 @@ def kotbot_strategy_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="📧 Почта и пароль", callback_data="kotbot:email")],
-            [InlineKeyboardButton(text="🔵 VK-аккаунт", callback_data="kotbot:vk")],
+            [InlineKeyboardButton(text="🔵 Через ВКонтакте", callback_data="kotbot:vk")],
             [InlineKeyboardButton(text="Отмена", callback_data="kotbot:cancel")],
-        ]
-    )
-
-
-# Подписи периодов статистики (callback `stats:{cabinet_id}:{period}`).
-_PERIOD_LABELS = [("all", "С запуска"), ("month", "Месяц"), ("week", "Неделя")]
-
-
-def stats_period_keyboard(cabinet_id: str) -> InlineKeyboardMarkup:
-    """Переключатель периода метрик кабинета."""
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(text=label, callback_data=f"stats:{cabinet_id}:{period}")
-                for period, label in _PERIOD_LABELS
-            ]
         ]
     )
 
@@ -250,7 +235,7 @@ def stats_period_keyboard(cabinet_id: str) -> InlineKeyboardMarkup:
 
 def ad_accounts_keyboard(has_accounts: bool) -> InlineKeyboardMarkup:
     """Действия над списком кабинетов. Кнопки удаления/проверки — только если есть что."""
-    rows = [[InlineKeyboardButton(text="➕ Добавить кабинет", callback_data="adacc:add")]]
+    rows = [[InlineKeyboardButton(text="➕ Добавить рекламный кабинет", callback_data="adacc:add")]]
     if has_accounts:
         rows.append(
             [
@@ -358,12 +343,13 @@ def cabinet_create_confirm_keyboard(brief_id: int, action: str) -> InlineKeyboar
         inline_keyboard=[
             [
                 InlineKeyboardButton(
-                    text="✅ Создать кабинет", callback_data=f"cabcreate:{action}:{brief_id}"
+                    text="✅ Создать рекламный кабинет",
+                    callback_data=f"cabcreate:{action}:{brief_id}",
                 )
             ],
             [
                 InlineKeyboardButton(
-                    text="🗂 Выбрать кабинет вручную",
+                    text="🗂 Выбрать из готовых",
                     callback_data=f"cabcreate_skip:{action}:{brief_id}",
                 )
             ],
@@ -394,7 +380,11 @@ def userbot_status_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(text="🔄 Проверить сейчас", callback_data="ubstatus:probe")],
-            [InlineKeyboardButton(text="🧪 Точки подключения", callback_data="ubstatus:endpoints")],
+            [
+                InlineKeyboardButton(
+                    text="🌐 Проверить связь с Telegram", callback_data="ubstatus:endpoints"
+                )
+            ],
         ]
     )
 

@@ -17,7 +17,7 @@ from typing import Any
 from aiogram import Bot, F, Router
 from aiogram.filters import StateFilter
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from services.brief_parser import parse_budget, parse_term
 from services.goals import launch_goals
 from services.launch import balance_below_daily_budget, daily_budget_rub_from_amount
@@ -33,11 +33,12 @@ from bot.api_client import (
     CampaignAlreadyExists,
     CoreUnavailable,
     CreativeRejected,
+    CreativeResult,
     HashtagRejected,
 )
+from bot.handlers.clients import material_label
 from bot.keyboards import (
     ad_account_pick_keyboard,
-    brief_card_keyboard,
     buttons,
     cabinet_create_confirm_keyboard,
     creative_confirm_keyboard,
@@ -49,6 +50,7 @@ from bot.keyboards import (
     relaunch_confirm_keyboard_no_creative,
 )
 from bot.states import LaunchCampaign, UploadCreative
+from bot.ui import ask, button, keyboard, page_note, page_row, plain
 
 logger = logging.getLogger(__name__)
 
@@ -60,10 +62,13 @@ _UNAVAILABLE = "Сервис временно недоступен, попроб
 _NOT_FOUND = "Анкета не найдена."
 # Лимит бота на скачивание файла из Telegram (getFile) — 20 МБ.
 _MAX_TG_BYTES = 20 * 1024 * 1024
-_ASK_MEDIA = "🖼 Пришлите фото или видео для рекламы (одним сообщением)."
+_ASK_MEDIA = (
+    "🖼 Пришлите фото или видео для рекламы одним сообщением, не больше 20 МБ. "
+    "Или возьмите файл из материалов клиента."
+)
 _ASK_DESCRIPTION = (
-    "Добавьте описание: первая строка — заголовок (до 40 символов), остальное — текст "
-    "(до 220). Или отправьте «-», чтобы без описания."
+    "✍️ Теперь текст рекламы. Первая строка станет заголовком (до 40 символов), остальное "
+    "текстом (до 220). Если текст не нужен, отправьте «-»."
 )
 # Шаг «хэштеги» (Task 5, spec 2026-09-19-block1-remaining-gaps §B) — между описанием
 # и подтверждением запуска: единственный вызов ядра должен нести готовую строку.
@@ -75,16 +80,19 @@ _IMAGE_AS_FILE = (
     "⚠️ Картинка или видео пришли файлом, так VK их не примет. Отправьте ещё раз как фото или "
     "видео: при отправке включите «Сжать изображение» или выберите снимок из галереи."
 )
-_LAUNCHING = "⏳ Запускаю рекламу. Это может занять несколько минут, дождитесь ответа."
-_TOO_BIG = "Файл больше 20 МБ — Telegram не даёт боту его скачать. Пришлите версию полегче."
-_ASK_CABINET = "В каком рекламном кабинете запускаем кампанию?"
-_NO_CABINETS = (
-    "⚠️ Ни одного рекламного кабинета не добавлено — запускать некуда.\n"
-    "Добавьте кабинет командой /cabinets и повторите."
+_LAUNCHING = "⏳ Создаю кампанию. Это может занять несколько минут, дождитесь ответа."
+_TOO_BIG = (
+    "⚠️ Файл больше 20 МБ, Telegram не даёт боту его скачать. Пришлите файл поменьше или "
+    "добавьте его в материалы клиента через панель управления."
 )
-_NO_LIVE_CABINETS = (
-    "⚠️ Ни один кабинет сейчас не годится: VK не принимает их токены.\n"
-    "Откройте /cabinets, проверьте кабинеты и обновите токен."
+_ASK_CABINET = "В каком рекламном кабинете создаём кампанию?"
+NO_CABINETS = (
+    "⚠️ У клиента ещё нет рекламного кабинета, создавать рекламу негде.\n\n"
+    "Подключите рекламный кабинет, затем вернитесь к анкете."
+)
+NO_LIVE_CABINETS = (
+    "⚠️ VK сейчас не принимает ключи рекламного кабинета.\n\n"
+    "Откройте подключение и введите новые ключи, затем вернитесь к анкете."
 )
 
 # Цели рекламы: код, подпись кнопки, реализована ли. Список и названия — из
@@ -115,12 +123,33 @@ GOAL_LABELS: dict[str, str] = {goal.code: goal.title for goal in launch_goals()}
 # `bot/handlers/stats.py` (мужской род, «кабинет подготовлен»): разное
 # согласование, общий словарь смешал бы формулировки.
 _CAMPAIGN_STATUS_RU = {
-    "prepared": "подготовлена",
-    "launched": "запущена",
+    "prepared": "готова, показы выключены",
+    "launched": "показы идут",
     "moderation": "на модерации",
     "stopped": "остановлена",
-    "failed": "ошибка запуска",
+    "failed": "не создалась",
 }
+
+
+def connect_keyboard(client_id: int | None) -> InlineKeyboardMarkup:
+    """Выход с экрана «рекламного кабинета нет»: подключить его или открыть список."""
+    rows = [("🔌 Подключить кабинет клиента", f"go:conn:{client_id}")] if client_id else []
+    return buttons(*rows, ("💼 Рекламные кабинеты", "go:cabinets"))
+
+
+def brief_keyboard(brief_id: int) -> InlineKeyboardMarkup:
+    return buttons(("📄 Вернуться к анкете", f"brief:{brief_id}"))
+
+
+async def show_created(message: Message, result: CreativeResult) -> None:
+    """Кампания создана остановленной: показы включает отдельная кнопка (spec §7)."""
+    rows = []
+    if result.campaign_status == "prepared":
+        rows.append(("▶️ Включить показы", f"go:start:{result.campaign_id}"))
+    rows.append(("📋 Открыть кампанию", f"go:campaign:{result.campaign_id}"))
+    await screen.show(
+        message, plain(result.message), buttons(*rows), back="go:campaigns", howto="start_ads"
+    )
 
 
 async def _relaunch_notice_text(brief_id: int) -> str:
@@ -134,7 +163,7 @@ async def _relaunch_notice_text(brief_id: int) -> str:
         status = card.campaign_status
     status_ru = _CAMPAIGN_STATUS_RU.get(status or "", status) if status else None
     suffix = f" (статус: {status_ru})" if status_ru else ""
-    return f"⚠️ По этой анкете уже есть кампания{suffix}. Запустить ещё одну?"
+    return f"⚠️ По этой анкете уже есть кампания{suffix}. Создать ещё одну?"
 
 
 async def _offer_relaunch(message: Message, brief_id: int) -> None:
@@ -171,10 +200,10 @@ async def offer_relaunch_without_creative(
 
 _CABINET_CREATE_HEADER = "🏢 <b>У клиента ещё нет своего рекламного кабинета</b>"
 _CABINET_CREATE_EXPLAIN = (
-    "Заведём его в вашем агентстве VK Рекламы — и реклама клиента будет идти "
-    "именно с него, отдельно от общих кабинетов."
+    "Создадим его в вашем агентстве VK Рекламы, и реклама клиента пойдёт из него, отдельно "
+    "от остальных."
 )
-_CABINET_CREATE_HINT = "Можно создать кабинет сейчас либо выбрать кабинет вручную, как раньше."
+_CABINET_CREATE_HINT = "Можно создать рекламный кабинет сейчас или выбрать готовый."
 # ИНН отсутствует — создание не предлагаем вовсе (прямое требование ревью), но это
 # лишь предупреждение: поток продолжается обычным выбором кабинета. Строгий отказ
 # здесь заблокировал бы вообще все запуски, пока агентский статус VK не подтверждён
@@ -184,25 +213,22 @@ _CABINET_CREATE_HINT = "Можно создать кабинет сейчас л
 # `offer_cabinet_creation` ниже выходит раньше, чем добраться сюда, иначе оно
 # сыпалось бы на каждом запуске (ревью ветки: сегодня почти все кабинеты общие).
 _NO_TAX_ID_FOR_CABINET = (
-    "ℹ️ У клиента не указан ИНН, поэтому отдельный кабинет пока не завести — так "
-    "требует закон о рекламе. Дособерите ИНН правкой анкеты, тогда кабинет можно "
-    "будет создать автоматически. Пока продолжаем с общим кабинетом, если он есть."
+    "ℹ️ У клиента не указан ИНН, поэтому отдельный рекламный кабинет создать нельзя: так "
+    "требует закон о рекламе. Впишите ИНН в анкету. Пока продолжаем с общим кабинетом, если "
+    "он есть."
 )
 _NO_NAME_FOR_CABINET = (
-    "ℹ️ У клиента не указано имя или название — автоматически создать кабинет не "
-    "получится. Дособерите данные правкой анкеты. Пока продолжаем с общим "
-    "кабинетом, если он есть."
+    "ℹ️ У клиента не указано имя или название, поэтому создать рекламный кабинет не получится. "
+    "Впишите его в анкету. Пока продолжаем с общим кабинетом, если он есть."
 )
-_CABINET_CREATED = "✅ Кабинет создан и подключён."
-_CABINET_ALREADY_EXISTS = (
-    "ℹ️ У клиента уже есть свой кабинет — используем его, повторно в VK не идём."
-)
+_CABINET_CREATED = "✅ Рекламный кабинет создан и подключён."
+_CABINET_ALREADY_EXISTS = "ℹ️ У клиента уже есть свой рекламный кабинет, берём его."
 
 
 def _variant_label(variant: str) -> str:
     """Тип лица рекламодателя для карточки создания кабинета — тот же корень
     формулировки, что `_VARIANT_RU` в `bot/handlers/brief_card.py:_render_card`."""
-    return "физлицо" if variant == "individual" else "сообщество"
+    return "частное лицо" if variant == "individual" else "бизнес"
 
 
 def render_cabinet_create_card(card: BriefCard) -> str:
@@ -223,7 +249,7 @@ def render_cabinet_create_card(card: BriefCard) -> str:
         "",
         f"👤 Рекламодатель: {full_name} ({variant_label})",
         f"🧾 ИНН: {tax_id}",
-        f"🏷 Кабинет назовём: «{full_name}»",
+        f"🏷 Рекламный кабинет назовём: «{full_name}»",
         "",
         _CABINET_CREATE_EXPLAIN,
         "",
@@ -402,10 +428,10 @@ async def _continue_cabinet_choice(
     обоих исходов шага C1 (кабинет создан либо оператор выбрал вручную)."""
     usable = [item for item in accounts if item.is_usable]
     if not accounts:
-        await screen.show(message, _NO_CABINETS)
+        await screen.show(message, NO_CABINETS, connect_keyboard(card.client_id))
         return
     if not usable:
-        await screen.show(message, _NO_LIVE_CABINETS)
+        await screen.show(message, NO_LIVE_CABINETS, connect_keyboard(card.client_id))
         return
 
     await state.set_state(LaunchCampaign.choosing_cabinet)
@@ -422,7 +448,7 @@ async def _continue_cabinet_choice(
             message,
             _ASK_CABINET,
             reply_markup=ad_account_pick_keyboard(
-                [(item.id, f"{item.title} (id {item.external_id})") for item in usable],
+                [(item.id, item.title) for item in usable],
                 f"launch:{brief_id}",
             ),
         )
@@ -503,7 +529,7 @@ async def _ask_goal(
     await state.set_state(LaunchCampaign.choosing_goal)
     await screen.show(
         message,
-        f"Кабинет: <b>{_escape(account.title)}</b>\n\nВыберите цель рекламы:",
+        f"Рекламный кабинет: <b>{_escape(account.title)}</b>\n\nВыберите цель рекламы:",
         parse_mode="HTML",
         reply_markup=launch_goal_keyboard(brief_id, GOALS),
         back=f"brief:{brief_id}",
@@ -569,7 +595,7 @@ async def goal_not_ready(callback: CallbackQuery) -> None:
     """
     await screen.ack(
         callback,
-        "Эта цель ещё не реализована. Сейчас доступны «Подписчики», "
+        "Эта цель пока недоступна. Доступны «Подписчики», "
         "«Сообщения в сообщество», «Заявки — лид-форма» и «Заявка через Senler».",
         show_alert=True,
     )
@@ -582,9 +608,43 @@ async def picked_goal(callback: CallbackQuery, state: FSMContext) -> None:
     goal = parts[1]
     await state.update_data(goal=goal)
     await state.set_state(UploadCreative.waiting_media)
-    if isinstance(callback.message, Message):
-        await screen.show(callback.message, _ASK_MEDIA)
-    await screen.ack(callback)
+    await screen.show(callback, _ASK_MEDIA, buttons(_FROM_MATERIALS))
+
+
+# --- файл из материалов клиента ---------------------------------------------------
+
+_FROM_MATERIALS = ("🖼 Взять из материалов клиента", "crmat:1")
+_MATERIALS_PER_PAGE = 8
+
+
+@router.callback_query(F.data.regexp(r"^crmat:\d+$"), StateFilter(UploadCreative.waiting_media))
+async def choose_material(callback: CallbackQuery, state: FSMContext) -> None:
+    """Показать файлы клиента. Фото или видео сообщением на этом шаге тоже принимается."""
+    client_id = (await state.get_data()).get("client_id")
+    data = await ask(callback, "GET", f"/clients/{client_id}/materials", retry=callback.data)
+    if data is None:
+        return
+    items = data["items"]
+    if not items:
+        await screen.show(callback, "У клиента пока нет файлов. Пришлите фото или видео сюда.")
+        return
+    pages = -(-len(items) // _MATERIALS_PER_PAGE)
+    page = max(1, min(int((callback.data or "").rsplit(":", 1)[1]), pages))
+    shown = items[(page - 1) * _MATERIALS_PER_PAGE : page * _MATERIALS_PER_PAGE]
+    rows = [[button(material_label(item), f"crmat:use:{item['id']}")] for item in shown]
+    rows += page_row(page, pages, "crmat:{page}")
+    await screen.show(
+        callback,
+        f"🖼 Какой файл взять в рекламу? Можно и прислать новый.{page_note(page, pages)}",
+        keyboard(rows),
+    )
+
+
+@router.callback_query(F.data.regexp(r"^crmat:use:\d+$"), StateFilter(UploadCreative.waiting_media))
+async def picked_material(callback: CallbackQuery, state: FSMContext) -> None:
+    await state.update_data(material_id=int((callback.data or "").rsplit(":", 1)[1]), file_id=None)
+    await state.set_state(UploadCreative.waiting_description)
+    await screen.show(callback, _ASK_DESCRIPTION)
 
 
 @router.message(StateFilter(UploadCreative.waiting_media))
@@ -599,14 +659,17 @@ async def got_media(message: Message, state: FSMContext) -> None:
         media_type, file_id = "video", video.file_id
         width, height, size = video.width, video.height, video.file_size or 0
     else:
-        await screen.show(message, _IMAGE_AS_FILE if message.document else _ASK_MEDIA)
+        text = _IMAGE_AS_FILE if message.document else _ASK_MEDIA
+        await screen.show(message, text, buttons(_FROM_MATERIALS))
         return
 
     if size > _MAX_TG_BYTES:
         await screen.show(message, _TOO_BIG)
         return
 
-    await state.update_data(file_id=file_id, media_type=media_type, width=width, height=height)
+    await state.update_data(
+        file_id=file_id, media_type=media_type, width=width, height=height, material_id=None
+    )
     await state.set_state(UploadCreative.waiting_description)
     await screen.show(message, _ASK_DESCRIPTION)
 
@@ -659,16 +722,18 @@ def _binding_line(account: AdAccountItem) -> str:
     не дословная — это самостоятельное предложение карточки подтверждения
     оплаты, а не продолжение строки списка, плюс совет проверить счёт."""
     if account.client_id is None:
-        return "Кабинет общий — доступен любому клиенту. Проверьте, что запускаете с нужного счёта."
+        return (
+            "Рекламный кабинет общий, доступен любому клиенту. Проверьте, что деньги спишутся "
+            "с нужного счёта."
+        )
     if account.client_name:
-        return f"Кабинет закреплён за этим клиентом: {_escape(account.client_name)}."
-    return "Кабинет закреплён за этим клиентом (имя не указано)."
+        return f"Рекламный кабинет закреплён за клиентом: {_escape(account.client_name)}."
+    return "Рекламный кабинет закреплён за этим клиентом."
 
 
 _BALANCE_WARNING = (
-    "⚠️ Баланс меньше дневного бюджета из анкеты — это не сбой, а повод пополнить "
-    "кабинет. Пополнить может только сам агентский аккаунт в интерфейсе VK, не "
-    "менеджер. На запуск это не влияет — решение за вами."
+    "⚠️ Денег на балансе меньше, чем нужно на день. Создать кампанию можно, но перед "
+    "включением показов пополните рекламный кабинет в VK."
 )
 
 
@@ -711,7 +776,7 @@ def _term_line(card: BriefCard) -> str:
     _, end = campaign_dates(term_days)
     if end is None:
         return (
-            "⚠️ Срок не распознан. Запуск будет отклонён. Впишите срок в анкету, "
+            "⚠️ Срок не распознан. VK не примет кампанию. Впишите срок в анкету, "
             "например «2 недели» или «10 дней»."
         )
     line = f"📅 Последний день рекламы: {end:%d.%m.%Y} включительно"
@@ -740,8 +805,8 @@ def _budget_minimum_line(card: BriefCard) -> str | None:
         return None
     surface = f"«{_escape(card.surface_title)}»" if card.surface_title else "этой площадки"
     return (
-        f"⚠️ Дневной бюджет {_format_rub(daily_budget)} ₽ ниже минимума {surface} — "
-        f"{_format_rub(minimum)} ₽. Запуск будет отклонён."
+        f"⚠️ Дневной бюджет {_format_rub(daily_budget)} ₽ ниже минимума {surface}: "
+        f"{_format_rub(minimum)} ₽. VK не примет кампанию, увеличьте бюджет в анкете."
     )
 
 
@@ -778,7 +843,7 @@ def render_launch_confirmation(card: BriefCard, account: AdAccountItem, goal_lab
     advertiser = _escape(_advertiser_line(account))
 
     lines = [
-        "📋 <b>Проверьте перед запуском</b>",
+        "📋 <b>Проверьте кампанию</b>",
         "",
         f"👤 Клиент: {client_name} · ИНН {client_inn}",
         f"🔗 Объект рекламы: {object_url}",
@@ -795,7 +860,7 @@ def render_launch_confirmation(card: BriefCard, account: AdAccountItem, goal_lab
         lines.append(budget_min_line)
     lines += [
         "",
-        f"💼 Кабинет: {_escape(account.title)} (id {_escape(account.external_id)})",
+        f"💼 Рекламный кабинет: {_escape(account.title)}",
         f"Конечный рекламодатель кабинета: {advertiser}",
         _binding_line(account),
     ]
@@ -902,7 +967,7 @@ async def _show_launch_confirmation(message: Message, state: FSMContext) -> None
     body = str(data.get("body", ""))
     hashtags = data.get("hashtags")
 
-    lines = [render_launch_confirmation(card, account, goal_label), "", "Креатив:"]
+    lines = [render_launch_confirmation(card, account, goal_label), "", "Объявление:"]
     if title:
         lines.append(f"Заголовок: {_escape(title)}")
     if body:
@@ -912,7 +977,7 @@ async def _show_launch_confirmation(message: Message, state: FSMContext) -> None
     if hashtags:
         lines.append(f"Хэштеги: {_escape(str(hashtags))}")
     lines.append("")
-    lines.append("Отправка запустит подготовку рекламной кампании.")
+    lines.append("Кампания создастся с выключенными показами, деньги тратиться не начнут.")
     await screen.show(
         message, "\n".join(lines), parse_mode="HTML", reply_markup=creative_confirm_keyboard()
     )
@@ -955,38 +1020,40 @@ async def _upload_creative_from_state(
     """
     data = await state.get_data()
     await screen.busy(message, _LAUNCHING)
+    material_id = data.get("material_id")
     try:
-        buffer = await bot.download(data["file_id"])
+        buffer = await bot.download(data["file_id"]) if material_id is None else None
     except Exception as exc:  # noqa: BLE001 — сеть aiohttp бросает свои исключения
         # Только тип: в тексте ошибки бывает адрес файла с токеном бота.
         logger.warning("creative: media download failed: %s", type(exc).__name__)
         await screen.show(
             message,
-            "⚠️ Не смог скачать файл из Telegram, реклама не запущена.\n\n"
+            "⚠️ Не смог скачать файл из Telegram, кампания не создана.\n\n"
             "Материалы и описание сохранены.",
             launch_retry_keyboard("creative_send", "creative_cancel"),
         )
         return
-    if buffer is None:
+    if buffer is None and material_id is None:
         await state.clear()
         await screen.show(message, _TOO_BIG)
         return
-    media_b64 = base64.b64encode(buffer.read()).decode("ascii")
+    media_b64 = base64.b64encode(buffer.read()).decode("ascii") if buffer is not None else None
 
     brief_id = int(data["brief_id"])
     try:
         result = await api_client.upload_creative(
             brief_id,
             media_b64,
-            str(data["media_type"]),
-            int(data["width"]),
-            int(data["height"]),
+            str(data.get("media_type", "")),
+            int(data.get("width", 0)),
+            int(data.get("height", 0)),
             str(data.get("title", "")),
             str(data.get("body", "")),
             ad_account_id=data.get("ad_account_id"),
             goal=data.get("goal"),
             hashtags=data.get("hashtags"),
             allow_relaunch=allow_relaunch,
+            material_id=material_id,
         )
     except BriefNotFound:
         await state.clear()
@@ -1002,7 +1069,7 @@ async def _upload_creative_from_state(
         await _offer_relaunch(message, brief_id)
     except CreativeRejected as exc:
         await state.clear()
-        await screen.show(message, f"⚠️ {exc.reason}")
+        await screen.show(message, f"⚠️ {exc.reason}", brief_keyboard(brief_id))
     except CoreUnavailable:
         # Ответ мог потеряться уже после создания кампании, поэтому повтор всегда без
         # `allow_relaunch`: ядро само спросит, нужна ли ещё одна.
@@ -1013,7 +1080,7 @@ async def _upload_creative_from_state(
         )
     else:
         # Сначала результат: сбой хранилища не должен его скрыть.
-        await screen.show(message, result.message, reply_markup=brief_card_keyboard(brief_id))
+        await show_created(message, result)
         await state.clear()
 
 

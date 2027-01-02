@@ -179,7 +179,7 @@ def test_offer_cabinet_creation_warns_without_blocking_when_tax_id_missing() -> 
     assert shown is False  # не остановились — вызывающая сторона идёт дальше
     text, _markup = message.answers[-1]
     assert "ИНН" in text
-    assert "не завести" in text
+    assert "создать нельзя" in text
 
 
 def test_offer_cabinet_creation_warns_without_blocking_when_name_missing() -> None:
@@ -316,7 +316,7 @@ def test_create_cabinet_or_report_shows_human_text_not_error_code(
 
     async def fake_create(*args: Any, **kwargs: Any) -> Any:
         raise AgencyCabinetRejected(
-            "Автоматическое создание кабинетов пока выключено — агентский доступ "
+            "Автоматическое создание кабинетов пока выключено — не подтвердил агентство "
             "VK ещё не подтверждён. Заведите кабинет вручную (/cabinets) или "
             "обратитесь к администратору."
         )
@@ -334,7 +334,7 @@ def test_create_cabinet_or_report_shows_human_text_not_error_code(
     assert result is None
     text, _markup = message.answers[-1]
     assert "agency_disabled" not in text
-    assert "агентский доступ" in text
+    assert "не подтвердил агентство" in text
 
 
 def test_create_cabinet_or_report_core_unavailable(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -386,12 +386,12 @@ def test_create_cabinet_or_report_stops_if_tax_id_disappeared_meanwhile(
 @pytest.mark.parametrize(
     ("status_code", "detail", "must_contain", "must_not_contain"),
     [
-        (403, "agency_disabled", "агентский доступ", "agency_disabled"),
+        (403, "agency_disabled", "не подтвердил агентство", "agency_disabled"),
         (422, "tax_id_required", "ИНН", "tax_id_required"),
         (422, "client_not_found", "клиента", "client_not_found"),
         (500, "encryption_key_missing", "администратора", "encryption_key_missing"),
         (500, "vk_oauth_not_configured", "администратору", "vk_oauth_not_configured"),
-        (403, "vk_agency_not_confirmed", "агентский статус", "vk_agency_not_confirmed"),
+        (403, "vk_agency_not_confirmed", "не подтвердил агентство", "vk_agency_not_confirmed"),
         (400, "vk_rejected_client_data", "ФИО", "vk_rejected_client_data"),
         (404, "vk_client_not_found", "минуту", "vk_client_not_found"),
         (503, "vk_unreachable", "минуту", "vk_unreachable"),
@@ -744,4 +744,4 @@ def test_confirm_cabinet_create_for_launch_continues_to_launch_confirmation(
 
     texts = [text for text, _ in callback.message.answers]
     assert any("создан" in t.lower() for t in texts)
-    assert any("Проверьте перед запуском" in t for t in texts)
+    assert any("Проверьте кампанию" in t for t in texts)

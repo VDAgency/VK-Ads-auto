@@ -134,7 +134,7 @@ def test_send_creative_offers_relaunch_on_409(monkeypatch: pytest.MonkeyPatch) -
     assert state.data.get("file_id") == "fid"
     text, markup = callback.message.answers[-1]
     assert "уже есть кампания" in text
-    assert "запущена" in text
+    assert "показы идут" in text
     assert markup is not None
     datas = [b.callback_data for row in markup.inline_keyboard for b in row]
     assert "creative_relaunch:7" in datas

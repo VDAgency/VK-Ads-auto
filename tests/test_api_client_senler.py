@@ -43,7 +43,7 @@ def test_add_community_token_500_with_known_detail_names_the_missing_key(
             )
             with pytest.raises(CommunityTokenRejected) as exc_info:
                 await api_client.add_community_token("token-value")
-        assert "VK_ADS_SECRET_KEY" in str(exc_info.value)
+        assert "не хватает настройки" in str(exc_info.value)
 
     asyncio.run(scenario())
 
@@ -103,7 +103,7 @@ def test_add_community_token_422_unreachable_detail_is_still_recognized(
             )
             with pytest.raises(CommunityTokenRejected) as exc_info:
                 await api_client.add_community_token("token-value")
-        assert "VK не подтвердил" in str(exc_info.value)
+        assert "VK не принял ключ" in str(exc_info.value)
 
     asyncio.run(scenario())
 

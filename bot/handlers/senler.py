@@ -37,18 +37,16 @@ router.message.filter(OperatorOnly())
 router.callback_query.filter(OperatorOnly())
 
 _ASK_TOKEN = (
-    "Пришлите токен доступа сообщества сообщением — я сразу удалю его из чата.\n\n"
-    "Токен выпускает администратор сообщества в его настройках. Это не ключ API "
-    "Senler — он не нужен. По токену я сам определю, к какому сообществу он "
-    "относится."
+    "💬 Пришлите ключ доступа сообщества. Сообщение я сразу удалю.\n\n"
+    "Ключ создаёт администратор сообщества: «Управление», «Работа с API», «Создать ключ». "
+    "К какому сообществу он относится, я определю сам."
 )
 _ASK_REFERENCE = (
-    "Пришлите короткий адрес сообщества (то, что после vk.ru/) или его "
-    "числовой id — привязанный к нему токен я отвяжу."
+    "✂️ Пришлите короткий адрес сообщества, то, что стоит после vk.ru/. Его ключ я удалю."
 )
 _UNAVAILABLE = "Сервис временно недоступен, попробуйте позже."
-_EMPTY_TOKEN = "Пустое сообщение — пришлите токен ещё раз."
-_EMPTY_REFERENCE = "Пустое сообщение — пришлите адрес или id ещё раз."
+_EMPTY_TOKEN = f"⚠️ Здесь нужен ключ текстом.\n\n{_ASK_TOKEN}"
+_EMPTY_REFERENCE = f"⚠️ Здесь нужен адрес текстом.\n\n{_ASK_REFERENCE}"
 _NOT_FOUND = "Активной привязки для этого сообщества не было."
 
 
@@ -76,7 +74,7 @@ async def got_token(message: Message, state: FSMContext) -> None:
     logger.info("community token received: %s", _redact(token))
     await state.clear()
 
-    await screen.busy(message, "⏳ Проверяю токен во ВКонтакте…")
+    await screen.busy(message, "⏳ Проверяю ключ во ВКонтакте…")
     try:
         result = await api_client.add_community_token(token)
     except CommunityTokenRejected as exc:
@@ -89,13 +87,13 @@ async def got_token(message: Message, state: FSMContext) -> None:
     if result.connected:
         await screen.show(
             message,
-            f"✅ Токен сообщества «{result.community_name}» сохранён. Чат-бот Senler "
-            "подключён — можно запускать кампанию с этой целью.",
+            f"✅ Ключ сообщества «{result.community_name}» сохранён. Чат-бот Senler подключён, "
+            "можно создавать рекламу с этой целью.",
         )
     else:
         await screen.show(
             message,
-            f"⚠️ Токен сообщества «{result.community_name}» сохранён, но подключение "
+            f"⚠️ Ключ сообщества «{result.community_name}» сохранён, но подключение "
             f"Senler не подтвердилось: {result.reason}",
         )
 
@@ -136,4 +134,4 @@ async def got_reference(message: Message, state: FSMContext) -> None:
         return
 
     await state.clear()
-    await screen.show(message, f"🗑 Привязка токена для «{reference}» снята.")
+    await screen.show(message, f"🗑 Сообщество «{reference}» отвязано.")

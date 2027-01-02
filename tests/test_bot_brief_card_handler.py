@@ -150,7 +150,7 @@ def test_open_brief_renders_card(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "1. Как обращаться: Вячеслав" in text
     # Пустое поле показывается с прочерком.
     assert "2. География: —" in text
-    assert "🖼 Креатив: не загружен" in text
+    assert "🖼 Картинка или видео: пока нет" in text
     assert markup is not None  # клавиатура карточки
     assert callback.answered
 
@@ -367,7 +367,7 @@ def test_launch_without_creative_zero_cabinets_refuses(monkeypatch: pytest.Monke
     callback = _FakeCallback("launch:7")
     asyncio.run(brief_card.launch_without_creative(callback))
 
-    assert any("не добавлено" in text for text, _ in callback.message.answers)
+    assert any("нет рекламного кабинета" in text for text, _ in callback.message.answers)
     assert callback.answered
 
 
@@ -430,7 +430,7 @@ def test_no_creative_confirmation_text_names_the_button(monkeypatch: pytest.Monk
     asyncio.run(brief_card.launch_without_creative(callback))
 
     text, _markup = callback.message.answers[-1]
-    assert "Нажмите «🚀 Запустить», чтобы кампания без креатива ушла в VK." in text
+    assert "Кампания создастся с выключенными показами, деньги тратиться не начнут." in text
     assert "Отправка запустит" not in text
 
 

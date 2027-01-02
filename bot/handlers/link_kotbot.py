@@ -33,31 +33,29 @@ router.message.filter(OperatorOnly())
 router.callback_query.filter(OperatorOnly())
 
 _MOCK_NOTICE = (
-    "🧪 Демо: сервис kotbot-автоматизации ещё не подключён.\n"
-    "Шаги авторизации показаны для ознакомления — реальная привязка появится "
-    "после настройки сервиса (KOTBOT_BASE_URL)."
+    "ℹ️ Пробный режим: kotbot на сервере ещё не настроен. Шаги можно посмотреть, но "
+    "подключения не будет."
 )
 _SIGNING_IN = "⏳ Вхожу в kotbot, это может занять до двух минут…"
-_UNAVAILABLE = "Сервис kotbot-автоматизации недоступен, попробуйте позже."
+_UNAVAILABLE = "Сервис kotbot сейчас недоступен, попробуйте позже."
 _ERROR_HINT = {
-    "invalid_credentials": "Неверный логин или пароль. Повторите: /link_kotbot.",
-    "code_invalid": "Неверный код. Попробуйте ещё раз: /link_kotbot.",
-    "attempt_expired": "Время вышло — начните заново /link_kotbot.",
+    "invalid_credentials": "⚠️ Неверный логин или пароль. Начните вход заново.",
+    "code_invalid": "⚠️ Неверный код. Начните вход заново.",
+    "attempt_expired": "⚠️ Время вышло. Начните вход заново.",
     "captcha_required": (
-        "kotbot/VK показывает капчу — войдите вручную в браузере, затем повторите /link_kotbot."
+        "⚠️ ВКонтакте просит подтвердить, что вы не робот. Войдите в kotbot в обычном браузере, "
+        "потом начните вход здесь заново."
     ),
-    "not_configured": (
-        "Сервис kotbot не настроен на сервере (нет ключа шифрования KOTBOT_SECRET_KEY)."
-    ),
-    "not_implemented": "Браузерная автоматизация ещё не выкачена (K-PR3) — подключение позже.",
+    "not_configured": "⚠️ kotbot на сервере ещё не настроен. Нужна помощь администратора.",
+    "not_implemented": "⚠️ Такой вход пока не работает. Выберите другой способ.",
 }
-_STRATEGY_LABELS = {"email": "почта и пароль", "vk": "VK-аккаунт"}
+_STRATEGY_LABELS = {"email": "почта и пароль", "vk": "страница ВКонтакте"}
 _LOGIN_PROMPTS = {
     "email": "Введите почту, под которой входите на kotbot.ru:",
-    "vk": "Введите логин VK (телефон или почту):",
+    "vk": "Введите телефон или почту, с которыми входите во ВКонтакте:",
 }
-_PASSWORD_PROMPT = "Введите пароль сообщением (мы сразу удалим его из чата):"
-_CODE_PROMPT = "Введите код подтверждения сообщением (мы сразу удалим его из чата):"
+_PASSWORD_PROMPT = "Введите пароль сообщением (я сразу удалю его из чата):"
+_CODE_PROMPT = "Введите код подтверждения сообщением (я сразу удалю его из чата):"
 
 
 def _redact(value: str) -> str:
@@ -67,11 +65,11 @@ def _redact(value: str) -> str:
 
 def _hint(code: str) -> str:
     """Человеческая подсказка по машинному коду ошибки kotbot-сервиса."""
-    return _ERROR_HINT.get(code, f"Ошибка авторизации: {code}")
+    return _ERROR_HINT.get(code, "⚠️ Войти не получилось. Начните вход заново.")
 
 
 def _success_text(strategy: str) -> str:
-    return f"✅ kotbot подключён (стратегия: {_STRATEGY_LABELS.get(strategy, strategy)})."
+    return f"✅ kotbot подключён, вход: {_STRATEGY_LABELS.get(strategy, 'другой')}."
 
 
 @router.message(or_f(Command("link_kotbot"), Command("kotbot")))
@@ -94,7 +92,7 @@ async def choose_strategy(callback: CallbackQuery, state: FSMContext) -> None:
 
     if action == "cancel":
         await state.clear()
-        await screen.show(callback, "Отменено. Начать заново: /link_kotbot")
+        await screen.show(callback, "Вход отменён.")
         return
 
     if action not in _STRATEGY_LABELS:

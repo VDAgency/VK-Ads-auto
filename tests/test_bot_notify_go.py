@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -15,63 +14,48 @@ from bot.handlers.notify_go import _OPEN
 from services.notifier import NotifyButton
 from services.notifier_telegram import build_operator_sender
 
-from tests.test_bot_screen import _Env, _stub, run  # noqa: F401 — фикстура
+from tests.test_bot_real_core import _CoreEnv, core  # noqa: F401 — фикстуры
+from tests.test_bot_screen import _Env, run  # noqa: F401 — фикстура
+from tests.test_launch_reliability import _fake_vk  # noqa: F401 — фикстура
 
 REAL_SCREEN = True
 
 
-@pytest.fixture
-def _core(monkeypatch: pytest.MonkeyPatch) -> None:
-    for name in ("list_campaigns", "list_ad_accounts"):
-        _stub(monkeypatch, name, [])
-    card = SimpleNamespace(
-        brief_id=7,
-        variant="individual",
-        status="received",
-        client_name="Клиент",
-        client_email=None,
-        client_phone=None,
-        client_telegram=None,
-        fields=[],
-        surface_title=None,
-        surface_needs_creative=True,
-        has_creative=False,
-    )
-    _stub(monkeypatch, "get_brief", card)
-
-    async def no_requests() -> tuple[list[Any], None]:
-        return [], None
-
-    monkeypatch.setattr("bot.key_requests_client.list_requests", no_requests)
-
-
 @pytest.mark.parametrize(
-    ("action", "expected"),
+    ("data", "expected"),
     [
-        ("brief", "Анкета №7"),
-        ("client", "Клиент №7"),
-        ("campaign", "Активных кампаний нет"),
-        ("key", "уже закрыт"),
-        ("adacc", "Рекламные кабинеты"),
+        ("go:brief:1", "Анкета №1"),
+        ("go:client:1", "Анна"),
+        ("go:campaign:2", "Кампания №2"),
+        ("go:key:2", "Чужая"),
+        ("go:key:99", "уже закрыт"),
+        ("go:adacc:1", "Студия"),
+        ("go:adacc:99", "уже нет"),
+        ("go:keys", "Запросы ключей"),
+        ("go:stats", "Аналитика"),
+        ("go:set_password", "пароль"),
+        ("go:pending", "Пока никого"),
+        ("go:cabinets", "Рекламные кабинеты"),
+        ("go:link_kotbot", "kotbot"),
+        ("go:link_userbot", "номер телефона"),
     ],
 )
-@pytest.mark.usefixtures("_core")
 def test_button_opens_a_screen_below_the_notification(
-    run: Any,  # noqa: F811
-    action: str,
+    core: Any,  # noqa: F811
+    data: str,
     expected: str,
 ) -> None:
-    async def scenario(env: _Env) -> None:
+    async def scenario(env: _CoreEnv) -> None:
         await env.write("/menu")
         notice = env.chat.add("уведомление", own=True)
-        await env.press(f"go:{action}:7", notice)
+        await env.press(data, notice)
         assert env.chat.messages[notice]["text"] == "уведомление"
         assert expected in env.last
         shown = env.chat.messages[max(env.chat.messages)]["markup"]
-        data = [b.callback_data for row in shown.inline_keyboard for b in row]
-        assert screen.MENU_CD in data
+        buttons = [b.callback_data for row in shown.inline_keyboard for b in row]
+        assert screen.MENU_CD in buttons
 
-    run(scenario)
+    core(scenario)
 
 
 @pytest.mark.parametrize("data", ["go:unknown:7", "go:brief:abc", "go:nothing"])

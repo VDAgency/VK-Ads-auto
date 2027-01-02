@@ -282,4 +282,4 @@ def test_bot_card_shows_the_end_date_when_budget_is_discussed(
 def test_bot_card_warns_about_unknown_term() -> None:
     text = _bot_card("нужна консультация")
     assert "Срок не распознан" in text
-    assert "Запуск будет отклонён" in text
+    assert "VK не примет кампанию" in text

@@ -34,6 +34,7 @@ from bot.keyboards import (
     ad_account_kind_keyboard,
     ad_account_pick_keyboard,
     ad_accounts_keyboard,
+    buttons,
     client_pick_keyboard,
 )
 from bot.states import AddAdAccount
@@ -50,45 +51,42 @@ _UNAVAILABLE = "Сервис временно недоступен, попроб
 # вручную. Абсолютная ссылка обычным текстом, без markdown-обёртки: чтобы её можно
 # было переслать клиенту прямо из чата.
 _SETUP_INSTRUCTION_LINE = (
-    "Как создать кабинет VK и найти его ID: https://vk-ads-auto.ru/instrukciya-vk-cabinet.html"
+    "Как создать рекламный кабинет в VK: https://vk-ads-auto.ru/instrukciya-vk-cabinet.html"
 )
 _EMPTY = (
     "💼 <b>Рекламные кабинеты</b>\n\n"
-    "Пока ни одного кабинета не добавлено.\n\n"
-    "Кабинет нужен, чтобы запускать в нём кампании. Добавьте его — понадобится "
-    "только <b>access_token</b> из VK Рекламы: название и номер кабинета "
-    "подтянутся сами.\n\n"
+    "Пока ни одного рекламного кабинета нет.\n\n"
+    "Кабинет клиента удобнее подключать из карточки клиента: «👥 Клиенты», нужный клиент, "
+    "«🔌 Подключение». Здесь можно добавить кабинет, к которому у вас уже есть ключ доступа.\n\n"
     f"{_SETUP_INSTRUCTION_LINE}"
 )
 _ASK_KIND = (
-    "Чью рекламу будете размещать в этом кабинете?\n\n"
-    "Это нужно только для вашего удобства — чтобы не перепутать кабинеты. "
-    "Маркировку (erid) VK проставляет сама."
+    "Чью рекламу будете размещать в этом рекламном кабинете?\n\n"
+    "Это нужно только вам, чтобы не перепутать кабинеты."
 )
 _ASK_ADVERTISER = (
     "Введите конечного рекламодателя одной строкой: <b>название и ИНН</b>.\n"
     "Например: <code>ООО «Ромашка», 7701234567</code>"
 )
 _ASK_TOKEN = (
-    "Пришлите <b>access_token</b> кабинета сообщением — я сразу удалю его из чата.\n\n"
-    "Где взять: в VK Рекламе «Профиль» → «Доступ к API». Нужен именно "
-    "<code>access_token</code> из выданного JSON."
+    "🔑 Пришлите ключ доступа к рекламному кабинету (access_token). Сообщение я сразу удалю.\n\n"
+    "Где взять: в VK Рекламе откройте «Настройки», раздел «Доступ к API»."
 )
 # Один и тот же вопрос — при добавлении нового кабинета и при перепривязке уже
 # заведённого (spec 2026-08-25 §1.1-1.2): закрепить кабинет за клиентом или
 # оставить его общим (та же формулировка общего кабинета, что в `_client_binding_label`).
 _ASK_CLIENT = (
-    "За каким клиентом закрепить кабинет? Либо оставьте его общим — тогда кабинет "
-    "будет доступен для запуска с любым клиентом."
+    "За каким клиентом закрепить рекламный кабинет? Общий кабинет можно использовать для "
+    "любого клиента."
 )
-_CHECKING = "⏳ Проверяю токен в VK…"
+_CHECKING = "⏳ Проверяю ключ доступа в VK…"
 _CANCELLED = "Отменено."
 
 _HEALTH_LABEL = {
-    "healthy": "✅ жив",
-    "unauthorized": "⛔ токен не принят",
+    "healthy": "✅ работает",
+    "unauthorized": "⛔ VK не принимает ключ",
     "error": "⚠️ VK не ответил",
-    "unknown": "… не проверялся",
+    "unknown": "ещё не проверялся",
 }
 
 
@@ -110,7 +108,7 @@ def _client_binding_label(item: AdAccountItem) -> str:
     фраза плюс совет проверить счёт, здесь — как есть, продолжением строки списка.
     """
     if item.client_id is None:
-        return "кабинет общий — доступен любому клиенту"
+        return "общий, доступен любому клиенту"
     if item.client_name:
         return f"закреплён за клиентом: {item.client_name}"
     return "закреплён за клиентом (имя не указано)"
@@ -119,7 +117,7 @@ def _client_binding_label(item: AdAccountItem) -> str:
 def _client_label(item: ClientItem) -> str:
     """Подпись кнопки выбора клиента: имя, иначе первый известный контакт."""
     name = item.full_name or item.email or item.phone or item.telegram or f"клиент №{item.id}"
-    return f"{name} — анкет: {item.brief_count}"
+    return f"{name}, анкет: {item.brief_count}"
 
 
 async def _client_items(operator_telegram_id: int) -> list[tuple[int, str]]:
@@ -128,13 +126,12 @@ async def _client_items(operator_telegram_id: int) -> list[tuple[int, str]]:
     return [(c.id, _client_label(c)) for c in clients]
 
 
-def _account_line(item: AdAccountItem, index: int) -> str:
+def _account_line(item: AdAccountItem, index: int | None = None) -> str:
     """Одна карточка кабинета в списке."""
-    health = _HEALTH_LABEL.get(item.health, item.health)
-    tail = f"…{item.token_tail}" if item.token_tail else "—"
+    health = _HEALTH_LABEL.get(item.health, "состояние неизвестно")
     lines = [
-        f"<b>{index}. {escape(item.title)}</b>",
-        f"    id {escape(item.external_id)} · токен {escape(tail)} · {health}",
+        f"<b>{'💼' if index is None else f'{index}.'} {escape(item.title)}</b>",
+        f"    {health}",
     ]
     if item.health_error:
         lines.append(f"    {escape(item.health_error)}")
@@ -156,8 +153,8 @@ def _render(items: list[AdAccountItem]) -> str:
 
 
 def _pick_items(items: list[AdAccountItem]) -> list[tuple[int, str]]:
-    """Кабинеты для инлайн-выбора: (id строки, подпись с номером кабинета в VK)."""
-    return [(item.id, f"{item.title} (id {item.external_id})") for item in items]
+    """Кабинеты для инлайн-выбора: название и чей он, названия бывают одинаковыми."""
+    return [(item.id, f"{item.title} · {item.client_name or 'общий'}") for item in items]
 
 
 async def _show_list(event: Message | CallbackQuery) -> None:
@@ -165,14 +162,49 @@ async def _show_list(event: Message | CallbackQuery) -> None:
     try:
         items = await api_client.list_ad_accounts()
     except CoreUnavailable:
-        await screen.show(event, _UNAVAILABLE, back="nav:settings")
+        await screen.show(event, _UNAVAILABLE, back="nav:ads")
         return
     await screen.show(
         event,
         _render(items),
         ad_accounts_keyboard(bool(items)),
         parse_mode="HTML",
-        back="nav:settings",
+        here="go:cabinets",
+        back="nav:ads",
+        howto="cabinets",
+    )
+
+
+async def show_account(event: Message | CallbackQuery, account_id: int) -> None:
+    """Один рекламный кабинет: сюда ведёт кнопка уведомления о нём."""
+    try:
+        items = await api_client.list_ad_accounts()
+    except CoreUnavailable:
+        await screen.show(event, _UNAVAILABLE, back="go:cabinets")
+        return
+    item = next((row for row in items if row.id == account_id), None)
+    if item is None:
+        await screen.show(event, "Этого рекламного кабинета уже нет.", back="go:cabinets")
+        return
+    rows = [
+        ("🔄 Проверить", f"adacc:checkone:{item.id}"),
+        ("🔗 Привязать к клиенту", f"adacc:clientpick:{item.id}"),
+        ("🗑 Удалить", f"adacc:delpick:{item.id}"),
+    ]
+    if item.client_id is not None:
+        rows = [
+            ("🔌 Подключение и ключи", f"go:conn:{item.client_id}"),
+            ("👤 Карточка клиента", f"go:client:{item.client_id}"),
+            *rows,
+        ]
+    await screen.show(
+        event,
+        _account_line(item),
+        buttons(*rows),
+        parse_mode="HTML",
+        here=f"go:adacc:{item.id}",
+        back="go:cabinets",
+        howto="cabinets",
     )
 
 
@@ -285,7 +317,7 @@ async def got_token(message: Message, state: FSMContext) -> None:
     token = (message.text or "").strip()
     await screen.delete_secret(message)
     if not token:
-        await screen.show(message, "Пустое сообщение, пришлите токен ещё раз.")
+        await screen.show(message, "⚠️ Здесь нужен ключ доступа текстом. Пришлите его ещё раз.")
         return
     logger.info("ad account token received: %s", _redact(token))
 
@@ -309,9 +341,7 @@ async def got_token(message: Message, state: FSMContext) -> None:
 
     screen.note(
         message,
-        f"✅ Кабинет добавлен: {item.title}\n"
-        f"id {item.external_id} · токен …{item.token_tail}\n"
-        f"{_client_binding_label(item)}",
+        f"✅ Рекламный кабинет добавлен: {item.title}, {_client_binding_label(item)}",
     )
     await _show_list(message)
 
@@ -330,7 +360,7 @@ async def start_check(callback: CallbackQuery) -> None:
     if isinstance(callback.message, Message):
         await screen.show(
             callback.message,
-            "Какой кабинет проверить?",
+            "Какой рекламный кабинет проверить?",
             reply_markup=ad_account_pick_keyboard(_pick_items(items), "checkone"),
             back="go:cabinets",
         )
@@ -345,12 +375,13 @@ async def check_one(callback: CallbackQuery) -> None:
     try:
         item = await api_client.check_ad_account(account_id)
     except AdAccountNotFound:
-        await screen.show(callback, "Кабинет уже удалён.", back="go:cabinets")
+        await screen.show(callback, "Рекламный кабинет уже удалён.", back="go:cabinets")
         return
     except CoreUnavailable:
         await screen.show(callback, _UNAVAILABLE, back="go:cabinets")
         return
-    await screen.show(callback, _account_line(item, 1), parse_mode="HTML", back="go:cabinets")
+    screen.note(callback, f"Проверено: {_HEALTH_LABEL.get(item.health, 'состояние неизвестно')}")
+    await show_account(callback, account_id)
 
 
 # --- удаление -----------------------------------------------------------------
@@ -367,7 +398,7 @@ async def start_delete(callback: CallbackQuery) -> None:
     if isinstance(callback.message, Message):
         await screen.show(
             callback.message,
-            "Какой кабинет удалить?",
+            "Какой рекламный кабинет удалить?",
             reply_markup=ad_account_pick_keyboard(_pick_items(items), "delpick"),
             back="go:cabinets",
         )
@@ -381,8 +412,8 @@ async def confirm_delete(callback: CallbackQuery) -> None:
     if isinstance(callback.message, Message):
         await screen.show(
             callback.message,
-            "Удалить кабинет? Сохранённый токен будет стёрт безвозвратно.\n"
-            "Кампании, запущенные в нём, останутся в отчётах.",
+            "🗑 Удалить рекламный кабинет из нашей системы? Сохранённые ключи сотрутся, "
+            "вернуть их нельзя. В самом VK кабинет останется, кампании останутся в отчётах.",
             reply_markup=ad_account_delete_confirm_keyboard(account_id),
         )
     await screen.ack(callback)
@@ -395,7 +426,7 @@ async def do_delete(callback: CallbackQuery) -> None:
     try:
         await api_client.delete_ad_account(account_id)
     except AdAccountNotFound:
-        await screen.ack(callback, "Кабинет уже удалён.", show_alert=True)
+        await screen.ack(callback, "Рекламный кабинет уже удалён.", show_alert=True)
         return
     except CoreUnavailable:
         await screen.ack(callback, _UNAVAILABLE, show_alert=True)
@@ -403,7 +434,7 @@ async def do_delete(callback: CallbackQuery) -> None:
     if isinstance(callback.message, Message) and not isinstance(
         callback.message, InaccessibleMessage
     ):
-        screen.note(callback.message, "🗑 Кабинет удалён.")
+        screen.note(callback.message, "🗑 Рекламный кабинет удалён.")
         await _show_list(callback.message)
     await screen.ack(callback)
 
@@ -428,7 +459,7 @@ async def start_rebind(callback: CallbackQuery) -> None:
     if isinstance(callback.message, Message):
         await screen.show(
             callback.message,
-            "Какому кабинету изменить привязку?",
+            "Какой рекламный кабинет привязать к клиенту?",
             reply_markup=ad_account_pick_keyboard(_pick_items(items), "clientpick"),
             back="go:cabinets",
         )
@@ -478,7 +509,7 @@ async def rebind_client(callback: CallbackQuery) -> None:
     try:
         item = await api_client.set_ad_account_client(account_id, client_id)
     except AdAccountNotFound:
-        await screen.ack(callback, "Кабинет уже удалён.", show_alert=True)
+        await screen.ack(callback, "Рекламный кабинет уже удалён.", show_alert=True)
         return
     except AdAccountRejected as exc:
         await screen.show(callback.message, f"❌ {exc.reason}")
