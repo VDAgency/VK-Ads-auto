@@ -104,12 +104,13 @@ def test_password_without_session_rejected() -> None:
 
 
 def test_set_password_then_login_succeeds_and_me_works() -> None:
-    """Ставим пароль под admin-сессией → выходим → входим паролем → /me отвечает."""
+    """Бот ставит пароль → выходим → входим паролем → /me отвечает."""
 
     async def scenario(http: AsyncClient) -> tuple[int, int, dict[str, Any]]:
         http.cookies.set("admin_session", generate_admin_session(555, _SECRET))
         set_resp = await http.post(
-            "/api/v1/admin/password", json={"password": "новый_длинный_пароль"}
+            "/api/v1/operator/password",
+            json={"operator_telegram_id": 555, "password": "новый_длинный_пароль"},
         )
         http.cookies.clear()
         login_resp = await http.post(
@@ -129,7 +130,8 @@ def test_login_wrong_password_rejected() -> None:
     async def scenario(http: AsyncClient) -> tuple[int, int]:
         http.cookies.set("admin_session", generate_admin_session(555, _SECRET))
         set_resp = await http.post(
-            "/api/v1/admin/password", json={"password": "правильный_длинный_пароль"}
+            "/api/v1/operator/password",
+            json={"operator_telegram_id": 555, "password": "правильный_длинный_пароль"},
         )
         http.cookies.clear()
         login_resp = await http.post(
@@ -157,7 +159,9 @@ def test_login_unknown_operator_rejected() -> None:
 def test_set_password_too_short_rejected() -> None:
     async def scenario(http: AsyncClient) -> int:
         http.cookies.set("admin_session", generate_admin_session(555, _SECRET))
-        resp = await http.post("/api/v1/admin/password", json={"password": "short"})
+        resp = await http.post(
+            "/api/v1/operator/password", json={"operator_telegram_id": 555, "password": "short"}
+        )
         return resp.status_code
 
     assert asyncio.run(_run(scenario)) == 422
@@ -175,7 +179,8 @@ def test_login_rejected_when_removed_from_operator_allowlist(
     async def scenario(http: AsyncClient) -> tuple[int, int]:
         http.cookies.set("admin_session", generate_admin_session(555, _SECRET))
         set_resp = await http.post(
-            "/api/v1/admin/password", json={"password": "пароль_уволенного_оператора"}
+            "/api/v1/operator/password",
+            json={"operator_telegram_id": 555, "password": "пароль_уволенного_оператора"},
         )
         http.cookies.clear()
         # Уволили: ID убран из списка операторов, пароль в базе остался как есть.

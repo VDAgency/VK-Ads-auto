@@ -1442,21 +1442,18 @@ _WEAK_PASSWORD_FALLBACK = "Пароль слишком короткий — ис
 
 
 async def set_operator_password(operator_telegram_id: int, password: str) -> None:
-    """`POST /admin/password`: задать/сменить пароль оператора для входа в веб-кабинет.
+    """`POST /operator/password`: задать/сменить пароль оператора для входа в панель.
 
-    Защищён `require_admin` — своей веб-сессии у бота нет, поэтому авторизуемся
-    тем же приёмом, что `list_clients`: подписываем одноразовый admin-cookie
-    секретом, общим с ядром (`_admin_auth_cookies`).
+    Внутренний маршрут: в отличие от панели, текущий пароль не нужен.
 
     422 (пароль короче 10 символов) → `WeakPassword` с уже человекочитаемой
     причиной ядра; сеть и прочие отказы — `CoreUnavailable`.
     """
-    url = f"{_base_url()}/api/v1/admin/password"
+    url = f"{_base_url()}/api/v1/operator/password"
+    body = {"operator_telegram_id": operator_telegram_id, "password": password}
     try:
-        async with httpx.AsyncClient(
-            timeout=_TIMEOUT, cookies=_admin_auth_cookies(operator_telegram_id)
-        ) as client:
-            response = await client.post(url, json={"password": password})
+        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            response = await client.post(url, json=body)
     except (httpx.HTTPError, httpx.TransportError) as exc:
         raise CoreUnavailable(str(exc)) from exc
     if response.status_code == 422:

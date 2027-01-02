@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, TypeVar
 
+import pytest
 from config.settings import get_settings
 from core.app import create_app
 from db.base import Base
@@ -14,10 +15,12 @@ from db.models import Account, Client
 from db.session import get_session
 from httpx import ASGITransport, AsyncClient
 from services.auth_magiclink import generate_token
-from services.password import hash_password
+from services.password import DECOY_HASH, hash_password
 from services.session_token import generate_session
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
+
+from tests._clients_db import Maker, database, with_api
 
 T = TypeVar("T")
 
@@ -182,3 +185,75 @@ def test_revoked_cookie_with_another_clients_link_never_opens_the_first_cabinet(
 
     revoked = datetime.now(UTC) + timedelta(seconds=60)
     assert asyncio.run(_with_client(scenario, sessions_valid_from=revoked)) == (401, 2, 401)
+
+
+def test_login_checks_a_hash_even_for_unknown_email(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Иначе время ответа выдаёт, есть ли такой клиент (227 мс против 9)."""
+    checked: list[str] = []
+
+    def spy(_password: str, hashed: str) -> bool:
+        checked.append(hashed)
+        return False
+
+    monkeypatch.setattr("core.api.v1.cabinet.verify_password", spy)
+
+    async def scenario(http: AsyncClient, maker: Maker) -> None:
+        async with maker() as session:
+            session.add(Client(account_id=1, email="nopass@example.test"))
+            await session.commit()
+        for email in ("nobody@example.test", "nopass@example.test"):
+            resp = await http.post("/api/v1/cabinet/login", json={"email": email, "password": "x"})
+            assert resp.status_code == 401
+        assert checked == [DECOY_HASH] * 2
+
+    asyncio.run(with_api(scenario))
+
+
+@pytest.mark.parametrize("path", ["/api/v1/cabinet/request-link", "/api/v1/admin/request-link"])
+def test_request_link_answers_before_looking_for_the_address(
+    path: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ответ уходит раньше поиска и отправки: его время одинаково для любой почты."""
+    events: list[str] = []
+
+    async def search(*_args: object) -> None:
+        events.append("search")
+
+    monkeypatch.setattr("core.api.v1.cabinet.find_client_by_email", search)
+    monkeypatch.setattr("services.operator_auth.find_operator_by_email", search)
+
+    async def scenario() -> None:
+        async with database() as maker:
+
+            async def session_override() -> Any:
+                async with maker() as session:
+                    yield session
+
+            app = create_app()
+            app.dependency_overrides[get_session] = session_override
+            body = b'{"email": "someone@example.test"}'
+
+            async def receive() -> dict[str, object]:
+                return {"type": "http.request", "body": body, "more_body": False}
+
+            async def send(message: Any) -> None:
+                events.append(message["type"])
+
+            headers = [(b"content-type", b"application/json"), (b"host", b"test")]
+            scope = {
+                "type": "http",
+                "method": "POST",
+                "path": path,
+                "raw_path": path.encode(),
+                "query_string": b"",
+                "headers": headers,
+                "scheme": "http",
+                "server": ("test", 80),
+                "client": ("127.0.0.1", 1),
+                "http_version": "1.1",
+                "root_path": "",
+            }
+            await app(scope, receive, send)
+
+    asyncio.run(scenario())
+    assert events == ["http.response.start", "http.response.body", "search"]

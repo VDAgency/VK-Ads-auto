@@ -13,7 +13,7 @@ admin-сессия), а не `Operator.id` из БД — не перепутат
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, NoReturn, Self
 
 from config.settings import get_settings
 from db.repositories import (
@@ -23,23 +23,54 @@ from db.repositories import (
     revoke_operator_sessions,
 )
 from db.session import get_session
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Response
-from pydantic import BaseModel
+from fastapi import APIRouter, BackgroundTasks, Cookie, Depends, HTTPException, Response
+from pydantic import BaseModel, Field, model_validator
 from services.admin_auth import (
     SESSION_TTL_SECONDS,
     generate_admin_session,
     verify_admin_link,
     verify_admin_session,
 )
-from services.operator_auth import WeakPasswordError, authenticate_operator, set_operator_password
+from services.cabinet_email import send_password_reset_link
+from services.operator_auth import (
+    OperatorAuthError,
+    WeakPasswordError,
+    change_operator_email,
+    change_operator_password,
+    confirm_operator_email,
+    issue_reset_link,
+    notify_email_changed,
+    notify_password_changed,
+    request_operator_email,
+    reset_password,
+    set_operator_password,
+    sign_in_operator,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.api.rate_limit import cabinet_auth_rate_limit
+from core.api.plain_text import PlainText
+from core.api.rate_limit import cabinet_auth_rate_limit, password_recovery_rate_limit
 
 router = APIRouter(prefix="/admin", tags=["admin"])
+# Маршруты бота: своей авторизации нет, наружу закрыты белым списком `infra/Caddyfile`.
+internal_router = APIRouter(prefix="/operator", tags=["operator"])
 
 _SESSION_COOKIE = "admin_session"
 DEFAULT_ACCOUNT_ID = 1
+_WEAK_PASSWORD = "Пароль короче десяти символов — так его слишком просто подобрать"
+# `wrong_password` — 403, а не 401: на 401 панель решила бы, что сессия кончилась.
+_OPERATOR_ERRORS = {
+    "invalid_email": 422,
+    "email_taken": 409,
+    "email_not_pending": 409,
+    "password_not_set": 409,
+    "wrong_password": 403,
+    "reset_link_invalid": 401,
+}
+
+
+def _raise_operator_error(exc: OperatorAuthError) -> NoReturn:
+    raise HTTPException(_OPERATOR_ERRORS[exc.code], exc.code) from exc
 
 
 class AdminAuthIn(BaseModel):
@@ -47,16 +78,56 @@ class AdminAuthIn(BaseModel):
 
 
 class AdminLoginIn(BaseModel):
-    """Возвратный вход в админку: Telegram ID оператора + пароль."""
+    """Вход в панель: почта или Telegram ID + пароль. `telegram_id` — прежнее поле."""
 
-    telegram_id: int
+    login: PlainText | None = Field(default=None, max_length=255)
+    telegram_id: int | None = None
     password: str
+
+    @model_validator(mode="after")
+    def _require_login(self) -> Self:
+        if self.login is None and self.telegram_id is None:
+            raise ValueError("login_required")
+        return self
+
+
+class AdminRequestLinkIn(BaseModel):
+    email: PlainText = Field(max_length=255)
+
+
+class AdminResetPasswordIn(BaseModel):
+    """Новый пароль по ссылке из письма (`/admin.html#reset=<token>`)."""
+
+    token: str = Field(max_length=255)
+    password: str
+
+
+class AdminEmailIn(BaseModel):
+    """Смена почты из панели: подтверждается текущим паролем."""
+
+    email: PlainText = Field(max_length=1000)
+    password: str
+
+
+class OperatorEmailIn(BaseModel):
+    operator_telegram_id: int
+    email: PlainText = Field(max_length=1000)
+
+
+class OperatorPasswordIn(BaseModel):
+    operator_telegram_id: int
+    password: str
+
+
+class OperatorEmailPendingOut(BaseModel):
+    email_pending: str
 
 
 class AdminPasswordIn(BaseModel):
-    """Установка/смена пароля оператора текущей admin-сессией."""
+    """Смена пароля из панели: подтверждается текущим."""
 
     password: str
+    current_password: str = ""
 
 
 class OkResponse(BaseModel):
@@ -66,6 +137,8 @@ class OkResponse(BaseModel):
 class AdminMe(BaseModel):
     operator_id: int
     tours_seen: list[str] = []
+    email: str | None = None
+    password_set: bool = False
 
 
 def _set_admin_cookie(response: Response, operator_id: int) -> None:
@@ -150,19 +223,58 @@ async def login(
     response: Response,
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> OkResponse:
-    """Возвратный вход в админку: Telegram ID + пароль → session-cookie.
+    """Возвратный вход в админку: почта или Telegram ID + пароль → session-cookie.
 
-    `is_operator` проверяется здесь же, ДО/наравне с паролем: пароль в БД мог
+    `is_operator` проверяется в `sign_in_operator` наравне с паролем: пароль в БД мог
     пережить исключение оператора из `OPERATOR_TELEGRAM_IDS` (уволили — строку
     никто не чистит). Отказ по любой из двух причин выглядит одинаково —
     снаружи не должно быть видно, чем вызван 401.
     """
-    ok = get_settings().is_operator(data.telegram_id) and await authenticate_operator(
-        session, DEFAULT_ACCOUNT_ID, data.telegram_id, data.password
-    )
-    if not ok:
-        raise HTTPException(status_code=401, detail="Не подходит user ID или пароль")
-    _set_admin_cookie(response, data.telegram_id)
+    login = data.login if data.login is not None else str(data.telegram_id)
+    operator_id = await sign_in_operator(session, DEFAULT_ACCOUNT_ID, login, data.password)
+    if operator_id is None:
+        raise HTTPException(status_code=401, detail="Не подходит логин или пароль")
+    _set_admin_cookie(response, operator_id)
+    return OkResponse()
+
+
+async def _send_reset_link(session: AsyncSession, email: str) -> None:
+    letter = await issue_reset_link(session, DEFAULT_ACCOUNT_ID, email)
+    if letter is not None:
+        await session.commit()
+        await send_password_reset_link(*letter)
+
+
+@router.post("/request-link", dependencies=[Depends(password_recovery_rate_limit)])
+async def request_link(
+    data: AdminRequestLinkIn,
+    background: BackgroundTasks,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> OkResponse:
+    """Письмо со ссылкой на новый пароль. Ответ одинаков, есть такой оператор или нет.
+
+    Поиск и отправка идут после ответа: иначе почту оператора выдавало бы его время.
+    Сессия базы к этому моменту ещё открыта, FastAPI закрывает её после фоновых задач.
+    """
+    background.add_task(_send_reset_link, session, data.email)
+    return OkResponse()
+
+
+@router.post("/reset-password", dependencies=[Depends(cabinet_auth_rate_limit)])
+async def reset_operator_password(
+    data: AdminResetPasswordIn,
+    background: BackgroundTasks,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> OkResponse:
+    """Задать пароль по ссылке из письма. Сессию не выдаёт: дальше обычный вход (У17)."""
+    try:
+        operator = await reset_password(session, DEFAULT_ACCOUNT_ID, data.token, data.password)
+    except WeakPasswordError as exc:
+        raise HTTPException(status_code=422, detail=_WEAK_PASSWORD) from exc
+    except OperatorAuthError as exc:
+        _raise_operator_error(exc)
+    await session.commit()
+    background.add_task(notify_password_changed, operator)
     return OkResponse()
 
 
@@ -203,29 +315,118 @@ async def me(
 ) -> AdminMe:
     """Проверка сессии: operator_id и просмотренные наборы подсказок."""
     operator = await find_operator_by_telegram_id(session, DEFAULT_ACCOUNT_ID, operator_id)
+    if operator is None:
+        return AdminMe(operator_id=operator_id)
     return AdminMe(
-        operator_id=operator_id, tours_seen=operator.tours_seen if operator is not None else []
+        operator_id=operator_id,
+        tours_seen=operator.tours_seen,
+        email=operator.email,
+        password_set=operator.password_hash is not None,
     )
 
 
-@router.post("/password")
+@router.post("/password", dependencies=[Depends(cabinet_auth_rate_limit)])
 async def set_password(
     data: AdminPasswordIn,
+    background: BackgroundTasks,
     operator_id: Annotated[int, Depends(require_admin)],
     session: Annotated[AsyncSession, Depends(get_session)],
     response: Response,
 ) -> OkResponse:
-    """Поставить/сменить пароль оператора текущей admin-сессии."""
+    """Сменить пароль. 403 `wrong_password`, 409 `password_not_set` (первый ставит бот)."""
     try:
-        await set_operator_password(session, DEFAULT_ACCOUNT_ID, operator_id, data.password)
+        operator = await change_operator_password(
+            session, DEFAULT_ACCOUNT_ID, operator_id, data.password, data.current_password
+        )
     except WeakPasswordError as exc:
-        raise HTTPException(
-            status_code=422,
-            detail="Пароль короче десяти символов — так его слишком просто подобрать",
-        ) from exc
+        raise HTTPException(status_code=422, detail=_WEAK_PASSWORD) from exc
+    except OperatorAuthError as exc:
+        _raise_operator_error(exc)
     await session.commit()
+    background.add_task(notify_password_changed, operator)
     # Граница поднята — прежние сессии мертвы, включая ту, из которой пришёл запрос.
     # Поэтому сразу выдаём новую: сменивший пароль остаётся в системе на этом
     # устройстве, а все остальные выпадают.
     _set_admin_cookie(response, operator_id)
+    return OkResponse()
+
+
+@router.put("/email", dependencies=[Depends(cabinet_auth_rate_limit)])
+async def change_email(
+    data: AdminEmailIn,
+    background: BackgroundTasks,
+    operator_id: Annotated[int, Depends(require_admin)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> OkResponse:
+    """Задать или сменить почту входа. Ошибки: коды из `_OPERATOR_ERRORS`."""
+    try:
+        operator = await change_operator_email(
+            session, DEFAULT_ACCOUNT_ID, operator_id, data.email, data.password
+        )
+    except OperatorAuthError as exc:
+        _raise_operator_error(exc)
+    await session.commit()
+    background.add_task(notify_email_changed, operator)
+    return OkResponse()
+
+
+# --- маршруты бота ------------------------------------------------------------
+
+
+def _ensure_operator(telegram_id: int) -> None:
+    if not get_settings().is_operator(telegram_id):
+        raise HTTPException(403, "not_operator")
+
+
+@internal_router.post("/password")
+async def set_password_from_bot(
+    data: OperatorPasswordIn,
+    background: BackgroundTasks,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> OkResponse:
+    """Задать пароль из бота: текущий не нужен, оператора подтверждает его Telegram."""
+    _ensure_operator(data.operator_telegram_id)
+    try:
+        operator = await set_operator_password(
+            session, DEFAULT_ACCOUNT_ID, data.operator_telegram_id, data.password
+        )
+    except WeakPasswordError as exc:
+        raise HTTPException(status_code=422, detail=_WEAK_PASSWORD) from exc
+    await session.commit()
+    background.add_task(notify_password_changed, operator)
+    return OkResponse()
+
+
+@internal_router.post("/email")
+async def request_email(
+    data: OperatorEmailIn, session: Annotated[AsyncSession, Depends(get_session)]
+) -> OperatorEmailPendingOut:
+    """Новая почта из бота: действует только после `/operator/email/confirm`."""
+    _ensure_operator(data.operator_telegram_id)
+    try:
+        pending = await request_operator_email(
+            session, DEFAULT_ACCOUNT_ID, data.operator_telegram_id, data.email
+        )
+    except OperatorAuthError as exc:
+        _raise_operator_error(exc)
+    await session.commit()
+    return OperatorEmailPendingOut(email_pending=pending)
+
+
+@internal_router.post("/email/confirm")
+async def confirm_email(
+    data: OperatorEmailIn,
+    background: BackgroundTasks,
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> OkResponse:
+    """Кнопка подтверждения в боте. `email` — значение `email_pending` с экрана."""
+    _ensure_operator(data.operator_telegram_id)
+    try:
+        operator = await confirm_operator_email(
+            session, DEFAULT_ACCOUNT_ID, data.operator_telegram_id, data.email
+        )
+    except OperatorAuthError as exc:
+        _raise_operator_error(exc)
+    await session.commit()
+    background.add_task(notify_email_changed, operator)
     return OkResponse()
