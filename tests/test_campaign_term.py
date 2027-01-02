@@ -267,7 +267,7 @@ def test_bot_card_shows_the_end_date_and_the_limit(monkeypatch: pytest.MonkeyPat
     _freeze(monkeypatch)
     text = _bot_card("1 неделя")
     assert "05.01.2027 включительно" in text
-    assert "4 286 ₽ в день" in text
+    assert "4 285,71 ₽ в день" in text
 
 
 def test_bot_card_shows_the_end_date_when_budget_is_discussed(

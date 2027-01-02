@@ -66,7 +66,7 @@ def _render(pending: list[InviteItem], recent: list[InviteItem], now: datetime) 
         for i, item in enumerate(pending, start=1)
     ] or ["— пусто"]
     lines.append("")
-    lines.append(f"✅ Пришли за неделю ({len(recent)})")
+    lines.append(f"✅ За неделю по вашим ссылкам ({len(recent)})")
     lines += [
         _fmt_line(i, _who(item), _date_label(item.received_at, now))
         for i, item in enumerate(recent, start=1)

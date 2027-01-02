@@ -363,9 +363,9 @@ function Report({
 /** Цветом рост не красим: больше расход или дешевле клик — хорошо это или плохо, решает человек. */
 function changeText(change: number | null): string {
   if (change == null) return "сравнить не с чем";
-  const rounded = Math.round(change);
+  const rounded = Math.round(Math.abs(change));
   if (!rounded) return "как раньше";
-  return `${rounded > 0 ? "больше" : "меньше"} на ${formatNumber(Math.abs(rounded))}%`;
+  return `${change > 0 ? "больше" : "меньше"} на ${formatNumber(rounded)}%`;
 }
 
 type TableRow = {

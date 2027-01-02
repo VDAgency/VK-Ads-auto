@@ -63,8 +63,9 @@ function today(): string {
 /** Насколько показатель изменился к прошлому периоду, словами. */
 function changeText(change: number | null): string {
   if (change === null) return "не с чем сравнить";
-  if (change === 0) return "без изменений";
-  return `${change > 0 ? "больше" : "меньше"} на ${percent(Math.abs(change))}`;
+  const rounded = Math.round(Math.abs(change));
+  if (!rounded) return "без изменений";
+  return `${change > 0 ? "больше" : "меньше"} на ${count(rounded)}%`;
 }
 
 /** У рекламы с одной целью одинаковые названия: различаем датой, а в один день номером. */

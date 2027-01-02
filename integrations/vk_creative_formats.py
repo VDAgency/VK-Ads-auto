@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import glob
 import struct
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from integrations.vk_surfaces import (
 )
 
 __all__ = [
+    "COPIES_DIR",
     "ICON_SIZE",
     "ICON_SLOT",
     "VIDEO_SUFFIXES",
@@ -28,6 +30,7 @@ __all__ = [
     "image_size",
     "is_video",
     "pattern_for_creative",
+    "remove_media",
     "slot_size",
 ]
 
@@ -92,6 +95,18 @@ def pattern_for_creative(
     if prefer_video and surface.patterns_for(is_video=True):
         return pick_pattern(surface, ratio=ratio, is_video=True)
     return pick_pattern(surface, ratio=ratio, is_video=False)
+
+
+# Папка рядом с файлом: сюда кладутся его копии под размеры VK, `<имя>_<размер>.<тип>`.
+COPIES_DIR = "_vk"
+
+
+def remove_media(path: str | Path) -> None:
+    """Удалить файл клиента вместе с его копиями под размеры VK. Бросает `OSError`."""
+    source = Path(path)
+    for copy in (source.parent / COPIES_DIR).glob(f"{glob.escape(source.stem)}_*"):
+        copy.unlink(missing_ok=True)
+    source.unlink(missing_ok=True)
 
 
 def fit_to_slot(creative_ref: str, target: tuple[int, int], out_dir: Path) -> Path:

@@ -287,11 +287,7 @@ export function OverviewScreen() {
               value={totals.data.pending}
               href={routeHash.briefs({ status: "pending" })}
             />
-            <Tile
-              label="Анкеты за неделю"
-              value={totals.data.recent}
-              href={routeHash.briefs({ status: "recent" })}
-            />
+            <Tile label="Анкеты за неделю" value={totals.data.recent} href={routeHash.briefs()} />
             <Tile label="Кампании" value={totals.data.campaigns} href={routeHash.campaigns()} />
           </div>
         ) : null}

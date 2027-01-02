@@ -8,12 +8,13 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Literal
 
 from config.settings import get_settings
 from db.clients import search_campaigns
 from db.repositories import (
+    count_briefs_since,
     count_campaigns,
     count_clients,
     list_ad_accounts,
@@ -189,11 +190,12 @@ def _brief_all_item(item: BriefListItem) -> AdminBriefAllItem:
 async def overview(session: Annotated[AsyncSession, Depends(get_session)]) -> OverviewOut:
     """Счётчики для дашборда: клиенты / ждём / пришли за неделю / кампании."""
     pending = await list_pending(session, DEFAULT_ACCOUNT_ID)
-    recent = await list_recent(session, DEFAULT_ACCOUNT_ID)
     return OverviewOut(
         clients=await count_clients(session, DEFAULT_ACCOUNT_ID),
         pending=len(pending),
-        recent=len(recent),
+        recent=await count_briefs_since(
+            session, DEFAULT_ACCOUNT_ID, datetime.now(UTC) - timedelta(days=7)
+        ),
         campaigns=await count_campaigns(session, DEFAULT_ACCOUNT_ID),
         vk_enabled=get_settings().vk_live_campaigns,
     )

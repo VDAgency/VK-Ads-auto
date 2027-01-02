@@ -25,6 +25,7 @@ from aiogram.types import File, PhotoSize
 from bot import core_client, screen, step_secrets
 from bot.api_client import CoreUnavailable
 from bot.core_client import CoreRefused
+from bot.handlers.analytics import _change
 from bot.help_content import STEP_HOWTO
 from bot.keyboards import LEGACY_BUTTONS
 from config.settings import get_settings
@@ -1113,6 +1114,24 @@ def test_busy_kotbot_says_that_nothing_has_started(
         assert "Уже выполняется" not in env.text and "conn:kotbot:12:create" in env.buttons
 
     core(scenario)
+
+
+def test_switched_off_method_says_why_instead_of_a_dead_button(core: Any) -> None:
+    async def scenario(env: _CoreEnv) -> None:
+        await env.jump("go:conn:12")  # способ из настроек: kotbot, а он выключен
+        assert "сейчас недоступен" in env.text and "выключено" in env.text
+        assert "conn:kotbot:12:create" not in env.buttons
+        assert "go:method:12" in env.buttons
+
+    core(scenario)
+
+
+@pytest.mark.parametrize(
+    ("percent", "shown"),
+    [(54.5, " (+55%)"), (-54.5, " (−55%)"), (-0.2, " (+0%)"), (None, "")],
+)
+def test_change_is_rounded_like_on_the_site(percent: float | None, shown: str) -> None:
+    assert _change(percent) == shown
 
 
 def test_method_change_asks_before_cancelling_the_request(

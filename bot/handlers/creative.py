@@ -50,7 +50,7 @@ from bot.keyboards import (
     relaunch_confirm_keyboard_no_creative,
 )
 from bot.states import LaunchCampaign, UploadCreative
-from bot.ui import ask, button, keyboard, page_note, page_row, plain
+from bot.ui import ask, button, keyboard, page_note, page_row, plain, rub
 
 logger = logging.getLogger(__name__)
 
@@ -765,11 +765,6 @@ def _balance_line(account: AdAccountItem, card: BriefCard) -> str | None:
     return line
 
 
-def _format_rub(value: float) -> str:
-    """Целое число рублей с пробелом-разделителем тысяч («10 000», не «10000»)."""
-    return f"{value:,.0f}".replace(",", " ")
-
-
 def _term_line(card: BriefCard) -> str:
     """Дневной лимит и последний день рекламы — те же числа, что уйдут на площадку."""
     term_days = parse_term(_field_value(card, "Срок / период"))
@@ -783,7 +778,7 @@ def _term_line(card: BriefCard) -> str:
     amount, needs_discussion = parse_budget(_field_value(card, "Бюджет"))
     daily_budget = daily_budget_rub_from_amount(amount, needs_discussion, term_days)
     if daily_budget is not None:
-        line += f" · до {_format_rub(daily_budget)} ₽ в день"
+        line += f" · до {rub(daily_budget)} в день"
     return line
 
 
@@ -805,8 +800,8 @@ def _budget_minimum_line(card: BriefCard) -> str | None:
         return None
     surface = f"«{_escape(card.surface_title)}»" if card.surface_title else "этой площадки"
     return (
-        f"⚠️ Дневной бюджет {_format_rub(daily_budget)} ₽ ниже минимума {surface}: "
-        f"{_format_rub(minimum)} ₽. VK не примет кампанию, увеличьте бюджет в анкете."
+        f"⚠️ Дневной бюджет {rub(daily_budget)} ниже минимума {surface}: "
+        f"{rub(minimum)}. VK не примет кампанию, увеличьте бюджет в анкете."
     )
 
 

@@ -45,7 +45,7 @@ export function BriefsScreen({ filter }: { filter: URLSearchParams }) {
           { key: "pending", label: "Ждём", href: routeHash.briefs({ status: "pending" }) },
           {
             key: "recent",
-            label: "Пришли за неделю",
+            label: "По ссылкам за неделю",
             href: routeHash.briefs({ status: "recent" }),
           },
         ]}

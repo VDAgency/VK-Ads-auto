@@ -6,9 +6,9 @@ export function formatNumber(value: number): string {
   return Math.round(value).toLocaleString(RU);
 }
 
-/** Копейки нужны только маленьким суммам: «12,40 ₽», но «12 400 ₽». */
+/** Копейки целиком или никак, как в боте и личном кабинете: «12 400 ₽», «826,81 ₽». */
 export function formatRub(value: number): string {
-  const digits = Math.abs(value) < 100 && !Number.isInteger(value) ? 2 : 0;
+  const digits = Number.isInteger(value) ? 0 : 2;
   return `${value.toLocaleString(RU, { minimumFractionDigits: digits, maximumFractionDigits: digits })} ₽`;
 }
 

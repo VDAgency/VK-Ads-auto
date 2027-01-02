@@ -637,6 +637,11 @@ def test_howto_returns_to_the_same_step(run: Any) -> None:
 def test_undeleted_secret_is_reported(run: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     _stub(monkeypatch, "set_operator_password", None)
 
+    async def me(*_: Any, **__: Any) -> dict[str, Any]:
+        return {"email": None}
+
+    monkeypatch.setattr("bot.core_client.request", me)
+
     async def scenario(env: _Env) -> None:
         await env.write("/set_password")
         env.chat.locked.add(env.chat.last_id + 1)
