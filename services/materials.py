@@ -11,7 +11,10 @@ import asyncio
 import hashlib
 import hmac
 import logging
+import os
 import shutil
+import struct
+import threading
 import time
 import unicodedata
 import uuid
@@ -59,7 +62,13 @@ _BUFFER_BYTES = _MB
 _IDLE_SECONDS = 60
 # Временный файл старше этого остался от остановленного сервера.
 _STALE_SECONDS = 3600
+# На весь файл: иначе его можно присылать по байту и держать соединение вечно.
+_UPLOAD_SECONDS = 30 * 60
 _NOTICE_WINDOW_SECONDS = 600
+_NO_SPACE_WINDOW_SECONDS = 3600
+# Маленький файл может развернуться в гигабайты памяти.
+_MAX_PIXELS = 40_000_000
+_TOO_MANY_PIXELS = "В фото больше 40 мегапикселей. Уменьшите его и загрузите снова."
 _MAX_NAME = 255
 
 _PHOTO = "photo"
@@ -74,9 +83,11 @@ _LIMITS = {_PHOTO: MAX_PHOTO_BYTES, _VIDEO: MAX_VIDEO_BYTES}
 # Разновидности MP4. Списком разрешённых: у HEIC, AVIF и M4A начало файла такое же.
 _MP4_BRANDS = (b"iso", b"mp4", b"avc1", b"M4V", b"MSNV", b"dash", b"3g", b"mmp4", b"XAVC")
 
-# Когда оператору последний раз писали о материалах клиента. Ядро работает одним
-# процессом; после перезапуска лишнее сообщение не мешает.
-_last_notice: dict[tuple[int, int], float] = {}
+# О чём и когда оператору уже писали. Ядро работает одним процессом; после перезапуска
+# лишнее сообщение не мешает.
+_last_notice: dict[tuple[str, int], float] = {}
+# Раскрываем по одному фото: каждое занимает до сотен мегабайт памяти.
+_decoding = threading.Lock()
 
 
 class MaterialError(Exception):
@@ -109,6 +120,7 @@ class MaterialList:
 @dataclass(frozen=True, slots=True)
 class MaterialFile:
     path: str
+    stat: os.stat_result
     content_type: str
     download_name: str
 
@@ -261,7 +273,14 @@ def photo_issues(path: str | Path, size_bytes: int) -> list[str]:
     try:
         with Image.open(path, formats=("JPEG", "PNG")) as image:
             width, height = image.size
-    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+            if width * height > _MAX_PIXELS:
+                return [_TOO_MANY_PIXELS]
+            # Заголовок бывает цел и у оборванного файла: раскрываем картинку целиком.
+            with _decoding:
+                image.load()
+    except Image.DecompressionBombError:
+        return [_TOO_MANY_PIXELS]
+    except (OSError, ValueError, SyntaxError, EOFError, IndexError, struct.error) as exc:
         raise MaterialError("unsupported_type") from exc
     fmt = Path(path).suffix.lstrip(".") or "jpg"
     return validate_image(ImageCreative(fmt=fmt, width=width, height=height, size_bytes=size_bytes))
@@ -283,7 +302,11 @@ async def _admit(
         if owner_id is None or client_id not in (None, owner_id):
             raise MaterialError("brief_not_found")
         client_id = owner_id
-    client = await lock_client(session, account_id, client_id) if client_id is not None else None
+    client = (
+        await lock_client(session, account_id, client_id, allow_links=True)
+        if client_id is not None
+        else None
+    )
     if client is None:
         raise MaterialError("client_not_found")
     if client.archived_at is not None:
@@ -323,10 +346,15 @@ async def upload_material(
         # Загрузка длится минуты: соединение с базой и блокировку на это время отпускаем.
         await session.commit()
 
-    part = await asyncio.to_thread(_prepare_part, declared)
+    part: Path | None = None
     target: Path | None = None
     try:
-        media_type, extension, size = await _receive(stream, part, declared_size)
+        part = await asyncio.to_thread(_prepare_part, declared)
+        try:
+            async with asyncio.timeout(_UPLOAD_SECONDS):
+                media_type, extension, size = await _receive(stream, part, declared_size)
+        except TimeoutError as exc:
+            raise MaterialError("upload_interrupted") from exc
         if media_type == _PHOTO:
             # Вес материала ограничен выше (У16), поэтому здесь его не проверяем.
             issues = await asyncio.to_thread(photo_issues, part, 0)
@@ -350,14 +378,17 @@ async def upload_material(
         await session.refresh(row)
         view = _view(row, used=False)
         await session.commit()
-    except BaseException:
+    except BaseException as exc:
         # Сюда же попадает обрыв соединения.
         await session.rollback()
         if target is not None:
             _remove_file(target)
+        if isinstance(exc, MaterialError) and exc.code == "no_space":
+            await _notify_no_space()
         raise
     finally:
-        _remove_file(part)
+        if part is not None:
+            _remove_file(part)
     logger.info("material saved: id=%s client=%s bytes=%s", view.id, client.id, size)
     if not by_operator:
         await _notify(client)
@@ -376,16 +407,29 @@ def _remove_file(path: str | Path) -> None:
         logger.exception("material file was not removed: %s", path)
 
 
+def _notice_due(kind: str, entity_id: int, window: float) -> bool:
+    """Пора ли писать оператору. Если да, следующие `window` секунд об этом молчим."""
+    now = time.monotonic()
+    key = (kind, entity_id)
+    sent_at = _last_notice.get(key)
+    if sent_at is not None and now - sent_at < window:
+        return False
+    _last_notice[key] = now
+    return True
+
+
+async def _notify_no_space() -> None:
+    if _notice_due("no_space", 0, _NO_SPACE_WINDOW_SECONDS):
+        await notify_operator(
+            "⚠️ На сервере заканчивается место, поэтому фото и видео клиентов сейчас не "
+            "загружаются. Сообщите разработчику: нужно освободить диск."
+        )
+
+
 async def _notify(client: Client) -> None:
     """Одно сообщение на пачку файлов: следующие 10 минут об этом клиенте молчим."""
-    now = time.monotonic()
-    for key, sent_at in list(_last_notice.items()):
-        if now - sent_at >= _NOTICE_WINDOW_SECONDS:
-            del _last_notice[key]
-    key = (client.account_id, client.id)
-    if key in _last_notice:
+    if not _notice_due("client", client.id, _NOTICE_WINDOW_SECONDS):
         return
-    _last_notice[key] = now
     await notify_operator(
         f"📎 Клиент «{display_name(client)}» загружает материалы для рекламы. "
         "Они в карточке клиента, раздел «Материалы».",
@@ -424,11 +468,16 @@ async def get_material_file(
 ) -> MaterialFile:
     """Файл материала этого клиента. Чужой номер и пропавший файл — `material_not_found`."""
     row = await get_material(session, account_id, client_id, material_id)
-    if row is None or not await asyncio.to_thread(Path(row.file_path).is_file):
+    if row is None:
         raise MaterialError("material_not_found")
+    try:
+        stat = await asyncio.to_thread(os.stat, row.file_path)
+    except FileNotFoundError as exc:
+        raise MaterialError("material_not_found") from exc
     extension = Path(row.file_path).suffix
     return MaterialFile(
         path=row.file_path,
+        stat=stat,
         content_type=_CONTENT_TYPES[extension],
         # Расширение от настоящего типа: имя клиента может быть любым.
         download_name=f"{PurePosixPath(row.original_name).stem}{extension}",
