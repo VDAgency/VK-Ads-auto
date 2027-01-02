@@ -12,7 +12,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Annotated
 
 from config.settings import get_settings
@@ -156,47 +155,32 @@ def bank_details_out(row: ClientBankDetails) -> BankDetailsOut:
     )
 
 
-def _identify(
-    secret: str, session_cookie: str | None, token: str | None, *, valid_from: datetime | None
-) -> int | None:
-    """Определить клиента по session-cookie или magic-ссылке.
-
-    `valid_from` прокидывается в обе проверки: отзыв доступа обязан гасить и сессию,
-    и ссылку. Гасить только сессию — значит не отзывать ничего: утёкшая ссылка
-    продолжила бы пускать в кабинет.
-    """
-    if session_cookie:
-        client_id = verify_session(session_cookie, secret, valid_from=valid_from)
-        if client_id is not None:
-            return client_id
-    if token:
-        return verify_token(token, secret, valid_from=valid_from)
-    return None
-
-
 async def _authenticated_client(
     session: AsyncSession,
     secret: str,
     session_cookie: str | None,
     token: str | None,
 ) -> Client:
-    """Определить клиента по cookie/токену с учётом границы отзыва. 401/404 при неудаче.
+    """Клиент по cookie, а если она не годится, по magic-ссылке. 401/404 при неудаче.
 
-    Общий двухфазный приём для всех эндпоинтов кабинета (см. `_identify`): сначала
-    без границы отзыва — только чтобы узнать client_id и прочитать его
-    `sessions_valid_from`, затем — уже с границей, чтобы решить, пускать ли.
+    Каждый пропуск проверяется целиком сам по себе: кто это и не отозван ли доступ
+    именно у него. Границу отзыва неоткуда взять, пока не известен client_id, поэтому
+    проверка двойная. Смешивать пропуска нельзя: отозванная cookie одного клиента
+    вместе с рабочей ссылкой другого открывала чужой кабинет.
     """
-    client_id = _identify(secret, session_cookie, token, valid_from=None)
-    if client_id is None:
-        raise HTTPException(status_code=401, detail="Ссылка недействительна или истекла")
-    client = await get_client(session, DEFAULT_ACCOUNT_ID, client_id)
-    if client is None:
-        raise HTTPException(status_code=404, detail="Клиент не найден")
-    if client.sessions_valid_from is not None:
-        confirmed = _identify(secret, session_cookie, token, valid_from=client.sessions_valid_from)
-        if confirmed is None:
-            raise HTTPException(status_code=401, detail="Доступ отозван")
-    return client
+    error = HTTPException(status_code=401, detail="Ссылка недействительна или истекла")
+    for credential, verify in ((session_cookie, verify_session), (token, verify_token)):
+        client_id = verify(credential, secret) if credential else None
+        if credential is None or client_id is None:
+            continue
+        client = await get_client(session, DEFAULT_ACCOUNT_ID, client_id)
+        if client is None:
+            error = HTTPException(status_code=404, detail="Клиент не найден")
+        elif verify(credential, secret, valid_from=client.sessions_valid_from) == client_id:
+            return client
+        else:
+            error = HTTPException(status_code=401, detail="Доступ отозван")
+    raise error
 
 
 def _set_session_cookie(response: Response, client_id: int) -> None:
@@ -222,7 +206,7 @@ async def set_password(
 ) -> OkResponse:
     """Установить пароль по magic-link токену (первый вход / сброс) и войти в кабинет.
 
-    Токен проверяется дважды — тот же приём, что в `view_cabinet`/`_identify`.
+    Токен проверяется дважды — тот же приём, что в `_authenticated_client`.
     Первый раз БЕЗ границы отзыва: запрос приходит по той самой ссылке, которую
     отзыв мог погасить, и границу неоткуда взять, пока не известен client_id, —
     подняв её раньше этой проверки, мы бы отвергли собственный запрос (spec §6.3).
