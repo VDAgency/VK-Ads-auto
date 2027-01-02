@@ -1,5 +1,4 @@
-// Пустой список — не «нет данных», а что это значит и что делать дальше
-// (spec 2026-08-31 §7).
+// Пустой список: что это значит и что делать дальше.
 
 export function EmptyState({
   title,
@@ -8,13 +7,18 @@ export function EmptyState({
 }: {
   title: string;
   description?: string;
-  action?: { label: string; onClick: () => void };
+  action?: { label: string; href: string } | { label: string; onClick: () => void };
 }) {
   return (
     <div className="adm-empty">
       <p className="adm-empty__title">{title}</p>
       {description ? <p className="adm-empty__desc">{description}</p> : null}
-      {action ? (
+      {action && "href" in action ? (
+        <a className="btn" href={action.href}>
+          {action.label}
+        </a>
+      ) : null}
+      {action && "onClick" in action ? (
         <button className="btn" type="button" onClick={action.onClick}>
           {action.label}
         </button>

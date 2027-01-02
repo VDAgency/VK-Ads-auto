@@ -650,12 +650,13 @@ def test_admin_page_served_with_login_screen() -> None:
     # В статике лежит только экран входа: разделы кабинета и их данные рисуются
     # после авторизации, уже в браузере. Поэтому проверяем вход, а поведение
     # разделов — прогоном в браузере (§7).
-    assert "Ваш user ID в Telegram" in body  # вход по паролю
+    assert "Почта или Telegram ID" in body  # вход по паролю
     assert "номер в Telegram" not in body  # подпись читали как «номер телефона»
-    assert "Как узнать user ID и пароль" in body  # знак вопроса с подсказкой
+    assert "Как получить логин и пароль" in body  # подсказка у формы
+    assert "Забыли пароль?" in body
     assert "Пароль" in body
     assert "/set_password" in body  # подсказка, где взять пароль
-    assert "панель оператора" in body.lower()  # операторский режим шапки
+    assert "панель управления" in body.lower()
 
 
 def test_landing_footer_links_to_operator_login() -> None:

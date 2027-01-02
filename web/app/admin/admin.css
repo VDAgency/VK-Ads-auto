@@ -61,16 +61,6 @@
   letter-spacing: 0.08em;
   color: var(--muted);
 }
-.adm-header__actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-}
-.adm-operator {
-  font-size: var(--fs-xs);
-  color: var(--muted);
-  white-space: nowrap;
-}
 
 /* --------------------------------------------------------------------------
    Тело: постоянная левая навигация + рабочая область
@@ -143,6 +133,7 @@
 @media (max-width: 60rem) {
   .adm-body {
     flex-direction: column;
+    align-items: stretch;
     gap: var(--space-4);
   }
   .adm-sidenav {
@@ -224,13 +215,6 @@
   min-height: 2.75rem;
 }
 
-.adm-nav--actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-3);
-  margin-bottom: var(--space-4);
-}
-
 /* --------------------------------------------------------------------------
    Строка списка
    -------------------------------------------------------------------------- */
@@ -268,6 +252,21 @@
    не кнопка: нефункциональный фокусируемый элемент сам по себе дефект. */
 .adm-row--static {
   cursor: default;
+}
+a.adm-row,
+a.adm-tile,
+a.adm-back,
+.adm-shell a.btn {
+  text-decoration: none;
+}
+button.adm-row[disabled] {
+  cursor: default;
+  color: var(--muted);
+  background: var(--surface-sunk);
+}
+.adm-row[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent-soft);
 }
 .adm-row--static:hover {
   border-color: var(--line);
@@ -392,46 +391,6 @@
   margin: 0;
   font-size: var(--fs-xl);
 }
-.adm-card__contacts {
-  margin: 0 0 var(--space-6);
-  font-size: var(--fs-sm);
-  color: var(--muted);
-}
-/* Площадка, как её понял разбор брифа: ошибка должна быть видна до запуска. */
-.adm-card__surface {
-  margin: 0 0 var(--space-4);
-  padding: var(--space-3) var(--space-4);
-  background: var(--accent-soft);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-sm);
-  color: var(--accent-strong);
-}
-
-/* Реквизиты клиента в карточке — только чтение (spec 2026-09-19 §E). */
-.adm-bank {
-  display: grid;
-  gap: var(--space-2);
-  margin: var(--space-3) 0 0;
-}
-.adm-bank div {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: var(--space-4);
-  padding-bottom: var(--space-2);
-  border-bottom: 1px dashed var(--line);
-}
-.adm-bank dt {
-  font-size: var(--fs-sm);
-  color: var(--muted);
-}
-.adm-bank dd {
-  margin: 0;
-  font-size: var(--fs-sm);
-  font-weight: 600;
-  text-align: right;
-  word-break: break-word;
-}
 
 .adm-back {
   display: inline-flex;
@@ -463,7 +422,7 @@
 }
 .adm-field {
   display: grid;
-  grid-template-columns: 2.5rem minmax(0, 14rem) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 18rem) minmax(0, 1fr);
   gap: var(--space-4);
   align-items: baseline;
   padding: var(--space-3) 0;
@@ -473,17 +432,19 @@
   border-top: none;
 }
 .adm-field__n {
+  display: inline-block;
+  min-width: 2rem;
   font-family: var(--font-mono);
   font-size: var(--fs-sm);
   font-weight: 600;
   color: var(--accent);
-  text-align: right;
 }
 .adm-field__label {
   font-size: var(--fs-sm);
   color: var(--muted);
 }
 .adm-field__value {
+  margin: 0;
   font-size: var(--fs-sm);
   font-weight: 500;
   word-break: break-word;
@@ -492,26 +453,21 @@
   color: var(--muted);
   font-weight: 400;
 }
-/* Сводка подтверждения запуска и предложение завести кабинет переиспользуют
-   разметку полей брифа для ряда «подпись — значение», но номера там нет и
-   означать он ничего не может — раньше на его месте стояло тире, которое в
-   раскладке с реальными номерами читалось как визуальный шум (найденный баг).
-   Модификатор просто убирает первую колонку. */
-.adm-fields--plain .adm-field {
-  grid-template-columns: minmax(0, 14rem) minmax(0, 1fr);
-}
 
 /* Предупреждение перед тратой денег (например, баланс кабинета ниже дневного
    бюджета) — заметнее нейтральной `.note`, но без фона тревоги: запуск это
    не блокирует, решение остаётся за оператором. */
 .adm-warn {
   background: var(--surface);
-  border: 1px solid var(--line);
-  border-left: 3px solid var(--warn);
+  border: 1px solid var(--warn);
   border-radius: var(--radius);
   padding: var(--space-4);
+  margin: 0 0 var(--space-4);
   color: var(--ink);
   font-size: var(--fs-sm);
+}
+.adm-warn > :last-child {
+  margin-bottom: 0;
 }
 .adm-warn strong {
   color: var(--warn);
@@ -522,37 +478,6 @@
   flex-wrap: wrap;
   gap: var(--space-3);
   margin-bottom: var(--space-4);
-}
-
-.adm-panel {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  padding: var(--space-5);
-  margin-bottom: var(--space-4);
-}
-.adm-panel__hint {
-  margin: 0 0 var(--space-3);
-  font-size: var(--fs-xs);
-  color: var(--muted);
-  white-space: pre-line;
-}
-.adm-panel textarea,
-.adm-panel input[type="text"] {
-  width: 100%;
-  font-family: inherit;
-  font-size: var(--fs-sm);
-  color: var(--ink);
-  background: var(--surface);
-  border: 1px solid var(--line-input);
-  border-radius: var(--radius);
-  padding: var(--space-3) var(--space-4);
-  margin-bottom: var(--space-3);
-}
-.adm-panel textarea {
-  min-height: 6rem;
-  font-family: var(--font-mono);
-  resize: vertical;
 }
 
 /* Номер брифа моноширинным: он же используется в боте и в письмах. */
@@ -589,58 +514,10 @@
   border-color: var(--accent);
   background: var(--accent-soft);
 }
-.adm-drop__title {
-  margin: 0;
-  font-weight: 600;
-}
 .adm-drop__sub {
   margin: 0;
   font-size: var(--fs-xs);
   color: var(--muted);
-}
-.adm-drop__hint {
-  margin: var(--space-2) 0 0;
-  font-size: var(--fs-xs);
-  color: var(--muted);
-}
-
-.adm-drop__error {
-  margin: var(--space-2) 0 0;
-  padding: var(--space-3) var(--space-4);
-  background: #f8e9e9;
-  border: 1px solid var(--danger);
-  border-radius: var(--radius-sm);
-  color: var(--danger);
-  font-size: var(--fs-sm);
-}
-
-.adm-drop__preview {
-  margin-top: var(--space-4);
-  padding: var(--space-4);
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-}
-.adm-drop__media {
-  display: block;
-  max-width: 100%;
-  max-height: 16rem;
-  border-radius: var(--radius-sm);
-  margin: 0 auto var(--space-3);
-}
-.adm-drop__meta {
-  display: flex;
-  justify-content: space-between;
-  gap: var(--space-3);
-  font-size: var(--fs-xs);
-  color: var(--muted);
-  margin-bottom: var(--space-3);
-  overflow-wrap: anywhere;
-}
-.adm-drop__file-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-3);
 }
 
 /* --------------------------------------------------------------------------
@@ -699,27 +576,6 @@
   box-shadow: var(--shadow-lift);
   text-align: center;
 }
-.adm-auth__badge {
-  display: grid;
-  place-items: center;
-  width: 2.75rem;
-  height: 2.75rem;
-  margin: 0 auto var(--space-3);
-  border-radius: var(--radius-pill);
-  background: var(--accent-soft);
-  color: var(--accent-strong);
-  font-weight: 700;
-}
-.adm-auth__kicker {
-  display: block;
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--muted);
-  margin-bottom: var(--space-2);
-}
 .adm-auth__title {
   margin: 0 0 var(--space-2);
   font-size: var(--fs-xl);
@@ -740,35 +596,6 @@
 }
 .adm-auth__label label {
   margin-bottom: 0;
-}
-/* Значок 22px, но область нажатия 44px: отрицательные поля не дают ей
-   раздвинуть строку подписи. */
-.adm-auth__help {
-  display: grid;
-  place-items: center;
-  width: 2.75rem;
-  height: 2.75rem;
-  margin: calc(var(--space-3) * -1);
-  border: none;
-  background: none;
-  border-radius: var(--radius-pill);
-  color: var(--accent);
-  cursor: pointer;
-}
-@media (hover: hover) and (pointer: fine) {
-  .adm-auth__help:hover {
-    color: var(--accent-strong);
-    background: var(--accent-soft);
-  }
-}
-.adm-auth__error {
-  margin: 0 0 var(--space-3);
-  padding: var(--space-3) var(--space-4);
-  background: #f8e9e9;
-  border: 1px solid var(--danger);
-  border-radius: var(--radius);
-  color: var(--danger);
-  font-size: var(--fs-sm);
 }
 .adm-auth__submit {
   width: 100%;
@@ -864,10 +691,6 @@
   padding-top: var(--space-4);
   border-top: 1px solid var(--line);
   color: var(--muted);
-}
-.adm-dialog__submit {
-  width: 100%;
-  margin-top: var(--space-2);
 }
 
 /* --------------------------------------------------------------------------
@@ -975,25 +798,569 @@ button.wiz-step__head {
   margin: var(--space-3) 0 0 3.375rem;
   padding-bottom: var(--space-2);
 }
-.wiz-offer__title {
-  margin: 0 0 var(--space-2);
+
+/* --------------------------------------------------------------------------
+   Общие мелочи: подписи, подсказки, сообщения
+   -------------------------------------------------------------------------- */
+.adm-title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-6);
+}
+.adm-title-row .adm-page-title {
+  margin: 0;
+}
+.adm-help-link {
+  display: grid;
+  padding: 0;
+  background: none;
+  border: none;
+  cursor: pointer;
+  place-items: center;
+  width: 2.75rem;
+  height: 2.75rem;
+  border-radius: var(--radius-pill);
+  color: var(--muted);
+}
+.adm-help-link:hover {
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+.adm-main .section-title {
+  margin: var(--space-8) 0 var(--space-3);
+}
+.adm-main section:first-child > .section-title {
+  margin-top: 0;
+}
+.adm-subtitle {
+  margin: 0 0 var(--space-3);
   font-size: var(--fs-lg);
+  line-height: var(--lh-snug);
+}
+.adm-card__head .adm-subtitle {
+  margin: 0;
+}
+.adm-card__note {
+  display: block;
+  margin: 0;
+  font-size: var(--fs-xs);
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--muted);
+}
+.adm-card__note + div,
+.adm-drop + .adm-hint {
+  margin-top: var(--space-4);
+}
+.adm-media-grid {
+  margin-top: var(--space-3);
+}
+.adm-label {
+  display: block;
+  margin: 0 0 var(--space-2);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.adm-hint {
+  max-width: 70ch;
+  margin: var(--space-1) 0 var(--space-3);
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+.form-field > .adm-hint {
+  margin-bottom: 0;
+}
+.adm-lead {
+  max-width: 70ch;
+  margin: 0 0 var(--space-4);
+}
+.adm-optional {
+  font-weight: 400;
+  color: var(--muted);
+}
+.adm-field-error {
+  margin: var(--space-1) 0 0;
+  font-size: var(--fs-xs);
+  color: var(--danger);
+}
+.form-field.has-error input,
+.form-field.has-error select,
+.form-field.has-error textarea {
+  border-color: var(--danger);
+}
+.adm-notice {
+  margin: var(--space-3) 0;
+}
+.adm-link {
+  min-height: 2.75rem;
+  padding: 0;
+  background: none;
+  border: none;
+  font: inherit;
+  color: var(--accent);
+  text-align: left;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+  cursor: pointer;
+}
+.adm-push {
+  margin-left: auto;
+}
+.adm-pre {
+  white-space: pre-line;
+}
+.adm-narrow {
+  max-width: 30rem;
+}
+.adm-spaced {
+  margin-top: var(--space-6);
+}
+.adm-stack > * {
+  margin: 0 0 var(--space-4);
+}
+.adm-stack > :last-child,
+.adm-confirm > .adm-actions,
+.adm-card > .adm-actions:last-child {
+  margin-bottom: 0;
+}
+.adm-actions--sticky {
+  position: sticky;
+  bottom: 0;
+  margin: 0;
+  padding: var(--space-3) 0;
+  background: var(--surface);
+  border-top: 1px solid var(--line);
+}
+.adm-auth__brand {
+  margin: 0 0 var(--space-5);
   font-weight: 700;
+  letter-spacing: -0.02em;
+}
+/* Общее правило styles.css ставит подпись переключателя в строку с соседями. */
+.adm-choice,
+.form-field label.adm-choice:has(> input) {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  min-height: 2.75rem;
+  padding: var(--space-2) 0;
+  font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.adm-choice input {
+  flex: none;
+  accent-color: var(--accent);
+  margin-top: 0.2rem;
+}
+.adm-choice span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.adm-choice.is-off {
+  color: var(--muted);
+  cursor: default;
+}
+.adm-copy textarea {
+  margin-top: var(--space-2);
+  font-weight: 400;
+}
+.adm-copy__state {
+  margin-left: var(--space-3);
+  font-size: var(--fs-sm);
+  color: var(--accent-strong);
+}
+.adm-details {
+  margin-top: var(--space-4);
+}
+.adm-details summary {
+  padding: var(--space-3) 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+/* --------------------------------------------------------------------------
+   Вкладки и страницы списка
+   -------------------------------------------------------------------------- */
+.adm-tabs {
+  display: flex;
+  gap: var(--space-1);
+  margin-bottom: var(--space-5);
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+}
+.adm-tabs__link {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 2.75rem;
+  padding: 0 var(--space-3);
+  border-bottom: 2px solid transparent;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--muted);
+  text-decoration: none;
+}
+.adm-tabs__link:hover {
+  color: var(--ink);
+}
+.adm-tabs__link.is-active {
+  border-bottom-color: var(--accent);
+  color: var(--accent-strong);
+}
+/* Полоса прокручивается и обрезает внешний контур: фокус рисуем внутрь. */
+.adm-tabs__link:focus-visible,
+.adm-sidenav__link:focus-visible {
+  outline-offset: -3px;
+}
+.adm-tabs__alert {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: var(--radius-pill);
+  background: var(--warn);
+}
+.adm-pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-4);
+  font-size: var(--fs-sm);
+  color: var(--muted);
+}
+
+/* --------------------------------------------------------------------------
+   Пары «подпись: значение» и простые списки
+   -------------------------------------------------------------------------- */
+.adm-facts {
+  display: grid;
+  margin: 0 0 var(--space-4);
+  font-size: var(--fs-sm);
+}
+.adm-facts > div {
+  display: grid;
+  grid-template-columns: minmax(0, 13rem) minmax(0, 1fr);
+  gap: var(--space-4);
+  padding: var(--space-2) 0;
+  border-bottom: 1px solid var(--line);
+}
+.adm-facts > div:last-child {
+  border-bottom: none;
+}
+.adm-facts dt {
+  color: var(--muted);
+}
+.adm-facts dd {
+  margin: 0;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.adm-plain-list,
+.adm-methods,
+.adm-uploads,
+.adm-media-grid {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.adm-plain-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--line);
+  font-size: var(--fs-sm);
+}
+.adm-plain-list li:last-child {
+  border-bottom: none;
+}
+.adm-row__main p {
+  margin: 0;
+}
+.adm-account .adm-row__side {
+  flex-wrap: wrap;
+}
+
+/* --------------------------------------------------------------------------
+   Карточка клиента
+   -------------------------------------------------------------------------- */
+.adm-client {
+  margin-bottom: var(--space-5);
+}
+.adm-client__name {
+  margin: 0;
+  font-size: var(--fs-xl);
+  overflow-wrap: anywhere;
+}
+.adm-next {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  margin: var(--space-4) 0;
+  padding: var(--space-4) var(--space-5);
+  background: var(--accent-soft);
+  border-radius: var(--radius);
+}
+.adm-next p,
+.adm-next .adm-actions {
+  margin: 0;
+}
+.adm-next .adm-label {
+  margin-bottom: var(--space-1);
+  font-size: var(--fs-xs);
+  color: var(--accent-strong);
+}
+.adm-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  column-gap: var(--space-5);
+  align-items: start;
+}
+.adm-method {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: var(--space-3) 0;
+  border-bottom: 1px solid var(--line);
+  font-size: var(--fs-sm);
+}
+.adm-method:last-child {
+  border-bottom: none;
+}
+.adm-method.is-off .adm-row__title {
+  color: var(--muted);
+}
+.adm-method__now {
+  flex: none;
+  max-width: 10rem;
+  font-weight: 600;
+  color: var(--accent-strong);
+}
+.adm-wait {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  padding: var(--space-4);
+  background: var(--surface-sunk);
+  border-radius: var(--radius);
+  font-size: var(--fs-sm);
+}
+.adm-wait p {
+  margin: 0;
+}
+
+/* --------------------------------------------------------------------------
+   Материалы
+   -------------------------------------------------------------------------- */
+.adm-uploads li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(6rem, 12rem) 6rem;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) 0;
+  font-size: var(--fs-sm);
+}
+.adm-uploads .adm-field-error {
+  grid-column: 2 / -1;
+  margin: 0;
+}
+.adm-uploads__name {
+  overflow-wrap: anywhere;
+}
+.adm-uploads progress {
+  width: 100%;
+  accent-color: var(--accent);
+}
+.adm-media-grid,
+.adm-pick {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr));
+  gap: var(--space-4);
+}
+.adm-pick {
+  margin: 0 0 var(--space-4);
+  padding: 0;
+  border: none;
+}
+.adm-media-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-size: var(--fs-sm);
+}
+.adm-media-item.is-current {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.adm-media-item__info {
+  flex: 1;
+}
+.adm-media-item .adm-actions {
+  margin: 0;
+}
+.adm-media {
+  display: block;
+  width: 100%;
+  height: 10rem;
+  object-fit: contain;
+  background: var(--surface-sunk);
+  border-radius: var(--radius-sm);
+}
+
+/* --------------------------------------------------------------------------
+   Аналитика
+   -------------------------------------------------------------------------- */
+.adm-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-4);
+  margin-bottom: var(--space-4);
+}
+.adm-filters .form-field {
+  flex: 0 1 auto;
+  min-width: 11rem;
+  max-width: 100%;
+  margin: 0;
+}
+@media (min-width: 48rem) {
+  .adm-tiles--metrics {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+.adm-filters select {
+  max-width: 18rem;
+}
+.adm-tile--static {
+  cursor: default;
+}
+.adm-tile--static:hover {
+  border-color: var(--line);
+}
+.adm-tile b {
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.adm-table-wrap {
+  overflow-x: auto;
+}
+.adm-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: var(--fs-sm);
+}
+.adm-table th,
+.adm-table td {
+  padding: var(--space-3);
+  border-bottom: 1px solid var(--line);
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.adm-table th:first-child {
+  min-width: 11rem;
+  padding-left: 0;
+  text-align: left;
+  white-space: normal;
+}
+.adm-table thead th {
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  color: var(--muted);
+}
+.adm-table tbody th {
+  font-weight: 600;
+}
+.adm-chart__measures {
+  max-width: 30rem;
+  margin-bottom: var(--space-4);
+}
+.adm-chart {
+  position: relative;
+  border-radius: var(--radius-sm);
+}
+.adm-chart svg {
+  display: block;
+  /* Вертикальный жест прокручивает страницу, горизонтальный ведёт по дням. */
+  touch-action: pan-y;
+}
+.adm-chart__grid {
+  stroke: var(--line);
+}
+.adm-chart__axis,
+.adm-chart__cross {
+  stroke: var(--line-input);
+}
+.adm-chart__tick {
+  fill: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.adm-chart__line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.adm-chart__dot {
+  fill: var(--accent);
+  stroke: var(--surface);
+  stroke-width: 2;
+}
+.adm-chart__tip {
+  position: absolute;
+  top: var(--space-2);
+  display: grid;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface);
+  border: 1px solid var(--line-input);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-sm);
+  pointer-events: none;
+}
+.adm-chart__tip span {
+  font-size: var(--fs-xs);
+  color: var(--muted);
+}
+
+/* --------------------------------------------------------------------------
+   Помощь
+   -------------------------------------------------------------------------- */
+.adm-guide {
+  max-width: 52rem;
+}
+.adm-guide section {
+  margin-bottom: var(--space-10);
+}
+.adm-guide h2 {
+  margin: 0 0 var(--space-3);
+  font-size: var(--fs-xl);
+  scroll-margin-top: var(--space-4);
+}
+.adm-guide p {
+  max-width: 70ch;
+  margin: 0 0 var(--space-3);
 }
 
 @media (max-width: 48rem) {
   .adm-field {
-    grid-template-columns: 2rem minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     row-gap: var(--space-1);
   }
   .adm-field__value {
-    grid-column: 2;
-  }
-  .adm-fields--plain .adm-field {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .adm-fields--plain .adm-field__value {
-    grid-column: 1;
+    margin-left: 2.25rem;
   }
   .adm-row {
     flex-direction: column;
@@ -1001,5 +1368,66 @@ button.wiz-step__head {
   }
   .wiz-step__body {
     margin-left: 0;
+  }
+  /* Содержимое шага здесь во всю ширину, линия дорожки шла бы прямо по тексту. */
+  .wiz-step.is-current::before {
+    display: none;
+  }
+  .adm-shell .seg__btn {
+    padding-inline: var(--space-1);
+    font-size: var(--fs-xs);
+  }
+  .adm-filters select,
+  .adm-method__now {
+    max-width: none;
+  }
+  .adm-body,
+  .adm-header__inner {
+    padding-inline: var(--space-4);
+  }
+  /* Шесть разделов видны сразу: в прокрутке вбок последние никто бы не нашёл. */
+  .adm-sidenav ul {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .adm-sidenav__link {
+    justify-content: center;
+    padding-inline: var(--space-1);
+  }
+  .adm-card {
+    padding: var(--space-4);
+  }
+  .adm-row__side {
+    flex-wrap: wrap;
+    flex-shrink: 1;
+  }
+  .adm-tiles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .adm-tile {
+    padding: var(--space-3) var(--space-4);
+  }
+  .adm-tile b {
+    font-size: var(--fs-xl);
+  }
+  .adm-facts > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .adm-method {
+    flex-wrap: wrap;
+  }
+  .adm-method .adm-row__main {
+    flex-basis: 100%;
+  }
+  .adm-filters .form-field {
+    flex: 1 1 100%;
+  }
+  .adm-uploads li {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .adm-uploads__name,
+  .adm-uploads .adm-field-error {
+    grid-column: 1 / -1;
   }
 }

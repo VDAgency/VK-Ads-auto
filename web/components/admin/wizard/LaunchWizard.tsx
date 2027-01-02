@@ -1,288 +1,248 @@
 "use client";
 
-// Мастер запуска кампании: шаги ровно как в боте — кабинет → цель → креатив →
-// подтверждение (spec 2026-08-31-admin-cabinet-design-brief.md §5). «Цель» и
-// «Креатив» пропускаются для площадок, где креатив не нужен
-// (`card.surface_needs_creative === false`) — запуск идёт через
-// `POST /briefs/{id}/launch` без них, ровно как решает бот
-// (`bot/handlers/brief_card.py::launch_without_creative`).
-//
-// Запуск живёт только на последнем шаге (Т3) — этот компонент не содержит
-// никакого другого пути к `POST .../launch` или `.../creative`.
+// Мастер создания кампании: анкета → рекламный кабинет → цель → объявление → проверка.
+// «Цель» и «Объявление» пропускаются для готовых постов (`surface_needs_creative === false`).
+// Мастер только создаёт кампанию, показы включаются отдельно на её странице.
 
 import { useEffect, useRef, useState } from "react";
 
 import {
-  adminFetch,
   STATUS_RU,
   type AdAccount,
   type BriefCard,
-  type Flash,
   type LaunchGoal,
   type LaunchOutcome,
+  type Material,
+  type MaterialsOut,
 } from "@/lib/adminApi";
 import { routeHash } from "@/lib/adminRoute";
+import { useAdminResource } from "@/lib/useAdminResource";
 
+import { BriefAnswers } from "../clients/BriefAnswers";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
+import { AdStep, type AdDraft } from "./AdStep";
 import { CabinetStep } from "./CabinetStep";
 import { ConfirmStep } from "./ConfirmStep";
-import { CreativeStep } from "./CreativeStep";
-import { FieldsStep } from "./FieldsStep";
 import { GoalStep } from "./GoalStep";
-import { StepTrack } from "./StepTrack";
-import { STEP_TITLES, type PickedFile, type WizardStepId } from "./types";
+import { StepTrack, type WizardStepId } from "./StepTrack";
+
+/** Незавершённые кампании: по той же анкете вторую создают только осознанно. */
+const UNFINISHED = new Set(["prepared", "launched", "moderation", "active"]);
 
 export function LaunchWizard({
-  brief_id,
   card,
+  materialId,
   onCardUpdate,
-  onFlash,
-  onBack,
+  onReload,
 }: {
-  brief_id: number;
   card: BriefCard;
+  /** Файл, с которым пришли из «Материалов». */
+  materialId: number | null;
   onCardUpdate: (card: BriefCard) => void;
-  onFlash: (flash: Flash) => void;
-  /** К списку брифов — используется на экране успеха и на экране «кампания
-   * уже есть», чтобы не запускать вторую случайно (см. `confirmedRelaunch`). */
-  onBack: () => void;
+  onReload: () => void;
 }) {
-  const needsCreative = card.surface_needs_creative !== false;
-  const steps: WizardStepId[] = needsCreative
-    ? ["fields", "cabinet", "goal", "creative", "confirm"]
+  const needsAd = card.surface_needs_creative !== false;
+  const steps: WizardStepId[] = needsAd
+    ? ["fields", "cabinet", "goal", "ad", "confirm"]
     : ["fields", "cabinet", "confirm"];
 
-  const [currentStep, setCurrentStep] = useState<WizardStepId>("fields");
+  const [step, setStep] = useState<WizardStepId>("fields");
   const [account, setAccount] = useState<AdAccount | null>(null);
-  const [goalCode, setGoalCode] = useState<string | null>(null);
-  const [goalTitle, setGoalTitle] = useState<string | null>(null);
-  const [picked, setPicked] = useState<PickedFile | null>(null);
-  const [title, setTitle] = useState("");
-  const [body, setBody] = useState("");
-  const [hashtags, setHashtags] = useState("");
-  // Ошибка ядра по хэштегам (422 `hashtags_*`, задача 5) — узнаём только на шаге
-  // подтверждения (сам запрос уходит оттуда), но показываем под полем на шаге
-  // «Креатив»: `ConfirmStep` сообщает о ней через `onHashtagsError`, а мы
-  // возвращаем оператора на этот шаг, чтобы он видел причину рядом с полем.
+  const [goal, setGoal] = useState<LaunchGoal | null>(null);
+  const [draft, setDraft] = useState<AdDraft>({ title: "", body: "", hashtags: "" });
+  const [chosen, setChosen] = useState<Material | null>(null);
   const [hashtagsError, setHashtagsError] = useState<string | null>(null);
+  const [created, setCreated] = useState<LaunchOutcome | null>(null);
+  const [relaunch, setRelaunch] = useState(false);
+  const [askRelaunch, setAskRelaunch] = useState(false);
 
-  // Найденный баг: повторное нажатие «Запустить» после успеха создавало вторую
-  // кампанию по тому же брифу — кнопка оставалась на экране и снова активной.
-  // `justLaunched` заменяет весь шаг подтверждения на итог: кнопки «Запустить»
-  // после успеха больше нет вовсе, а не просто заблокирована.
-  const [justLaunched, setJustLaunched] = useState<LaunchOutcome | null>(null);
+  const [materials, reloadMaterials] = useAdminResource<MaterialsOut>(
+    needsAd && card.client.id ? `/clients/${card.client.id}/materials` : null,
+  );
+  const preset =
+    materialId && materials.status === "ready"
+      ? materials.data.items.find((item) => item.id === materialId)
+      : undefined;
+  const material = chosen ?? preset ?? null;
 
-  // Открыли бриф, по которому кампания уже есть (`card.campaign_status` от
-  // ядра — своей логики «можно ли запускать» здесь не изобретаем): по
-  // умолчанию мастер это показывает, а не молча предлагает пройти шаги заново.
-  // Запуск ещё одной кампании возможен только через отдельное явное действие.
-  const [confirmedRelaunch, setConfirmedRelaunch] = useState(false);
-  const existingCampaignStatus = card.campaign_status;
-  const alreadyLaunched = Boolean(existingCampaignStatus) && !justLaunched && !confirmedRelaunch;
-
+  // Фокус на заголовок нового шага, но не при открытии: там он принадлежит странице.
   const headingRef = useRef<HTMLHeadingElement>(null);
+  const openedStep = useRef(step);
   useEffect(() => {
+    if (openedStep.current === step) return;
+    openedStep.current = step;
     headingRef.current?.focus();
-  }, [currentStep]);
+  }, [step]);
 
-  function goToNext(fromStep: WizardStepId) {
-    const index = steps.indexOf(fromStep);
-    const next = steps[index + 1];
-    if (next) setCurrentStep(next);
-  }
+  const next = (from: WizardStepId) => setStep(steps[steps.indexOf(from) + 1]);
 
-  async function refreshCard() {
-    try {
-      onCardUpdate(await adminFetch<BriefCard>(`/briefs/${brief_id}`));
-    } catch {
-      // Карточка обновится при следующей ручной перезагрузке — запуск уже
-      // отработал и сообщение об этом оператор увидел, тихий сбой обновления
-      // статуса не стоит превращать в ложную тревогу об ошибке запуска.
-    }
-  }
+  if (created) return <Created outcome={created} />;
 
-  const summaries: Partial<Record<WizardStepId, string>> = {
-    cabinet: account ? account.title : undefined,
-    goal: goalTitle ?? undefined,
-    creative: picked ? picked.file.name : undefined,
-  };
-
-  const currentIndex = steps.indexOf(currentStep);
-
-  if (justLaunched) {
+  const existing = card.campaign_status;
+  if (existing && UNFINISHED.has(existing) && !relaunch) {
     return (
-      <div className="adm-panel" role="status">
-        <p className="wiz-offer__title">Кампания запущена</p>
-        <p>{justLaunched.message}</p>
-        <div className="adm-actions">
-          <button className="btn btn--primary" type="button" onClick={onBack}>
-            К списку брифов
-          </button>
-          <button
-            className="btn"
-            type="button"
-            onClick={() => {
-              window.location.hash = routeHash.campaigns();
-            }}
-          >
-            Открыть кампании
-          </button>
+      <>
+        <div className="adm-next">
+          <p>
+            <strong>По этой анкете уже есть кампания.</strong> Её состояние:{" "}
+            {(STATUS_RU[existing] ?? "неизвестно").toLowerCase()}.
+          </p>
+          <div className="adm-actions">
+            {card.client.id ? (
+              <a className="btn btn--primary" href={routeHash.client(card.client.id, "ads")}>
+                Открыть кампании клиента
+              </a>
+            ) : (
+              <a className="btn btn--primary" href={routeHash.campaigns()}>
+                Открыть кампании
+              </a>
+            )}
+            <button className="btn" type="button" onClick={() => setAskRelaunch(true)}>
+              Создать ещё одну
+            </button>
+          </div>
         </div>
-      </div>
-    );
-  }
-
-  if (alreadyLaunched) {
-    return (
-      <div className="adm-panel">
-        <p className="wiz-offer__title">По этому брифу уже есть кампания</p>
-        <p>
-          Статус:{" "}
-          {existingCampaignStatus
-            ? (STATUS_RU[existingCampaignStatus] ?? existingCampaignStatus)
-            : ""}
-          . Повторный запуск создаст ещё одну кампанию по тому же брифу и спишет деньги клиента ещё
-          раз.
-        </p>
-        <div className="adm-actions">
-          <button
-            className="btn btn--primary"
-            type="button"
-            onClick={() => {
-              window.location.hash = routeHash.campaigns();
+        <h3 className="adm-subtitle">Ответы анкеты</h3>
+        <BriefAnswers card={card} onSaved={onCardUpdate} />
+        {askRelaunch ? (
+          <ConfirmDialog
+            title="Создать ещё одну кампанию?"
+            confirmLabel="Создать ещё одну"
+            busyLabel="Открываем…"
+            onClose={() => setAskRelaunch(false)}
+            onConfirm={async () => {
+              setAskRelaunch(false);
+              setRelaunch(true);
             }}
           >
-            Открыть кампании
-          </button>
-          <button className="btn" type="button" onClick={onBack}>
-            К списку брифов
-          </button>
-          <button
-            className="btn btn--ghost"
-            type="button"
-            onClick={() => {
-              const confirmed = window.confirm(
-                "Точно запустить ещё одну кампанию по этому брифу? Прошлая кампания останется " +
-                  "как есть, деньги спишутся ещё раз.",
-              );
-              if (confirmed) setConfirmedRelaunch(true);
-            }}
-          >
-            Всё равно запустить ещё одну
-          </button>
-        </div>
-      </div>
+            <p>
+              Прежняя кампания останется как есть. Если включить обе, деньги будут тратиться на
+              каждую.
+            </p>
+          </ConfirmDialog>
+        ) : null}
+      </>
     );
   }
 
   return (
     <>
-      <span className="visually-hidden" aria-live="polite">
-        {`Шаг ${currentIndex + 1} из ${steps.length}: ${STEP_TITLES[currentStep]}`}
-      </span>
-
+      <p className="visually-hidden" role="status">
+        {`Шаг ${steps.indexOf(step) + 1} из ${steps.length}`}
+      </p>
       <StepTrack
         steps={steps}
-        current={currentStep}
-        summaries={summaries}
-        onJump={setCurrentStep}
+        current={step}
+        summaries={{ cabinet: account?.title, goal: goal?.title, ad: material?.name }}
+        onJump={setStep}
         headingRef={headingRef}
       >
-        {currentStep === "fields" ? (
-          <FieldsStep
-            brief_id={brief_id}
-            card={card}
-            onCardUpdate={onCardUpdate}
-            onFlash={onFlash}
-            onContinue={() => goToNext("fields")}
-          />
+        {step === "fields" ? (
+          <>
+            {card.surface_title ? (
+              <p>
+                Реклама поведёт сюда: <strong>{card.surface_title}</strong>. Если это не так,
+                исправьте ответ «Куда привлекаем».
+              </p>
+            ) : null}
+            <div className="adm-actions">
+              <button
+                className="btn btn--primary"
+                type="button"
+                onClick={() => next("fields")}
+                data-tour="wizard-next"
+              >
+                Всё верно, дальше
+              </button>
+            </div>
+            <BriefAnswers card={card} onSaved={onCardUpdate} />
+          </>
         ) : null}
 
-        {currentStep === "cabinet" ? (
+        {step === "cabinet" ? (
           <CabinetStep
-            brief_id={brief_id}
-            card={card}
-            onCardUpdate={onCardUpdate}
-            onFlash={onFlash}
-            onPicked={(picked_account) => {
-              setAccount(picked_account);
-              goToNext("cabinet");
+            clientId={card.client.id}
+            selected={account}
+            onPicked={(picked) => {
+              setAccount(picked);
+              next("cabinet");
             }}
           />
         ) : null}
 
-        {currentStep === "goal" ? (
+        {step === "goal" ? (
           <GoalStep
-            onPicked={(goal: LaunchGoal) => {
-              setGoalCode(goal.code);
-              setGoalTitle(goal.title);
-              goToNext("goal");
+            selected={goal}
+            onPicked={(picked) => {
+              setGoal(picked);
+              next("goal");
             }}
           />
         ) : null}
 
-        {currentStep === "creative" ? (
-          <CreativeStep
-            picked={picked}
-            onPickedChange={setPicked}
-            title={title}
-            onTitleChange={setTitle}
-            body={body}
-            onBodyChange={setBody}
-            hashtags={hashtags}
-            onHashtagsChange={(value) => {
-              setHashtags(value);
+        {step === "ad" && card.client.id ? (
+          <AdStep
+            clientId={card.client.id}
+            briefId={card.brief_id}
+            materials={materials}
+            onReloadMaterials={reloadMaterials}
+            material={material}
+            onMaterial={setChosen}
+            draft={draft}
+            onDraft={(change) => {
+              setDraft(change);
               setHashtagsError(null);
             }}
             hashtagsError={hashtagsError}
-            onContinue={() => goToNext("creative")}
+            onContinue={() => next("ad")}
           />
         ) : null}
 
-        {currentStep === "confirm" && account ? (
+        {step === "confirm" && account ? (
           <ConfirmStep
-            brief_id={brief_id}
+            briefId={card.brief_id}
             account={account}
-            needsCreative={needsCreative}
-            goalCode={goalCode}
-            goalTitle={goalTitle}
-            picked={picked}
-            title={title}
-            body={body}
-            hashtags={hashtags}
-            allowRelaunch={confirmedRelaunch}
-            onFlash={onFlash}
-            onChangeCabinet={() => setCurrentStep("cabinet")}
-            onHashtagsError={(message) => {
-              setHashtagsError(message);
-              setCurrentStep("creative");
+            goal={needsAd ? goal : null}
+            ad={needsAd ? { material, draft } : null}
+            relaunch={relaunch}
+            onStep={setStep}
+            onHashtagsError={(text) => {
+              setHashtagsError(text);
+              setStep("ad");
             }}
-            onCampaignAlreadyExists={() => {
-              // Кто-то успел запустить кампанию по этому брифу, пока мы дошли до
-              // подтверждения (гонка вкладок либо повтор без флага) — сбрасываем
-              // подтверждение и обновляем карточку: свежий `campaign_status`
-              // сам покажет экран «по этому брифу уже есть кампания» ниже.
-              setConfirmedRelaunch(false);
-              void refreshCard();
+            onAlreadyExists={() => {
+              // Кампанию успели создать в другом окне или в боте: покажем её.
+              setRelaunch(false);
+              onReload();
             }}
-            onLaunched={(outcome) => {
-              setJustLaunched(outcome);
-              onFlash({ text: outcome.message, ok: true, persistent: true });
-              void refreshCard();
-            }}
+            onCreated={setCreated}
           />
-        ) : null}
-        {currentStep === "confirm" && !account ? (
-          // Защитный случай: до подтверждения дошли, не выбрав кабинет
-          // (например, из-за ручного перехода по истории) — возвращаем на
-          // шаг кабинета вместо падения без данных для сводки.
-          <p className="note">
-            Кабинет ещё не выбран.{" "}
-            <button className="btn" type="button" onClick={() => setCurrentStep("cabinet")}>
-              Выбрать кабинет
-            </button>
-          </p>
         ) : null}
       </StepTrack>
     </>
+  );
+}
+
+function Created({ outcome }: { outcome: LaunchOutcome }) {
+  const failed = outcome.campaign_status === "failed";
+  const ref = useRef<HTMLHeadingElement>(null);
+  useEffect(() => {
+    ref.current?.focus();
+  }, []);
+
+  return (
+    <div className="adm-next">
+      <div>
+        <h3 className="adm-subtitle" tabIndex={-1} ref={ref}>
+          {failed ? "Кампания не создалась" : "Кампания создана, показы выключены"}
+        </h3>
+        <p className="adm-pre">{outcome.message}</p>
+      </div>
+      <div className="adm-actions">
+        <a className="btn btn--primary" href={routeHash.campaign(outcome.campaign_id)}>
+          {failed ? "Открыть кампанию" : "Перейти к включению показов"}
+        </a>
+      </div>
+    </div>
   );
 }

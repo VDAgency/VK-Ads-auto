@@ -1,0 +1,218 @@
+"use client";
+
+import { useState } from "react";
+
+import type { Message } from "@/lib/adminAction";
+import {
+  adminSend,
+  RUNNING_STATUSES,
+  STARTABLE_STATUSES,
+  type Analytics,
+  type CampaignRow,
+  type CampaignStopOut,
+  type StartPreview,
+} from "@/lib/adminApi";
+import { formatDay, formatNumber, formatRub, plural } from "@/lib/adminFormat";
+import { routeHash } from "@/lib/adminRoute";
+import { useAdminResource } from "@/lib/useAdminResource";
+
+import { BackLink } from "../ui/BackLink";
+import { StatusBadge } from "../ui/Badge";
+import { ConfirmDialog } from "../ui/ConfirmDialog";
+import { ErrorState } from "../ui/ErrorState";
+import { Facts } from "../ui/Facts";
+import { Notice } from "../ui/Notice";
+import { SkeletonCard } from "../ui/Skeleton";
+
+export function CampaignScreen({ id }: { id: number }) {
+  const [state, reload] = useAdminResource<StartPreview>(`/campaigns/${id}/start-preview`);
+  const [all, reloadAll] = useAdminResource<{ items: CampaignRow[] }>("/campaigns");
+  const [results, reloadResults] = useAdminResource<Analytics>(
+    `/analytics?period=all&campaign_id=${id}`,
+  );
+  const [dialog, setDialog] = useState<"start" | "stop" | null>(null);
+  const [message, setMessage] = useState<Message>(null);
+
+  const back = <BackLink label="К кампаниям" href={routeHash.campaigns()} />;
+  if (state.status === "loading") {
+    return (
+      <>
+        {back}
+        <SkeletonCard />
+      </>
+    );
+  }
+  if (state.status === "error") {
+    return (
+      <>
+        {back}
+        <ErrorState title="Не получилось открыть кампанию." error={state.error} onRetry={reload} />
+      </>
+    );
+  }
+
+  const campaign = state.data;
+  const row = all.status === "ready" ? all.data.items.find((item) => item.id === id) : undefined;
+  const running = RUNNING_STATUSES.has(campaign.status);
+  const startable = STARTABLE_STATUSES.has(campaign.status);
+  const conditions: [string, React.ReactNode][] = [
+    [
+      "Бюджет в день",
+      campaign.daily_budget_rub == null
+        ? "не указан"
+        : `до ${formatRub(campaign.daily_budget_rub)}`,
+    ],
+    [
+      "Срок",
+      campaign.term_days == null ? "не указан" : plural(campaign.term_days, "день", "дня", "дней"),
+    ],
+    ["Последний день показов", campaign.end_date ? formatDay(campaign.end_date) : "не указан"],
+    [
+      "Рекламный кабинет",
+      campaign.ad_account_title
+        ? `${campaign.ad_account_title}, № ${campaign.ad_account_external_id}`
+        : "не указан",
+    ],
+  ];
+
+  function refresh() {
+    reload();
+    reloadAll();
+  }
+
+  return (
+    <>
+      {back}
+      <section className="adm-card">
+        <div className="adm-card__head">
+          <h2 className="adm-client__name">Кампания №{id}</h2>
+          <StatusBadge status={campaign.status} />
+        </div>
+        <p className="adm-card__note">{campaign.name}</p>
+        {row ? (
+          <p>
+            {row.client_id ? (
+              <a href={routeHash.client(row.client_id, "ads")}>
+                {row.client_name || "Карточка клиента"}
+              </a>
+            ) : (
+              row.client_name
+            )}
+            {", "}
+            <a href={routeHash.launch(row.brief_id)}>анкета №{row.brief_id}</a>
+          </p>
+        ) : null}
+
+        <Facts items={conditions} />
+        <Notice message={message} />
+
+        {startable && !campaign.can_start ? (
+          <p className="adm-warn">
+            <strong>Включить показы пока нельзя.</strong>{" "}
+            {campaign.blocker_message ?? "Обновите страницу или обратитесь к разработчику."}
+          </p>
+        ) : null}
+        {campaign.status === "failed" ? (
+          <p className="adm-warn">
+            Кампания не создалась, показов не было.{" "}
+            {row ? <a href={routeHash.launch(row.brief_id)}>Создать заново из анкеты</a> : null}
+          </p>
+        ) : null}
+
+        <div className="adm-actions">
+          {startable ? (
+            <button
+              className="btn btn--primary"
+              type="button"
+              disabled={!campaign.can_start}
+              onClick={() => setDialog("start")}
+              data-tour="campaign-start"
+            >
+              Включить показы
+            </button>
+          ) : null}
+          {running ? (
+            <button
+              className="btn btn--danger"
+              type="button"
+              onClick={() => setDialog("stop")}
+              data-tour="campaign-stop"
+            >
+              Остановить показы
+            </button>
+          ) : null}
+        </div>
+      </section>
+
+      <section className="adm-card">
+        <div className="adm-card__head">
+          <h3 className="adm-subtitle">Результаты за всё время</h3>
+          <a className="adm-push" href={routeHash.analytics({ campaign: id })}>
+            Подробно в аналитике
+          </a>
+        </div>
+        {results.status === "loading" ? <p className="adm-hint">Загружаем…</p> : null}
+        {results.status === "error" ? (
+          <ErrorState error={results.error} onRetry={reloadResults} />
+        ) : null}
+        {results.status === "ready" ? (
+          results.data.metrics ? (
+            <Facts
+              items={[
+                ["Расход", formatRub(results.data.metrics.spent)],
+                ["Показы", formatNumber(results.data.metrics.shows)],
+                ["Клики", formatNumber(results.data.metrics.clicks)],
+                ["Результаты", formatNumber(results.data.metrics.results)],
+              ]}
+            />
+          ) : (
+            <p className="adm-hint">Пока нет данных. Они появятся после начала показов.</p>
+          )
+        ) : null}
+      </section>
+
+      {dialog === "start" ? (
+        <ConfirmDialog
+          title="Включить показы?"
+          confirmLabel="Включить показы"
+          busyLabel="Включаем…"
+          onClose={() => setDialog(null)}
+          onConfirm={async () => {
+            await adminSend("POST", `/campaigns/${id}/start`);
+            setDialog(null);
+            setMessage({
+              text: "Показы включены. Сначала рекламу проверит VK, затем она начнёт показываться.",
+              ok: true,
+            });
+            refresh();
+          }}
+        >
+          <p>С этого момента тратятся деньги из рекламного кабинета. Проверьте условия:</p>
+          <Facts
+            items={row ? [["Клиент", row.client_name ?? "без имени"], ...conditions] : conditions}
+          />
+        </ConfirmDialog>
+      ) : null}
+      {dialog === "stop" ? (
+        <ConfirmDialog
+          title="Остановить показы?"
+          confirmLabel="Остановить показы"
+          busyLabel="Останавливаем…"
+          danger
+          onClose={() => setDialog(null)}
+          onConfirm={async () => {
+            const result = await adminSend<CampaignStopOut>("POST", `/campaigns/${id}/stop`);
+            setDialog(null);
+            setMessage({ text: result.message, ok: true });
+            refresh();
+          }}
+        >
+          <p>
+            Реклама перестанет показываться, деньги перестанут тратиться. Включить её снова можно в
+            любой момент до конца срока.
+          </p>
+        </ConfirmDialog>
+      ) : null}
+    </>
+  );
+}

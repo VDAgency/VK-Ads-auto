@@ -1,24 +1,20 @@
-// Строка списка. Кликабельная строка — всегда `button`, никогда `div` с
-// обработчиком (эта ошибка в проекте уже исправлялась однажды — CLAUDE.md).
-// Строка без действия (например, «ждём бриф» без ссылки открыть) рендерится
-// как статичный блок `.adm-row--static`, а не как кнопка без обработчика:
-// нефункциональный, но фокусируемый элемент — сам по себе дефект доступности.
+// Строка списка. Со ссылкой кликабельна целиком; без неё это статичный блок, а действия
+// живут справа отдельными кнопками: кнопка внутри ссылки недоступна с клавиатуры.
 
 import type { ReactNode } from "react";
 
 export function Row({
   title,
   subtitle,
-  badge,
-  extra,
-  onClick,
+  side,
+  href,
+  tour,
 }: {
-  title: string;
-  subtitle?: string;
-  badge?: ReactNode;
-  /** Дополнительный бейдж слева от основного (например, срок ожидания). */
-  extra?: ReactNode;
-  onClick?: () => void;
+  title: ReactNode;
+  subtitle?: ReactNode;
+  side?: ReactNode;
+  href?: string;
+  tour?: string;
 }) {
   const content = (
     <>
@@ -26,22 +22,17 @@ export function Row({
         <span className="adm-row__title">{title}</span>
         {subtitle ? <span className="adm-row__meta">{subtitle}</span> : null}
       </span>
-      {badge || extra ? (
-        <span className="adm-row__side">
-          {extra}
-          {badge}
-        </span>
-      ) : null}
+      {side ? <span className="adm-row__side">{side}</span> : null}
     </>
   );
 
-  if (!onClick) {
-    return <div className="adm-row adm-row--static">{content}</div>;
-  }
-
-  return (
-    <button className="adm-row" type="button" onClick={onClick}>
+  return href ? (
+    <a className="adm-row" href={href} data-tour={tour}>
       {content}
-    </button>
+    </a>
+  ) : (
+    <div className="adm-row adm-row--static" data-tour={tour}>
+      {content}
+    </div>
   );
 }

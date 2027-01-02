@@ -1,7 +1,4 @@
-// Единый словарь бейджей на все зоны админки: одно и то же состояние —
-// один и тот же цвет и подпись, откуда бы экран его ни показывал.
-// Использует общий класс `.badge` из styles.css (тот же слой, что видит
-// клиентский кабинет) — своей палитры здесь не заводим.
+// Один словарь бейджей на всю панель: одно состояние — один цвет и одна подпись.
 
 import type { ReactNode } from "react";
 
@@ -13,32 +10,35 @@ export function Badge({ tone = "neutral", children }: { tone?: BadgeTone; childr
   return <span className={tone === "neutral" ? "badge" : `badge badge--${tone}`}>{children}</span>;
 }
 
-/** Тон статуса брифа/кампании — статусы у них общие (`status: str` в БД). */
 const STATUS_TONE: Record<string, BadgeTone> = {
-  received: "neutral",
-  parsed: "neutral",
-  prepared: "neutral",
+  prepared: "warn",
   launched: "accent",
   moderation: "warn",
-  stopped: "neutral",
   failed: "danger",
-  // Легаси-значения статуса кабинета — см. `STATUS_RU` в `lib/adminApi.ts`.
   active: "accent",
-  paused: "neutral",
 };
 
 export function StatusBadge({ status }: { status: string }) {
-  return <Badge tone={STATUS_TONE[status] ?? "neutral"}>{STATUS_RU[status] ?? status}</Badge>;
+  return <Badge tone={STATUS_TONE[status]}>{STATUS_RU[status] ?? "Неизвестно"}</Badge>;
 }
 
 const HEALTH_TONE: Record<string, BadgeTone> = {
   healthy: "accent",
-  ok: "accent", // синоним «жив», встречается в данных — см. `HEALTH_RU`.
+  ok: "accent",
   unauthorized: "danger",
   error: "warn",
-  unknown: "neutral",
 };
 
 export function HealthBadge({ health }: { health: string }) {
-  return <Badge tone={HEALTH_TONE[health] ?? "neutral"}>{HEALTH_RU[health] ?? health}</Badge>;
+  return <Badge tone={HEALTH_TONE[health]}>{HEALTH_RU[health] ?? "Неизвестно"}</Badge>;
+}
+
+const CONNECTION_TONE: Record<string, BadgeTone> = {
+  connected: "accent",
+  review: "warn",
+  attention: "danger",
+};
+
+export function ConnectionBadge({ state, title }: { state: string; title: string }) {
+  return <Badge tone={CONNECTION_TONE[state]}>{title}</Badge>;
 }

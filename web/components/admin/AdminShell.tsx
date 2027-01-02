@@ -2,57 +2,57 @@
 
 import { useEffect, useRef } from "react";
 
-import type { Screen } from "@/lib/adminRoute";
+import { routeHash, type Screen } from "@/lib/adminRoute";
 
-const NAV_ITEMS: { screen: Screen; label: string; hash: string }[] = [
-  { screen: "overview", label: "Обзор", hash: "#/overview" },
-  { screen: "clients", label: "Клиенты", hash: "#/clients" },
-  { screen: "briefs", label: "Брифы", hash: "#/briefs" },
-  { screen: "campaigns", label: "Кампании", hash: "#/campaigns" },
-  { screen: "channels", label: "Кабинеты и каналы", hash: "#/channels" },
+export const SECTIONS: { screen: Screen; label: string; hash: string }[] = [
+  { screen: "overview", label: "Обзор", hash: routeHash.overview() },
+  { screen: "clients", label: "Клиенты", hash: routeHash.clients() },
+  { screen: "ads", label: "Реклама", hash: routeHash.campaigns() },
+  { screen: "analytics", label: "Аналитика", hash: routeHash.analytics() },
+  { screen: "settings", label: "Настройки", hash: routeHash.settings() },
+  { screen: "help", label: "Помощь", hash: routeHash.help() },
 ];
 
-const SECTION_LABEL: Record<Screen, string> = {
-  overview: "Обзор",
-  clients: "Клиенты",
-  briefs: "Брифы",
-  campaigns: "Кампании",
-  channels: "Кабинеты и каналы",
-};
-
 /**
- * Оболочка кабинета: шапка + постоянная левая навигация + рабочая область.
+ * Оболочка панели: шапка, разделы и рабочая область.
  *
- * Смена раздела объявляется скринридеру двумя способами разом (spec 2026-08-31
- * §8): фокус переходит на заголовок раздела (обычные скринридеры читают то, на
- * что переведён фокус) и дублируется тихой строкой `aria-live="polite"` — так
- * объявление доходит и там, где перевод фокуса на нередактируемый элемент не
- * подхватывается.
+ * При смене страницы фокус переходит на заголовок: скринридер читает, куда попали, а
+ * прокрутка возвращается наверх. Вкладки внутри карточки фокус не трогают.
  */
 export function AdminShell({
   active,
-  operatorId,
-  onChangePassword,
-  onLogoutAll,
+  pageKey,
   onLogout,
   children,
 }: {
   active: Screen;
-  operatorId: number;
-  onChangePassword: () => void;
-  onLogoutAll: () => void;
+  /** Меняется вместе со страницей, но не со вкладкой внутри неё. */
+  pageKey: string;
   onLogout: () => void;
   children: React.ReactNode;
 }) {
   const titleRef = useRef<HTMLHeadingElement>(null);
+  const label = SECTIONS.find((item) => item.screen === active)?.label ?? "";
 
   useEffect(() => {
     titleRef.current?.focus();
-  }, [active]);
+  }, [pageKey]);
+
+  useEffect(() => {
+    document.title = `${label} | Панель управления`;
+  }, [label]);
 
   return (
     <div className="adm-shell">
-      <a className="skip-link" href="#adm-content">
+      <a
+        className="skip-link"
+        href="#adm-content"
+        onClick={(event) => {
+          // Адрес занят разделом: обычный переход по якорю стёр бы его.
+          event.preventDefault();
+          titleRef.current?.focus();
+        }}
+      >
         Перейти к содержимому
       </a>
 
@@ -62,29 +62,18 @@ export function AdminShell({
             <span className="adm-brand__name">
               Ads<span className="adm-brand__dot">·</span>auto
             </span>
-            <span className="adm-brand__role">панель оператора</span>
+            <span className="adm-brand__role">панель управления</span>
           </span>
-          <div className="adm-header__actions">
-            <span className="adm-operator">
-              Telegram ID <span className="adm-mono">{operatorId}</span>
-            </span>
-            <button className="btn btn--ghost" type="button" onClick={onChangePassword}>
-              Сменить пароль
-            </button>
-            <button className="btn btn--ghost" type="button" onClick={onLogoutAll}>
-              Выйти на всех устройствах
-            </button>
-            <button className="btn btn--ghost" type="button" onClick={onLogout}>
-              Выйти
-            </button>
-          </div>
+          <button className="btn btn--ghost" type="button" onClick={onLogout}>
+            Выйти
+          </button>
         </div>
       </header>
 
       <div className="adm-body">
-        <nav className="adm-sidenav" aria-label="Разделы кабинета">
+        <nav className="adm-sidenav" aria-label="Разделы панели" data-tour="nav">
           <ul>
-            {NAV_ITEMS.map((item) => (
+            {SECTIONS.map((item) => (
               <li key={item.screen}>
                 <a
                   href={item.hash}
@@ -92,6 +81,7 @@ export function AdminShell({
                     active === item.screen ? "adm-sidenav__link is-active" : "adm-sidenav__link"
                   }
                   aria-current={active === item.screen ? "page" : undefined}
+                  data-tour={`nav-${item.screen}`}
                 >
                   {item.label}
                 </a>
@@ -101,15 +91,40 @@ export function AdminShell({
         </nav>
 
         <main className="adm-main" id="adm-content">
-          <span className="visually-hidden" aria-live="polite">
-            {SECTION_LABEL[active]}
-          </span>
-          <h1 className="adm-page-title" tabIndex={-1} ref={titleRef}>
-            {SECTION_LABEL[active]}
-          </h1>
+          <div className="adm-title-row">
+            <h1 className="adm-page-title" tabIndex={-1} ref={titleRef}>
+              {label}
+            </h1>
+            {active !== "help" ? (
+              <a
+                className="adm-help-link"
+                href={`${routeHash.help()}?topic=${active}`}
+                aria-label={`Помощь по разделу «${label}»`}
+                title="Помощь по разделу"
+                data-tour="tour-button"
+              >
+                <QuestionIcon />
+              </a>
+            ) : null}
+          </div>
           {children}
         </main>
       </div>
     </div>
+  );
+}
+
+export function QuestionIcon() {
+  return (
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+      <circle cx="12" cy="12" r="9.5" stroke="currentColor" strokeWidth="1.8" />
+      <path
+        d="M9.4 9.3a2.7 2.7 0 1 1 4 2.4c-.9.5-1.4 1-1.4 1.9"
+        stroke="currentColor"
+        strokeWidth="1.8"
+        strokeLinecap="round"
+      />
+      <circle cx="12" cy="16.7" r="1.1" fill="currentColor" />
+    </svg>
   );
 }
