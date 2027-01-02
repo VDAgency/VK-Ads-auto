@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 
 import { LoadError, Skeleton } from "@/components/client/LoadState";
-import { ApiError, apiFetch, type ClientConnection } from "@/lib/api";
+import { ApiError, apiFetch, withToken, type ClientConnection } from "@/lib/api";
 import { goToLogin } from "@/lib/login";
 import { insideTelegram, openOutside } from "@/lib/telegram";
 import { useLoad } from "@/lib/useLoad";
@@ -43,7 +43,7 @@ export function AccountSection({
   token: string | null;
 }) {
   const { data, setData, error, reload } = useLoad(
-    useCallback(() => apiFetch<ClientConnection>("/cabinet/connection"), []),
+    useCallback(() => apiFetch<ClientConnection>(withToken("/cabinet/connection", token)), [token]),
   );
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
@@ -74,7 +74,7 @@ export function AccountSection({
     setBusy(true);
     try {
       setData(
-        await apiFetch<ClientConnection>("/cabinet/connection/keys", {
+        await apiFetch<ClientConnection>(withToken("/cabinet/connection/keys", token), {
           method: "POST",
           body: JSON.stringify({ client_id: clientId, client_secret: clientSecret }),
         }),
@@ -90,9 +90,12 @@ export function AccountSection({
     setProblem("");
     setBusy(true);
     try {
-      const { url } = await apiFetch<{ url: string }>("/cabinet/connection/oauth/start", {
-        method: "POST",
-      });
+      const { url } = await apiFetch<{ url: string }>(
+        withToken("/cabinet/connection/oauth/start", token),
+        {
+          method: "POST",
+        },
+      );
       location.href = url;
       return;
     } catch (failure) {

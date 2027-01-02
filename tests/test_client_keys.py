@@ -32,6 +32,7 @@ from integrations.vk_oauth import (
 )
 from pydantic import SecretStr
 from services.ad_accounts import refresh_account_token
+from services.auth_magiclink import generate_token
 from services.notifier import register_operator_notifier, reset_operator_notifier
 from services.secret_box import SecretBox
 from services.session_token import generate_session
@@ -336,6 +337,25 @@ def test_session_is_required_and_archived_client_is_refused(vk: _Vk) -> None:
         assert vk.calls == []
 
     _run(scenario, login=None)
+
+
+def test_keys_do_not_go_to_another_person_of_the_browser(vk: _Vk) -> None:
+    """Страница открыта по ссылке Петра, а в соседней вкладке вошёл Иван."""
+
+    async def scenario(http: AsyncClient, maker: Maker) -> None:
+        secret = get_settings().secret_key.get_secret_value()
+        foreign, own = generate_token(2, secret), generate_token(1, secret)
+        for path in (OWN, f"{OWN}/keys"):
+            method = "GET" if path == OWN else "POST"
+            body = None if path == OWN else KEYS
+            refused = await http.request(method, path, params={"token": foreign}, json=body)
+            assert refused.status_code == 401
+        assert vk.calls == []
+        assert (await http.get(OWN, params={"token": own})).status_code == 200
+        http.cookies.clear()
+        assert (await http.get(OWN, params={"token": own})).status_code == 401
+
+    _run(scenario)
 
 
 def test_client_archived_while_vk_answers(vk: _Vk, monkeypatch: pytest.MonkeyPatch) -> None:
