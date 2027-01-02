@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import type { Message } from "@/lib/adminAction";
 import {
@@ -62,6 +62,15 @@ export function CampaignScreen({ id }: { id: number }) {
   const [maybeRunning, setMaybeRunning] = useState(false);
   /** То же после обновления страницы: ответа на включение здесь уже не дождаться. */
   const [unanswered, setUnanswered] = useState(() => startMark(id).left());
+
+  // Ядро уже знает, что показы идут: дальше верим ему, иначе отметка соврёт после остановки.
+  const confirmed = state.status === "ready" && RUNNING_STATUSES.has(state.data.status);
+  useEffect(() => {
+    if (!unanswered || !confirmed) return;
+    startMark(id).clear();
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setUnanswered(false);
+  }, [id, unanswered, confirmed]);
 
   const back = <BackLink label="К кампаниям" href={routeHash.campaigns()} />;
   if (state.status === "loading") {

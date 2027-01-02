@@ -81,7 +81,12 @@ export default function AdminPage() {
     if (!expired) return;
     document.getElementById("op-login")?.focus();
     return () => {
-      focusBefore.current?.focus();
+      const before = focusBefore.current;
+      before?.focus();
+      // Нажатая кнопка окна могла выключиться: тогда в само окно.
+      if (document.activeElement !== before) {
+        document.querySelector<HTMLElement>('[role="dialog"] button:not(:disabled)')?.focus();
+      }
       focusBefore.current = null;
     };
   }, [expired]);
