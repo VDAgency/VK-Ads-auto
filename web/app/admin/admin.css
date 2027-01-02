@@ -566,6 +566,17 @@ button.adm-row[disabled] {
   min-height: 100dvh;
   padding: var(--space-6);
 }
+/* Вход поверх панели: непрозрачный, за ним остаются данные клиентов. */
+.adm-relogin {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  overflow-y: auto;
+  background: var(--paper);
+}
+.adm-stale {
+  margin-bottom: var(--space-4);
+}
 .adm-auth__card {
   width: 100%;
   max-width: 26rem;

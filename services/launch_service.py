@@ -292,11 +292,13 @@ class LaunchOutcome:
     campaign_status: str  # prepared | launched | moderation
     campaign_id: int
     message: str
+    # `False`: осталась только запись у нас, в VK кампании нет и включать нечего.
+    in_vk: bool = True
 
 
 _PREPARED_MSG = (
     "📝 Кампания подготовлена по анкете, в VK ничего не создано.\n"
-    "Причина: создание кампаний в VK выключено в настройках сервера (VK_LIVE_CAMPAIGNS)."
+    "Причина: создание рекламы в VK пока выключено. Включает разработчик."
 )
 _LAUNCHED_MSG = "🚀 Кампания запущена в VK и добавлена в отслеживание."
 _CREATED_NOT_STARTED_MSG = (
@@ -1220,7 +1222,9 @@ async def launch_from_creative(
             else NotifyButton("📄 Открыть анкету", "brief", brief_id)
         )
         await notify_operator(message, [button])
-    return LaunchOutcome(campaign_status=status, campaign_id=campaign.id, message=message)
+    return LaunchOutcome(
+        campaign_status=status, campaign_id=campaign.id, message=message, in_vk=is_live
+    )
 
 
 def _outcome_message(
@@ -1333,9 +1337,7 @@ async def campaign_access(
         return CampaignAccess(adapter_for_channel(settings, channel_name, SecretStr("")))
     if not settings.vk_live_campaigns:
         # Заглушка здесь «остановила» бы идущую кампанию и записала нули вместо метрик.
-        raise CampaignAccessError(
-            "Работа с кампаниями VK выключена в настройках сервера (VK_LIVE_CAMPAIGNS)."
-        )
+        raise CampaignAccessError("Управление рекламой в VK пока выключено. Включает разработчик.")
     row = await _campaign_ad_account(session, account_id, campaign)
     if row is None:
         raise CampaignAccessError(
@@ -1505,7 +1507,12 @@ async def _start_blocker(
     if not campaign.external_id or channel == STUB_CHANNEL:
         return CampaignStartError(
             "stub_campaign",
-            "Кампания только подготовлена, в VK её ещё нет. Сначала создайте её в VK.",
+            "Кампания только подготовлена, в VK её нет. "
+            + (
+                "Создайте её заново из анкеты."
+                if settings.vk_live_campaigns
+                else "Создание рекламы в VK пока выключено. Включает разработчик."
+            ),
         )
     last_day = _last_day(campaign)
     if last_day is not None and last_day < campaign_dates(None)[0]:
@@ -1516,7 +1523,7 @@ async def _start_blocker(
     if not settings.vk_live_campaigns:
         return CampaignStartError(
             "live_disabled",
-            "Работа с кампаниями VK выключена в настройках сервера (VK_LIVE_CAMPAIGNS).",
+            "Управление рекламой в VK пока выключено. Включает разработчик.",
         )
     return None
 

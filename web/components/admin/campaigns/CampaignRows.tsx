@@ -30,7 +30,11 @@ export function CampaignRows({
               : "рекламный кабинет не указан",
           ].join(" · ")}
           href={routeHash.campaign(campaign.id)}
-          side={campaign.status in STATUS_RU ? <StatusBadge status={campaign.status} /> : undefined}
+          side={
+            campaign.status in STATUS_RU ? (
+              <StatusBadge status={campaign.status} inVk={campaign.in_vk} />
+            ) : undefined
+          }
         />
       ))}
     </div>

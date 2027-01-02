@@ -133,6 +133,8 @@ class BriefCardOut(BaseModel):
     cabinet_step_available: bool = False
     cabinet_step_own_cabinet_exists: bool = False
     cabinet_step_blocked_reason: str | None = None
+    # `False` при `campaign_status="prepared"`: в VK кампании нет, её нужно создать заново.
+    campaign_in_vk: bool = False
 
 
 class BriefEditIn(BaseModel):
@@ -205,6 +207,7 @@ class CreativeLaunchOut(BaseModel):
     campaign_status: str  # prepared | launched
     campaign_id: int
     message: str
+    in_vk: bool
 
 
 def creative_http_error(exc: CreativeError) -> HTTPException:
@@ -250,6 +253,7 @@ def to_card_out(view: BriefCardView) -> BriefCardOut:
         cabinet_step_available=view.cabinet_step_available,
         cabinet_step_own_cabinet_exists=view.cabinet_step_own_cabinet_exists,
         cabinet_step_blocked_reason=view.cabinet_step_blocked_reason,
+        campaign_in_vk=view.campaign_in_vk,
     )
 
 
@@ -378,6 +382,7 @@ async def launch_brief_response(
         campaign_status=outcome.campaign_status,
         campaign_id=outcome.campaign_id,
         message=outcome.message,
+        in_vk=outcome.in_vk,
     )
 
 
@@ -454,4 +459,5 @@ async def upload_creative(
         campaign_status=outcome.campaign_status,
         campaign_id=outcome.campaign_id,
         message=outcome.message,
+        in_vk=outcome.in_vk,
     )

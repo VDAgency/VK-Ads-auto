@@ -249,6 +249,11 @@ function Access({ client }: { client: ClientDetail }) {
   );
 }
 
+/** Лишние пробелы на экране не видны, требовать их от человека нельзя. */
+function sameName(name: string): string {
+  return name.trim().replace(/\s+/g, " ");
+}
+
 function Archive({
   client,
   onClient,
@@ -264,7 +269,8 @@ function Archive({
       <section className="adm-card">
         <h3 className="adm-subtitle">Архив</h3>
         <p className="adm-hint">
-          Клиент пропадёт из списка «В работе», данные останутся. Вернуть можно в любой момент.
+          Клиент пропадёт из списка «В работе». Анкеты, файлы и история останутся, вернуть клиента
+          можно в любой момент. Рекламный кабинет отключится.
         </p>
         <button className="btn" type="button" onClick={() => setDialog("archive")}>
           Убрать в архив
@@ -281,8 +287,12 @@ function Archive({
             }}
           >
             <p>
-              <strong>{client.display_name}</strong> пропадёт из списка «В работе». Данные
-              сохранятся.
+              <strong>{client.display_name}</strong> пропадёт из списка «В работе». Контакты,
+              анкеты, файлы и история сохранятся.
+            </p>
+            <p>
+              Рекламный кабинет отключится, ключи сотрём: если вернёте клиента, подключать придётся
+              заново. Клиент выйдет из личного кабинета и не сможет войти, пока он в архиве.
             </p>
           </ConfirmDialog>
         ) : null}
@@ -306,7 +316,7 @@ function Archive({
           confirmLabel="Удалить навсегда"
           busyLabel="Удаляем…"
           danger
-          disabled={typed.trim() !== client.display_name}
+          disabled={sameName(typed) !== sameName(client.display_name)}
           onClose={() => {
             setDialog(null);
             setTyped("");

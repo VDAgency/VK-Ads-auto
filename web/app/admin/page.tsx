@@ -20,6 +20,7 @@ import { TourHost } from "@/components/tour/TourHost";
 import { adminFetch, adminSend, onSessionExpired, type AdminMe } from "@/lib/adminApi";
 import { ApiError } from "@/lib/api";
 import { parseRoute, routeHash, type Route } from "@/lib/adminRoute";
+import { retryFailed } from "@/lib/useAdminResource";
 
 import "./admin.css";
 
@@ -41,6 +42,8 @@ function takeResetToken(): string | null {
 export default function AdminPage() {
   const [auth, setAuth] = useState<Auth>("checking");
   const [me, setMe] = useState<AdminMe | null>(null);
+  /** Сессия кончилась посреди работы: вход показываем поверх, панель с набранным не трогаем. */
+  const [expired, setExpired] = useState(false);
   const [loginNotice, setLoginNotice] = useState<LoginNotice>(null);
   const [resetToken, setResetToken] = useState<string | null>(null);
   const [route, setRoute] = useState<Route>(() => parseRoute(""));
@@ -61,8 +64,7 @@ export default function AdminPage() {
     () =>
       onSessionExpired(() => {
         if (authRef.current !== "ok") return;
-        setMe(null);
-        setAuth("need");
+        setExpired(true);
         setLoginNotice({
           text: "Вход закончился. Войдите ещё раз, продолжите с того же места.",
           ok: false,
@@ -70,6 +72,18 @@ export default function AdminPage() {
       }),
     [],
   );
+
+  async function signInAgain() {
+    const next = await adminFetch<AdminMe>("/me");
+    // Вошёл другой человек: чужие черновики ему не показываем.
+    if (next.operator_id !== me?.operator_id) {
+      location.reload();
+      return;
+    }
+    setMe(next);
+    setExpired(false);
+    retryFailed();
+  }
 
   // Ссылка из бота (`?token=`) меняется на сессию и пропадает из адреса.
   useEffect(() => {
@@ -127,6 +141,7 @@ export default function AdminPage() {
         onDone={() => {
           setResetToken(null);
           setMe(null);
+          setExpired(false);
           setAuth("need");
           setLoginNotice({ text: "Пароль сохранён. Войдите с ним.", ok: true });
         }}
@@ -140,34 +155,47 @@ export default function AdminPage() {
   const pageKey = "id" in page ? `${page.name}-${page.id}` : page.name;
 
   return (
-    <AdminShell active={route.screen} pageKey={pageKey} onLogout={() => void logout()}>
-      {page.name === "overview" ? <OverviewScreen /> : null}
-      {page.name === "clients" ? <ClientsScreen filter={filter} /> : null}
-      {page.name === "client" ? <ClientScreen key={page.id} id={page.id} tab={page.tab} /> : null}
-      {page.name === "briefs" ? <BriefsScreen filter={filter} /> : null}
-      {page.name === "launch" ? (
-        <LaunchScreen
-          key={page.id}
-          id={page.id}
-          materialId={Number(filter.get("material")) || null}
-        />
+    <>
+      {expired ? (
+        <div className="adm-relogin">
+          <LoginScreen notice={loginNotice} onLoggedIn={signInAgain} />
+        </div>
       ) : null}
-      {page.name === "campaigns" ? <CampaignsScreen filter={filter} /> : null}
-      {page.name === "campaign" ? <CampaignScreen key={page.id} id={page.id} /> : null}
-      {page.name === "analytics" ? <AnalyticsScreen filter={filter} /> : null}
-      {page.name === "settings" ? (
-        <SettingsScreen tab={page.tab} me={me} onMeChange={loadMe} />
-      ) : null}
-      {page.name === "help" ? <HelpScreen topic={filter.get("topic")} /> : null}
-      <TourHost
-        tours={PANEL_TOURS}
-        screen={page.name}
-        home={{ screen: "overview", hash: routeHash.overview() }}
-        scope="admin"
-        userId={me.operator_id}
-        seen={me.tours_seen}
-        helpHref={`${routeHash.help()}?topic=${route.screen}`}
-      />
-    </AdminShell>
+      <div inert={expired}>
+        <AdminShell active={route.screen} pageKey={pageKey} onLogout={() => void logout()}>
+          {page.name === "overview" ? <OverviewScreen /> : null}
+          {page.name === "clients" ? <ClientsScreen filter={filter} /> : null}
+          {page.name === "client" ? (
+            <ClientScreen key={page.id} id={page.id} tab={page.tab} />
+          ) : null}
+          {page.name === "briefs" ? <BriefsScreen filter={filter} /> : null}
+          {page.name === "launch" ? (
+            <LaunchScreen
+              key={page.id}
+              id={page.id}
+              materialId={Number(filter.get("material")) || null}
+            />
+          ) : null}
+          {page.name === "campaigns" ? <CampaignsScreen filter={filter} /> : null}
+          {page.name === "campaign" ? <CampaignScreen key={page.id} id={page.id} /> : null}
+          {page.name === "analytics" ? <AnalyticsScreen filter={filter} /> : null}
+          {page.name === "settings" ? (
+            <SettingsScreen tab={page.tab} me={me} onMeChange={loadMe} />
+          ) : null}
+          {page.name === "help" ? <HelpScreen topic={filter.get("topic")} /> : null}
+          {expired ? null : (
+            <TourHost
+              tours={PANEL_TOURS}
+              screen={page.name}
+              home={{ screen: "overview", hash: routeHash.overview() }}
+              scope="admin"
+              userId={me.operator_id}
+              seen={me.tours_seen}
+              helpHref={`${routeHash.help()}?topic=${route.screen}`}
+            />
+          )}
+        </AdminShell>
+      </div>
+    </>
   );
 }

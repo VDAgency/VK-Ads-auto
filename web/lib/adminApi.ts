@@ -119,7 +119,14 @@ export type AdminMe = {
   tours_seen: string[];
 };
 
-export type Overview = { clients: number; pending: number; recent: number; campaigns: number };
+export type Overview = {
+  clients: number;
+  pending: number;
+  recent: number;
+  campaigns: number;
+  /** Создание рекламы в VK включено на сервере. */
+  vk_enabled: boolean;
+};
 
 export type ClientRow = {
   id: number;
@@ -290,6 +297,8 @@ export type CampaignRow = {
   status: string;
   objective: string;
   created_at: string;
+  /** `false`: только подготовлена у нас, в VK её нет. */
+  in_vk: boolean;
 };
 
 export type BriefField = { n: number; label: string; value: string };
@@ -308,6 +317,7 @@ export type BriefCard = {
   fields: BriefField[];
   has_creative: boolean;
   campaign_status?: string | null;
+  campaign_in_vk?: boolean;
   /** Куда ведёт реклама, как это поняло ядро. */
   surface_title?: string;
   surface_needs_creative?: boolean;
@@ -351,7 +361,12 @@ export type AdAccount = {
 
 export type LaunchGoal = { code: string; title: string; implemented: boolean };
 
-export type LaunchOutcome = { campaign_status: string; campaign_id: number; message: string };
+export type LaunchOutcome = {
+  campaign_status: string;
+  campaign_id: number;
+  message: string;
+  in_vk: boolean;
+};
 
 export type LaunchPreview = {
   client_name: string | null;

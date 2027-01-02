@@ -39,7 +39,7 @@ export function LaunchScreen({ id, materialId }: { id: number; materialId: numbe
       <div className="adm-card">
         <div className="adm-card__head">
           <h2 className="adm-client__name">{card.client.full_name || "Клиент без имени"}</h2>
-          <StatusBadge status={card.campaign_status ?? card.status} />
+          <StatusBadge status={card.campaign_status ?? card.status} inVk={card.campaign_in_vk} />
         </div>
         <p className="adm-card__note">
           Кампания по анкете №{card.brief_id}, {VARIANT_RU[card.variant] ?? "анкета"}

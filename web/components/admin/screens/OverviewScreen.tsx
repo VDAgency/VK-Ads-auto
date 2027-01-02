@@ -39,10 +39,12 @@ type Sources = {
   campaigns: CampaignRow[];
   accounts: AdAccount[];
   clients: ClientRow[];
+  /** Создание в VK включено: иначе предлагать его бесполезно. */
+  vkEnabled: boolean;
 };
 
 /** Дела в порядке срочности: что сломалось, что ждёт решения, что готово к запуску, кому напомнить. */
-function buildTodos({ briefs, pending, campaigns, accounts, clients }: Sources): Todo[] {
+function buildTodos({ briefs, pending, campaigns, accounts, clients, vkEnabled }: Sources): Todo[] {
   const active = new Map(clients.map((client) => [client.id, client]));
   const broken: Todo[] = [];
   const decide: Todo[] = [];
@@ -51,7 +53,7 @@ function buildTodos({ briefs, pending, campaigns, accounts, clients }: Sources):
 
   // Неудачная попытка перестаёт быть делом, как только по анкете создали другую кампанию.
   const succeeded = new Set(
-    campaigns.filter((item) => item.status !== "failed").map((item) => item.brief_id),
+    campaigns.filter((item) => item.in_vk && item.status !== "failed").map((item) => item.brief_id),
   );
   const failedBriefs = new Set<number>();
 
@@ -74,7 +76,20 @@ function buildTodos({ briefs, pending, campaigns, accounts, clients }: Sources):
         href: routeHash.launch(campaign.brief_id),
       });
     }
-    if (campaign.status === "prepared") {
+    if (campaign.status === "prepared" && !campaign.in_vk) {
+      if (vkEnabled && !succeeded.has(campaign.brief_id) && !failedBriefs.has(campaign.brief_id)) {
+        failedBriefs.add(campaign.brief_id);
+        broken.push({
+          key: `draft-${campaign.id}`,
+          title: who,
+          detail: `Кампания №${campaign.id} подготовлена, но в VK не создана`,
+          tone: "warn",
+          badge: "Не в VK",
+          action: "Создать в VK",
+          href: routeHash.launch(campaign.brief_id),
+        });
+      }
+    } else if (campaign.status === "prepared") {
       ready.push({
         key: `prepared-${campaign.id}`,
         title: who,
@@ -210,6 +225,7 @@ export function OverviewScreen() {
         campaigns: items(campaigns),
         accounts: items(accounts),
         clients: items(clients),
+        vkEnabled: totals.status === "ready" && totals.data.vk_enabled,
       });
 
   return (

@@ -1,5 +1,7 @@
 "use client";
 
+import { useEffect } from "react";
+
 import type { CampaignRow, Paged } from "@/lib/adminApi";
 import { routeHash } from "@/lib/adminRoute";
 import { useAdminResource } from "@/lib/useAdminResource";
@@ -38,6 +40,16 @@ export function CampaignsScreen({ filter }: { filter: URLSearchParams }) {
   for (const status of current.statuses) params.append("status", status);
   const [state, reload] = useAdminResource<Paged<CampaignRow>>(`/campaigns?${params}`);
   const statusParam = current.key === "all" ? null : current.key;
+
+  // Страницы с таким номером уже нет (кампаний стало меньше): показываем последнюю.
+  const lastPage =
+    state.status === "ready" && state.data.page === page && state.data.total > 0
+      ? state.data.pages
+      : page;
+  useEffect(() => {
+    if (page > lastPage)
+      location.replace(routeHash.campaigns({ status: statusParam, page: lastPage }));
+  }, [page, lastPage, statusParam]);
 
   return (
     <>

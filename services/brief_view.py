@@ -21,6 +21,7 @@ from db.repositories import (
 from integrations.vk_surfaces import surface_for
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from services import campaign_status
 from services.agency_cabinets import cabinet_step_state
 from services.brief_fields import apply_edits, numbered
 from services.brief_parser import parse_target_type
@@ -80,6 +81,8 @@ class BriefCardView:
     # если бюджет брифа ниже него; сам отказ считает ядро при запуске (`services.
     # launch_service._check_daily_budget_meets_minimum`), карточка только показывает.
     surface_min_daily_budget_rub: int = 100
+    # Последняя кампания анкеты есть в VK. `False`: только подготовлена у нас.
+    campaign_in_vk: bool = False
 
 
 async def _build_view(session: AsyncSession, account_id: int, brief: Brief) -> BriefCardView:
@@ -116,6 +119,7 @@ async def _build_view(session: AsyncSession, account_id: int, brief: Brief) -> B
         cabinet_step_own_cabinet_exists=cabinet_step.own_cabinet_exists,
         cabinet_step_blocked_reason=cabinet_step.blocked_reason,
         client_id=brief.client_id,
+        campaign_in_vk=campaign is not None and campaign_status.in_vk(campaign),
     )
 
 

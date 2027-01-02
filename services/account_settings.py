@@ -51,6 +51,8 @@ class MethodAvailability:
 
 
 def _blocked_reason(method: str, settings: Settings) -> str | None:
+    if method == KOTBOT and not settings.kotbot_auto_enabled:
+        return "Автоматическое создание кабинета через kotbot пока выключено"
     if method == AGENCY:
         if not settings.vk_agency_confirmed:
             return "Статус агентства в VK ещё не подтверждён"

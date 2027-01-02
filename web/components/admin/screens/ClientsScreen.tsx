@@ -46,6 +46,16 @@ export function ClientsScreen({ filter }: { filter: URLSearchParams }) {
   if (query) params.set("q", query);
   const [state, reload] = useAdminResource<Paged<ClientRow>>(`/clients?${params}`, { keep: true });
 
+  // Страницы с таким номером уже нет (клиентов стало меньше): показываем последнюю.
+  const lastPage =
+    state.status === "ready" && state.data.page === page && state.data.total > 0
+      ? state.data.pages
+      : page;
+  useEffect(() => {
+    if (page > lastPage)
+      location.replace(routeHash.clients({ status: statusParam(status), page: lastPage }));
+  }, [page, lastPage, status]);
+
   return (
     <>
       <div className="adm-toolbar">

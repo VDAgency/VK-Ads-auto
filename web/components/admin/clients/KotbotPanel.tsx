@@ -10,6 +10,7 @@ import {
   reasonText,
   type ClientDetail,
   type Connection,
+  type ConnectionRequest,
   type KotbotAction,
   type KotbotCandidate,
 } from "@/lib/adminApi";
@@ -30,6 +31,39 @@ const OUTCOME: Record<string, string> = {
   cancelled: "Запрос снят.",
   unchanged: "Ждём дальше, в чат ничего не отправляли.",
 };
+
+/** Итог действия для человека; `Error` — не получилось, показываем как отказ. */
+function outcomeText(step: Step, before: ConnectionRequest | null, result: KotbotAction) {
+  const { outcome } = result;
+  const reminding = step === "repeat" && before?.status === "sent";
+  if (outcome === "in_progress") {
+    throw new Error(
+      result.connection.request?.status === "creating"
+        ? "Этот рекламный кабинет уже создаётся, второй раз не запускаем. Подождите пару минут."
+        : "Ничего не начато: сейчас создаются другие рекламные кабинеты. Нажмите ещё раз через минуту.",
+    );
+  }
+  if (outcome === "failed") {
+    throw new Error(
+      reasonText(result.connection.request?.last_error) ?? "Не получилось. Попробуйте ещё раз.",
+    );
+  }
+  if (outcome === "copy_text" && reminding) {
+    throw new Error(
+      "Напомнить автоматически не получилось. Текст напоминания пришёл вам от бота в Telegram, отправьте его в чат kotbot сами.",
+    );
+  }
+  if (outcome === "copy_text" && before?.status === "draft") {
+    throw new Error("Снова не получилось отправить автоматически. Отправьте текст сами.");
+  }
+  if (outcome === "queued" && reminding) {
+    return "Сразу отправить не получилось. Попробуйте ещё раз через пару минут.";
+  }
+  if (outcome === "sent" && reminding) {
+    return "Напомнили в чате. Когда ключи придут, подключим сами.";
+  }
+  return OUTCOME[outcome];
+}
 
 /** Автомат kotbot: создаёт рекламный кабинет, просит ключи и ждёт их. */
 export function KotbotPanel({
@@ -52,7 +86,12 @@ export function KotbotPanel({
 
   const creating = request?.status === "creating";
   const failed = request?.status === "create_failed";
-  const waiting = connection.state === "waiting_keys" && request != null;
+  // Написать в чат автоматически не вышло: просьбу отправляет специалист.
+  const draft = request?.status === "draft";
+  const waiting = connection.state === "waiting_keys" && request != null && !draft;
+  // Автомат выключили после начала: создавать и писать в чат он уже не может.
+  const enabled = connection.methods.find((item) => item.method === "kotbot")?.available ?? true;
+  const auto = enabled && request?.cabinet_title != null;
   const missing = [
     client.full_name ? null : "имя или название",
     client.tax_id ? null : "ИНН",
@@ -69,17 +108,10 @@ export function KotbotPanel({
           `/clients/${client.id}/connection/kotbot/${step}`,
           long ? choice : undefined,
         );
-        setCandidates(result.candidates);
+        // Занято: вопрос о похожем кабинете остаётся без ответа, убирать его нельзя.
+        if (result.outcome !== "in_progress") setCandidates(result.candidates);
         onConnection(result.connection);
-        if (result.outcome === "failed") {
-          throw new Error(
-            reasonText(result.connection.request?.last_error) ??
-              "Не получилось. Попробуйте ещё раз.",
-          );
-        }
-        return step === "repeat" && waiting && result.outcome === "sent"
-          ? "Напомнили в чате. Когда ключи придут, подключим сами."
-          : OUTCOME[result.outcome];
+        return outcomeText(step, request, result);
       },
       (error) => {
         if (error instanceof ApiError) {
@@ -133,7 +165,9 @@ export function KotbotPanel({
             disabled={busy}
             onClick={() => {
               // Накопленный список: иначе на второй раз ядро предложит уже отвергнутых.
-              const refs = [...rejected, ...candidates.map((item) => item.external_ref)];
+              const refs = [
+                ...new Set([...rejected, ...candidates.map((item) => item.external_ref)]),
+              ];
               setRejected(refs);
               act(lastStep, { reject_refs: refs });
             }}
@@ -190,16 +224,30 @@ export function KotbotPanel({
               подключения.
             </p>
           ) : null}
-          {request.channel === "manual" && request.message_text ? (
-            <div className="adm-warn">
-              <p>
-                <strong>Отправьте просьбу сами.</strong> Написать в чат kotbot автоматически не
-                получилось.
-              </p>
-              <CopyText label="Текст для чата kotbot" text={request.message_text} />
-            </div>
+          {request.channel === "manual" ? (
+            <p className="note">
+              Если kotbot ответил, а рекламный кабинет не подключился, введите ключи сами.
+            </p>
           ) : null}
         </>
+      ) : null}
+
+      {draft ? (
+        <div className="adm-warn">
+          <p>
+            <strong>Просьба о ключах ещё не отправлена.</strong> Написать в чат kotbot автоматически
+            не получилось. Отправьте этот текст сами и отметьте здесь, тогда начнём ждать ответа.
+          </p>
+          {request.message_text ? (
+            <CopyText label="Текст для чата kotbot" text={request.message_text} />
+          ) : null}
+        </div>
+      ) : null}
+
+      {!enabled && (failed || draft) ? (
+        <p className="adm-hint">
+          Автоматическая работа с kotbot сейчас выключена. Можно выбрать другой способ ниже.
+        </p>
       ) : null}
 
       {busy && longWait ? <LongWait /> : null}
@@ -217,7 +265,7 @@ export function KotbotPanel({
             {busy ? "Создаём…" : "Создать рекламный кабинет"}
           </button>
         ) : null}
-        {failed ? (
+        {failed && auto ? (
           <button
             className="btn btn--primary"
             type="button"
@@ -227,6 +275,30 @@ export function KotbotPanel({
             {busy ? "Пробуем…" : "Попробовать ещё раз"}
           </button>
         ) : null}
+        {draft ? (
+          <>
+            <button
+              className="btn btn--primary"
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setLongWait(false);
+                void run(async () => {
+                  await adminSend("POST", `/key-requests/${request.id}/sent`);
+                  onReload();
+                  return "Отметили. Теперь ждём ключи.";
+                });
+              }}
+            >
+              Я отправил(а)
+            </button>
+            {auto ? (
+              <button className="btn" type="button" disabled={busy} onClick={() => act("repeat")}>
+                Попробовать автоматически
+              </button>
+            ) : null}
+          </>
+        ) : null}
         {waiting ? (
           <>
             {request.warned_at ? (
@@ -234,20 +306,22 @@ export function KotbotPanel({
                 Ждать
               </button>
             ) : null}
-            {!request.repeated_at ? (
+            {auto && request.channel === "vk_personal" && !request.repeated_at ? (
               <button className="btn" type="button" disabled={busy} onClick={() => act("repeat")}>
                 Напомнить в чате
               </button>
             ) : null}
-            <button
-              className="btn"
-              type="button"
-              aria-expanded={showKeys}
-              onClick={() => setShowKeys((open) => !open)}
-            >
-              Ключи уже у меня
-            </button>
           </>
+        ) : null}
+        {waiting || draft ? (
+          <button
+            className="btn"
+            type="button"
+            aria-expanded={showKeys}
+            onClick={() => setShowKeys((open) => !open)}
+          >
+            Ключи уже у меня
+          </button>
         ) : null}
         {request && !creating ? (
           <button
@@ -261,7 +335,7 @@ export function KotbotPanel({
         ) : null}
       </div>
 
-      {waiting && showKeys ? (
+      {(waiting || draft) && showKeys ? (
         <KeysForm
           clientId={client.id}
           clientName={client.display_name}
