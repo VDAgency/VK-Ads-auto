@@ -12,13 +12,10 @@ from typing import Annotated, Literal
 
 from config.settings import get_settings
 from db.repositories import (
-    count_briefs_by_client,
     count_campaigns,
     count_clients,
-    get_client,
     list_ad_accounts,
     list_campaigns,
-    list_client_briefs,
     list_clients,
     revoke_client_sessions,
 )
@@ -31,7 +28,6 @@ from services.ad_accounts import (
     NoAdAccountError,
     TokenUnavailableError,
 )
-from services.bank_details import get_client_bank_details
 from services.brief_list import BriefListItem
 from services.brief_list import list_all as list_all_briefs
 from services.brief_parser import BriefValidationError, BriefVariant
@@ -66,7 +62,6 @@ from core.api.v1.briefs import (
     hashtag_http_error,
     to_card_out,
 )
-from core.api.v1.cabinet import BankDetailsOut, bank_details_out
 
 # Все эндпоинты требуют admin-сессию.
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin)])
@@ -79,37 +74,6 @@ class OverviewOut(BaseModel):
     pending: int
     recent: int
     campaigns: int
-
-
-class ClientRow(BaseModel):
-    id: int
-    full_name: str | None
-    email: str | None
-    phone: str | None
-    telegram: str | None
-    brief_count: int
-
-
-class ClientsOut(BaseModel):
-    items: list[ClientRow]
-
-
-class ClientBrief(BaseModel):
-    id: int
-    variant: str
-    status: str
-
-
-class ClientDetailOut(BaseModel):
-    id: int
-    full_name: str | None
-    email: str | None
-    phone: str | None
-    telegram: str | None
-    briefs: list[ClientBrief]
-    # Реквизиты клиента (spec 2026-09-19 §E) — только на чтение, заполняет сам
-    # клиент в своём кабинете. `None` — ещё не заполнены.
-    bank_details: BankDetailsOut | None
 
 
 class AdminBriefItem(BaseModel):
@@ -215,48 +179,6 @@ async def overview(session: Annotated[AsyncSession, Depends(get_session)]) -> Ov
         pending=len(pending),
         recent=len(recent),
         campaigns=await count_campaigns(session, DEFAULT_ACCOUNT_ID),
-    )
-
-
-@router.get("/clients")
-async def clients(session: Annotated[AsyncSession, Depends(get_session)]) -> ClientsOut:
-    """Список клиентов оператора с числом их брифов."""
-    rows = await list_clients(session, DEFAULT_ACCOUNT_ID)
-    counts = await count_briefs_by_client(session, DEFAULT_ACCOUNT_ID)
-    return ClientsOut(
-        items=[
-            ClientRow(
-                id=c.id,
-                full_name=c.full_name,
-                email=c.email,
-                phone=c.phone,
-                telegram=c.telegram,
-                brief_count=counts.get(c.id, 0),
-            )
-            for c in rows
-        ]
-    )
-
-
-@router.get("/clients/{client_id}")
-async def client_detail(
-    client_id: int,
-    session: Annotated[AsyncSession, Depends(get_session)],
-) -> ClientDetailOut:
-    """Клиент + его брифы (статусы)."""
-    client = await get_client(session, DEFAULT_ACCOUNT_ID, client_id)
-    if client is None:
-        raise HTTPException(status_code=404, detail="client_not_found")
-    briefs = await list_client_briefs(session, DEFAULT_ACCOUNT_ID, client_id)
-    bank_details = await get_client_bank_details(session, DEFAULT_ACCOUNT_ID, client_id)
-    return ClientDetailOut(
-        id=client.id,
-        full_name=client.full_name,
-        email=client.email,
-        phone=client.phone,
-        telegram=client.telegram,
-        briefs=[ClientBrief(id=b.id, variant=b.variant, status=b.status) for b in briefs],
-        bank_details=bank_details_out(bank_details) if bank_details is not None else None,
     )
 
 

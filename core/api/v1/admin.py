@@ -17,6 +17,7 @@ from typing import Annotated
 
 from config.settings import get_settings
 from db.repositories import (
+    find_operator_by_telegram_id,
     get_operator_sessions_valid_from,
     get_or_create_operator,
     revoke_operator_sessions,
@@ -64,6 +65,7 @@ class OkResponse(BaseModel):
 
 class AdminMe(BaseModel):
     operator_id: int
+    tours_seen: list[str] = []
 
 
 def _set_admin_cookie(response: Response, operator_id: int) -> None:
@@ -195,9 +197,15 @@ async def logout_all(
 
 
 @router.get("/me")
-async def me(operator_id: Annotated[int, Depends(require_admin)]) -> AdminMe:
-    """Проверка сессии: вернуть operator_id (для дашборда)."""
-    return AdminMe(operator_id=operator_id)
+async def me(
+    operator_id: Annotated[int, Depends(require_admin)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> AdminMe:
+    """Проверка сессии: operator_id и просмотренные наборы подсказок."""
+    operator = await find_operator_by_telegram_id(session, DEFAULT_ACCOUNT_ID, operator_id)
+    return AdminMe(
+        operator_id=operator_id, tours_seen=operator.tours_seen if operator is not None else []
+    )
 
 
 @router.post("/password")

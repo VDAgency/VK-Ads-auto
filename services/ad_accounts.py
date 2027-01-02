@@ -20,6 +20,7 @@ from datetime import UTC, datetime, timedelta
 from typing import TypeVar
 
 from config.settings import Settings, get_settings
+from db.key_requests import cancel_client_requests
 from db.models import AdAccount
 from db.repositories import (
     archive_ad_account,
@@ -283,6 +284,8 @@ async def add_account(
         health=HEALTH_HEALTHY,
         balance_rub=await fetch_balance(token),
     )
+    if client_id is not None:
+        await cancel_client_requests(session, account_id, client_id)
     logger.info(
         "ad account added: id=%s external_id=%s kind=%s client_id=%s",
         row.id,
@@ -314,6 +317,7 @@ async def connect_account(
     пары — сохранённую ранее пару не стираем: ею токен и будет обновляться.
 
     `identity` — ответ VK по этому же токену; вызывающий уже сверил его с запросом.
+    Незакрытые запросы ключей клиента снимаются (У8); свой вызывающий закрывает сам.
     """
     cfg = settings or get_settings()
     box = _box(cfg)
@@ -375,6 +379,7 @@ async def connect_account(
         await set_ad_account_health(
             session, account_id, row.id, HEALTH_HEALTHY, balance_rub=balance
         )
+    await cancel_client_requests(session, account_id, client_id)
     logger.info("ad account connected: id=%s client_id=%s", row.id, client_id)
     return _view(row, client_name=client_name)
 
@@ -469,6 +474,8 @@ async def set_account_client(
     row = await set_ad_account_client(session, account_id, ad_account_id, client_id)
     if row is None:
         raise AccountNotFoundError(str(ad_account_id))
+    if client_id is not None and row.status == "active" and row.health != HEALTH_UNAUTHORIZED:
+        await cancel_client_requests(session, account_id, client_id)
     logger.info("ad account client binding changed: id=%s client_id=%s", ad_account_id, client_id)
     return await _view_with_client(session, account_id, row)
 

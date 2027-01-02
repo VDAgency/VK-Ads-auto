@@ -12,13 +12,11 @@
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Annotated
 
 from config.settings import get_settings
 from db.models import Client, ClientBankDetails
 from db.repositories import (
-    find_client_by_contacts,
     find_client_by_email,
     get_client,
     list_client_briefs,
@@ -28,7 +26,7 @@ from db.repositories import (
 from db.session import get_session
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Query, Response
 from pydantic import BaseModel
-from services.auth_magiclink import generate_token, verify_token
+from services.auth_magiclink import verify_token
 from services.bank_details import (
     BankDetailsInput,
     BankDetailsValidationError,
@@ -36,11 +34,18 @@ from services.bank_details import (
     latest_brief_bank_hint,
     save_client_bank_details,
 )
-from services.cabinet_email import send_login_link
+from services.client_access import (
+    CLOSED_MESSAGE,
+    can_log_in,
+    confirm_email_by_link,
+    link_opens,
+    send_client_login_link,
+)
 from services.client_report import brief_stages, build_client_report
 from services.password import hash_password, verify_password
 from services.referral import generate_ref_code
 from services.session_token import DEFAULT_TTL_SECONDS, generate_session, verify_session
+from services.tours import InvalidTourKeyError, mark_tour_seen
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.api.rate_limit import cabinet_auth_rate_limit
@@ -50,15 +55,13 @@ router = APIRouter(prefix="/cabinet", tags=["cabinet"])
 DEFAULT_ACCOUNT_ID = 1
 _SESSION_COOKIE = "cabinet_session"
 _MIN_PASSWORD_LEN = 8
-_LOGIN_LINK_TTL = 24 * 3600  # ссылка входа/сброса — сутки
 
 
 class LinkRequest(BaseModel):
-    """Запрос ссылки для входа по контакту клиента."""
+    """Запрос ссылки для входа. Ищем только по почте (У13): телефон и Telegram в
+    карточке мог указать кто угодно."""
 
     email: str | None = None
-    phone: str | None = None
-    telegram: str | None = None
 
 
 class LinkResponse(BaseModel):
@@ -114,6 +117,8 @@ class CabinetView(BaseModel):
     briefs: list[BriefStatus]
     referral_url: str
     report: ClientReportView
+    email_confirmed: bool = False
+    tours_seen: list[str] = []
 
 
 class BankDetailsIn(BaseModel):
@@ -156,47 +161,47 @@ def bank_details_out(row: ClientBankDetails) -> BankDetailsOut:
     )
 
 
-def _identify(
-    secret: str, session_cookie: str | None, token: str | None, *, valid_from: datetime | None
-) -> int | None:
-    """Определить клиента по session-cookie или magic-ссылке.
-
-    `valid_from` прокидывается в обе проверки: отзыв доступа обязан гасить и сессию,
-    и ссылку. Гасить только сессию — значит не отзывать ничего: утёкшая ссылка
-    продолжила бы пускать в кабинет.
-    """
-    if session_cookie:
-        client_id = verify_session(session_cookie, secret, valid_from=valid_from)
-        if client_id is not None:
-            return client_id
-    if token:
-        return verify_token(token, secret, valid_from=valid_from)
-    return None
-
-
 async def _authenticated_client(
     session: AsyncSession,
     secret: str,
     session_cookie: str | None,
     token: str | None,
 ) -> Client:
-    """Определить клиента по cookie/токену с учётом границы отзыва. 401/404 при неудаче.
+    """Клиент по cookie, а если она не годится, по magic-ссылке. 401/403/404 при неудаче.
 
-    Общий двухфазный приём для всех эндпоинтов кабинета (см. `_identify`): сначала
-    без границы отзыва — только чтобы узнать client_id и прочитать его
-    `sessions_valid_from`, затем — уже с границей, чтобы решить, пускать ли.
+    Каждый пропуск проверяется целиком сам по себе: кто это и не отозван ли доступ
+    именно у него. Границу отзыва неоткуда взять, пока не известен client_id, поэтому
+    проверка двойная. Смешивать пропуска нельзя: отозванная cookie одного клиента
+    вместе с рабочей ссылкой другого открывала чужой кабинет.
     """
-    client_id = _identify(secret, session_cookie, token, valid_from=None)
-    if client_id is None:
-        raise HTTPException(status_code=401, detail="Ссылка недействительна или истекла")
-    client = await get_client(session, DEFAULT_ACCOUNT_ID, client_id)
-    if client is None:
-        raise HTTPException(status_code=404, detail="Клиент не найден")
-    if client.sessions_valid_from is not None:
-        confirmed = _identify(secret, session_cookie, token, valid_from=client.sessions_valid_from)
-        if confirmed is None:
-            raise HTTPException(status_code=401, detail="Доступ отозван")
-    return client
+    error = HTTPException(status_code=401, detail="Ссылка недействительна или истекла")
+    for credential, verify in ((session_cookie, verify_session), (token, verify_token)):
+        client_id = verify(credential, secret) if credential else None
+        if credential is None or client_id is None:
+            continue
+        client = await get_client(session, DEFAULT_ACCOUNT_ID, client_id)
+        by_session = verify is verify_session
+        if client is None:
+            error = HTTPException(status_code=404, detail="Клиент не найден")
+        elif not can_log_in(client):
+            error = HTTPException(status_code=403, detail=CLOSED_MESSAGE)
+        elif (
+            verify_session(credential, secret, valid_from=client.sessions_valid_from) == client_id
+            if by_session
+            else link_opens(client, credential, secret)
+        ):
+            await confirm_email_by_link(session, client, token, has_session=by_session)
+            return client
+        else:
+            error = HTTPException(status_code=401, detail="Доступ отозван")
+    raise error
+
+
+def _ensure_open(client: Client) -> None:
+    """Архивному клиенту вход закрыт (У11). Звать только после проверки ссылки, сессии
+    или пароля: постороннему незачем знать, что такой клиент есть."""
+    if not can_log_in(client):
+        raise HTTPException(status_code=403, detail=CLOSED_MESSAGE)
 
 
 def _set_session_cookie(response: Response, client_id: int) -> None:
@@ -222,7 +227,7 @@ async def set_password(
 ) -> OkResponse:
     """Установить пароль по magic-link токену (первый вход / сброс) и войти в кабинет.
 
-    Токен проверяется дважды — тот же приём, что в `view_cabinet`/`_identify`.
+    Токен проверяется дважды — тот же приём, что в `_authenticated_client`.
     Первый раз БЕЗ границы отзыва: запрос приходит по той самой ссылке, которую
     отзыв мог погасить, и границу неоткуда взять, пока не известен client_id, —
     подняв её раньше этой проверки, мы бы отвергли собственный запрос (spec §6.3).
@@ -243,10 +248,10 @@ async def set_password(
     existing = await get_client(session, DEFAULT_ACCOUNT_ID, client_id)
     if existing is None:
         raise HTTPException(status_code=404, detail="Клиент не найден")
-    if existing.sessions_valid_from is not None:
-        confirmed = verify_token(data.token, secret, valid_from=existing.sessions_valid_from)
-        if confirmed is None:
-            raise HTTPException(status_code=401, detail="Доступ отозван")
+    _ensure_open(existing)
+    if not link_opens(existing, data.token, secret):
+        raise HTTPException(status_code=401, detail="Доступ отозван")
+    await confirm_email_by_link(session, existing, data.token, has_session=False)
     client = await set_client_password(
         session, DEFAULT_ACCOUNT_ID, client_id, hash_password(data.password)
     )
@@ -271,6 +276,7 @@ async def login(
         raise HTTPException(status_code=401, detail="Неверный email или пароль")
     if not verify_password(data.password, client.password_hash):
         raise HTTPException(status_code=401, detail="Неверный email или пароль")
+    _ensure_open(client)
     _set_session_cookie(response, client.id)
     return OkResponse()
 
@@ -292,16 +298,10 @@ async def request_link(
     Если клиент найден и у него есть email — отправляем письмо со ссылкой (support@).
     Ошибка отправки не влияет на ответ (best-effort), чтобы не раскрыть наличие клиента.
     """
-    client = await find_client_by_contacts(
-        session, DEFAULT_ACCOUNT_ID, data.email, data.phone, data.telegram
-    )
-    if client is not None and client.email:
-        settings = get_settings()
-        token = generate_token(
-            client.id, settings.secret_key.get_secret_value(), ttl_seconds=_LOGIN_LINK_TTL
-        )
-        magic_link = f"{settings.public_base_url}/cabinet.html?token={token}"
-        await send_login_link(client.email, magic_link)
+    if data.email and data.email.strip():
+        client = await find_client_by_email(session, DEFAULT_ACCOUNT_ID, data.email)
+        if client is not None:
+            await send_client_login_link(session, DEFAULT_ACCOUNT_ID, client)
     return LinkResponse()
 
 
@@ -355,7 +355,33 @@ async def view_cabinet(
                 for row in report.campaigns
             ]
         ),
+        email_confirmed=client.email_confirmed_at is not None,
+        tours_seen=client.tours_seen,
     )
+
+
+class ToursOut(BaseModel):
+    """Какие наборы подсказок пользователь уже видел."""
+
+    tours_seen: list[str]
+
+
+@router.post("/tours/{key}")
+async def mark_client_tour(
+    key: str,
+    session: Annotated[AsyncSession, Depends(get_session)],
+    session_cookie: Annotated[str | None, Cookie(alias=_SESSION_COOKIE)] = None,
+    token: Annotated[str | None, Query()] = None,
+) -> ToursOut:
+    """Отметить набор подсказок личного кабинета просмотренным."""
+    secret = get_settings().secret_key.get_secret_value()
+    client = await _authenticated_client(session, secret, session_cookie, token)
+    try:
+        seen = await mark_tour_seen(session, client, key)
+    except InvalidTourKeyError as exc:
+        raise HTTPException(status_code=422, detail="invalid_tour_key") from exc
+    await session.commit()
+    return ToursOut(tours_seen=seen)
 
 
 @router.get("/bank-details")

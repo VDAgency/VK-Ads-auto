@@ -17,7 +17,7 @@ Senler проведён 2026-08-24, `verified=True`), все остальные 
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import Enum
 
@@ -99,10 +99,14 @@ class OrgType(Enum):
 
 
 class BriefValidationError(Exception):
-    """Бриф не содержит обязательных полей. `missing` — список их id."""
+    """Бриф заполнен неверно. `missing` — id полей, которые надо исправить.
 
-    def __init__(self, missing: list[str]) -> None:
+    `too_long` — те из них, что заполнены, но не помещаются в карточку клиента.
+    """
+
+    def __init__(self, missing: list[str], *, too_long: Sequence[str] = ()) -> None:
         self.missing = missing
+        self.too_long = list(too_long)
         super().__init__(f"Brief is missing required fields: {', '.join(missing)}")
 
 

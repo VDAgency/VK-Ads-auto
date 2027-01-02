@@ -580,7 +580,7 @@ def test_disconnected_chat_forgets_the_token() -> None:
     async def scenario(session: AsyncSession) -> None:
         await _connect_chat(session)
         chat = await get_kotbot_chat(session, 1)
-        assert chat is not None and "community-token" not in chat.token_encrypted
+        assert chat is not None and "community-token" not in (chat.token_encrypted or "")
         await kr.disconnect_chat(session, 1)
         assert await kr.get_chat(session, 1) is None
 

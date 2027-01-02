@@ -58,6 +58,7 @@ async def create_invite(
     contact: Contact,
     base_url: str,
     router: DeliveryRouter,
+    client_id: int | None = None,
 ) -> InviteResult:
     """Создать инвайт и попытаться доставить ссылку на бриф.
 
@@ -65,6 +66,7 @@ async def create_invite(
     При `ok=False` предыдущий failed того же контакта помечается `superseded`.
     Коммит делает вызывающая сторона (роутер/сервис-обёртка) — здесь только flush
     через репозитории, чтобы транзакция была атомарной на уровне запроса.
+    `client_id` — приглашение уже известному клиенту: анкета придёт в его карточку.
     """
     operator = await get_or_create_operator(session, account_id, operator_telegram_id)
     token = secrets.token_urlsafe(_TOKEN_BYTES)
@@ -79,6 +81,7 @@ async def create_invite(
         contact_type=contact.type.value,
         contact_value=contact.value,
         channel=_channel_for(contact).value,
+        client_id=client_id,
     )
 
     result: DeliveryResult = await router.route(contact).send(contact, invite_text)

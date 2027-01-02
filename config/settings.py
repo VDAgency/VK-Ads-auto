@@ -80,6 +80,9 @@ class Settings(BaseSettings):
     # запускается (статус `prepared`): оператор сначала смотрит её глазами,
     # деньги не тратятся. Второй предохранитель поверх `vk_live_campaigns`.
     vk_campaign_autostart: bool = False
+    # Способ подключения «Разрешить» (согласие клиента на странице VK). Включать только
+    # после подтверждения схемы со стороны VK и живой проверки.
+    vk_oauth_code_enabled: bool = False
 
     # Каталог хранения загруженных креативов (persistent volume РФ-сервера).
     creatives_dir: str = "/data/creatives"
@@ -93,6 +96,9 @@ class Settings(BaseSettings):
     # Пустой BASE_URL = сервис не сконфигурирован; бот работает в мок-режиме.
     # Остальные KOTBOT_-переменные читает сам сервис (kotbot/config.py), не ядро.
     kotbot_base_url: str = ""
+    # Полный автомат kotbot: создание кабинета и запрос ключей с личной страницы.
+    # Выключен — способ kotbot работает полуавтоматом, как раньше.
+    kotbot_auto_enabled: bool = False
 
     # Ручной переключатель канала интеграции (`vk_api` | `kotbot`). Пусто — канал
     # выбирается по умолчанию с health-check и фолбэком (см. `ChannelRouter`).

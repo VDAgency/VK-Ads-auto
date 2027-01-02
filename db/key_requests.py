@@ -8,7 +8,7 @@ SQLite в тестах блокировку игнорирует.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,7 +20,14 @@ SENT = "sent"
 REVIEW = "review"
 DONE = "done"
 CANCELLED = "cancelled"
+# Автомат kotbot: рекламный кабинет ещё создаётся или создать его не вышло.
+CREATING = "creating"
+CREATE_FAILED = "create_failed"
 OPEN_STATUSES = (DRAFT, SENT, REVIEW)
+UNFINISHED_STATUSES = (*OPEN_STATUSES, CREATING, CREATE_FAILED)
+
+COMMUNITY_CHAT = "community"
+PERSONAL_CHAT = "personal"
 
 
 async def create_key_request(
@@ -76,6 +83,41 @@ async def list_open_key_requests(
     return list((await session.execute(stmt)).scalars().all())
 
 
+async def list_unfinished_client_requests(
+    session: AsyncSession, account_id: int, client_ids: Sequence[int], *, lock: bool = False
+) -> Sequence[KeyRequest]:
+    """Незакрытые запросы этих клиентов вместе с шагом создания кабинета, свежие первыми."""
+    stmt = (
+        select(KeyRequest)
+        .where(
+            KeyRequest.account_id == account_id,
+            KeyRequest.client_id.in_(client_ids),
+            KeyRequest.status.in_(UNFINISHED_STATUSES),
+        )
+        .order_by(KeyRequest.id.desc())
+    )
+    if lock:
+        stmt = stmt.with_for_update().execution_options(populate_existing=True)
+    return list((await session.execute(stmt)).scalars().all())
+
+
+def finish_key_request(row: KeyRequest, status: str) -> None:
+    """Закрыть запрос и стереть присланные ключи."""
+    row.status = status
+    row.credentials_encrypted = None
+    row.last_error = None
+    row.completed_at = datetime.now(UTC)
+
+
+async def cancel_client_requests(session: AsyncSession, account_id: int, client_id: int) -> int:
+    """Снять все незакрытые запросы клиента: смена способа, архив, подключение (У8)."""
+    rows = await list_unfinished_client_requests(session, account_id, [client_id], lock=True)
+    for row in rows:
+        finish_key_request(row, CANCELLED)
+    await session.flush()
+    return len(rows)
+
+
 async def list_completed_key_requests(
     session: AsyncSession, account_id: int, since: datetime
 ) -> Sequence[KeyRequest]:
@@ -93,9 +135,9 @@ async def list_completed_key_requests(
 
 
 async def get_kotbot_chat(
-    session: AsyncSession, account_id: int, *, lock: bool = False
+    session: AsyncSession, account_id: int, *, lock: bool = False, kind: str = COMMUNITY_CHAT
 ) -> KotbotChat | None:
-    stmt = select(KotbotChat).where(KotbotChat.account_id == account_id)
+    stmt = select(KotbotChat).where(KotbotChat.account_id == account_id, KotbotChat.kind == kind)
     if lock:
         stmt = stmt.with_for_update().execution_options(populate_existing=True)
     return (await session.execute(stmt)).scalar_one_or_none()
@@ -113,6 +155,7 @@ async def replace_kotbot_chat(
     await delete_kotbot_chat(session, account_id)
     row = KotbotChat(
         account_id=account_id,
+        kind=COMMUNITY_CHAT,
         token_encrypted=token_encrypted,
         community_id=community_id,
         community_name=community_name,
@@ -126,4 +169,8 @@ async def replace_kotbot_chat(
 
 async def delete_kotbot_chat(session: AsyncSession, account_id: int) -> None:
     """Забыть чат вместе с ключом сообщества."""
-    await session.execute(delete(KotbotChat).where(KotbotChat.account_id == account_id))
+    await session.execute(
+        delete(KotbotChat).where(
+            KotbotChat.account_id == account_id, KotbotChat.kind == COMMUNITY_CHAT
+        )
+    )

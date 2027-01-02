@@ -8,8 +8,6 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from config.settings import get_settings
-from db.repositories import get_client
 from db.session import get_session
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
@@ -19,11 +17,10 @@ from services.ad_accounts import (
     NoAdAccountError,
     TokenUnavailableError,
 )
-from services.auth_magiclink import generate_token
 from services.brief_parser import BriefValidationError, BriefVariant
 from services.brief_view import BriefCardView, apply_brief_edits, get_brief_card
 from services.briefs import InviteTokenError, intake_brief
-from services.cabinet_email import send_login_link
+from services.client_access import response_login_link
 from services.creative_intake import (
     CreativeError,
     intake_creative,
@@ -67,17 +64,14 @@ class BriefIn(BaseModel):
 class BriefOut(BaseModel):
     """Результат приёма брифа.
 
-    `cabinet_url` — авто-переброс в кабинет (magic-link), только для нового клиента.
+    `cabinet_url` — авто-переброс в кабинет (magic-link). `None` — ссылка на вход
+    отправлена письмом (`services/briefs.py::intake_brief`).
     """
 
     brief_id: int
     client_id: int
     status: str
     cabinet_url: str | None
-
-
-# Короткий TTL ссылки первого входа в кабинет (сутки) — не «неделя» дефолта magic-link.
-_CABINET_LINK_TTL = 24 * 3600
 
 
 class BriefClientOut(BaseModel):
@@ -238,6 +232,14 @@ def to_card_out(view: BriefCardView) -> BriefCardOut:
     )
 
 
+def brief_validation_error(exc: BriefValidationError) -> HTTPException:
+    """422 со списком полей: `missing` подсвечивает форма, `too_long` уточняет причину."""
+    detail = {"missing": exc.missing}
+    if exc.too_long:
+        detail["too_long"] = exc.too_long
+    return HTTPException(status_code=422, detail=detail)
+
+
 @router.post("", status_code=201, dependencies=[Depends(brief_rate_limit)])
 async def submit_brief(
     data: BriefIn,
@@ -245,7 +247,7 @@ async def submit_brief(
 ) -> BriefOut:
     """Принять бриф с веб-формы и сохранить в БД."""
     try:
-        brief, is_new_client = await intake_brief(
+        brief, link_allowed = await intake_brief(
             session,
             DEFAULT_ACCOUNT_ID,
             BriefVariant(data.variant),
@@ -255,29 +257,18 @@ async def submit_brief(
             token=data.token,
         )
     except BriefValidationError as exc:
-        raise HTTPException(status_code=422, detail={"missing": exc.missing}) from exc
+        raise brief_validation_error(exc) from exc
     except InviteTokenError as exc:
         # not_found → 404 (нет такого инвайта); inactive → 409 (уже принят/заменён).
         status_code = 404 if exc.code == "not_found" else 409
         raise HTTPException(status_code=status_code, detail=f"invite_{exc.code}") from exc
 
     assert brief.client_id is not None  # сервис всегда привязывает клиента
-    settings = get_settings()
-    token = generate_token(
-        brief.client_id, settings.secret_key.get_secret_value(), ttl_seconds=_CABINET_LINK_TTL
-    )
-    login_link = f"{settings.public_base_url}/cabinet.html?token={token}"
-    if not is_new_client:
-        # Форма публичная: чужой телефон в анкете не должен открывать чужой кабинет.
-        # Ссылка уходит владельцу на почту из карточки, в ответ не попадает.
-        client = await get_client(session, DEFAULT_ACCOUNT_ID, brief.client_id)
-        if client is not None and client.email:
-            await send_login_link(client.email, login_link)
     return BriefOut(
         brief_id=brief.id,
         client_id=brief.client_id,
         status=brief.status,
-        cabinet_url=login_link if is_new_client else None,
+        cabinet_url=response_login_link(brief.client_id) if link_allowed else None,
     )
 
 

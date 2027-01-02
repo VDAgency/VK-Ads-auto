@@ -65,10 +65,10 @@ class KeyRequestOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
-    brief_id: int
+    brief_id: int | None
     client_id: int
     client_name: str | None
-    cabinet_ref: str
+    cabinet_ref: str | None
     status: str
     channel: str
     message_text: str
