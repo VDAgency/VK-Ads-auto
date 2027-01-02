@@ -41,7 +41,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.contact import ContactParseError, ContactType, detect_contact
-from services.notifier import mask_pii, notify_operator
+from services.notifier import NotifyButton, mask_pii, notify_operator
 from services.password import DECOY_HASH, hash_password, verify_password
 
 _MIN_PASSWORD_LEN = 10
