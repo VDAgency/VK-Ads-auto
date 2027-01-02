@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import io
+import struct
+import zlib
 from collections import namedtuple
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
@@ -62,7 +64,7 @@ def root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
 def notices(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     sent: list[str] = []
 
-    async def notify(text: str) -> None:
+    async def notify(text: str, buttons: object = ()) -> None:
         sent.append(text)
 
     monkeypatch.setattr(materials, "notify_operator", notify)
@@ -148,7 +150,17 @@ def test_client_uploads_lists_opens_and_deletes_own_file(root: Path, notices: li
         assert file.content == body
         assert file.headers["content-type"] == "image/jpeg"
         assert file.headers["x-content-type-options"] == "nosniff"
-        assert file.headers["cache-control"].startswith("private")
+        assert file.headers["cache-control"] == "private, no-cache"
+        # Повтор сверяется с сервером: файл не едет заново, а после выхода не открывается.
+        known = {"If-None-Match": f'"other", W/{file.headers["etag"]}'}
+        same = await http.get("/api/v1/cabinet/materials/1/file", headers=known)
+        assert (same.status_code, same.content) == (304, b"")
+        assert same.headers["cache-control"] == "private, no-cache"
+        assert same.headers["etag"] == file.headers["etag"]
+        http.cookies.clear()
+        gone = await http.get("/api/v1/cabinet/materials/1/file", headers=known)
+        assert gone.status_code == 401
+        _login(http, 1)
         assert ".exe" not in file.headers["content-disposition"]
 
         assert (await http.delete("/api/v1/cabinet/materials/1")).json() == {"ok": True}
@@ -258,6 +270,132 @@ def test_small_photo_is_refused_with_reason(root: Path) -> None:
 
     asyncio.run(with_api(scenario))
     assert _files(root) == []
+
+
+def _png(side: int) -> bytes:
+    """PNG, у которого огромный размер записан только в заголовке."""
+    ihdr = b"IHDR" + struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0)
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + struct.pack(">I", 13)
+        + ihdr
+        + struct.pack(">I", zlib.crc32(ihdr))
+        + _photo(fmt="PNG")[33:]
+    )
+
+
+@pytest.mark.parametrize("side", [6400, 30000])
+def test_huge_picture_is_refused_before_decoding(
+    root: Path, monkeypatch: pytest.MonkeyPatch, side: int
+) -> None:
+    def decoded(*_: object, **__: object) -> None:
+        raise AssertionError("picture was decoded")
+
+    monkeypatch.setattr("PIL.ImageFile.ImageFile.load", decoded)
+
+    async def scenario(http: AsyncClient, maker: Maker) -> None:
+        await _seed(maker)
+        _login(http, 1)
+        response = await _post(http, _png(side))
+        assert response.status_code == 422, response.text
+        detail = response.json()["detail"]
+        assert detail["code"] == "invalid_photo" and "40 мегапикселей" in detail["issues"][0]
+
+    asyncio.run(with_api(scenario))
+    assert _files(root) == []
+
+
+@pytest.mark.parametrize("fmt", ["JPEG", "PNG"])
+def test_truncated_picture_is_refused(root: Path, fmt: str) -> None:
+    body = _photo(fmt=fmt)
+
+    async def scenario(http: AsyncClient, maker: Maker) -> None:
+        await _seed(maker)
+        _login(http, 1)
+        response = await _post(http, body[: len(body) // 2])
+        assert (response.status_code, response.json()["detail"]) == (415, "unsupported_type")
+
+    asyncio.run(with_api(scenario))
+    assert _files(root) == []
+
+
+def test_whole_upload_has_a_deadline(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Файл по байту: пауз нет, но и конца нет."""
+    monkeypatch.setattr(materials, "_UPLOAD_SECONDS", 0.3)
+
+    async def scenario() -> None:
+        async with database() as maker:
+            await _seed(maker)
+
+            async def drip() -> AsyncIterator[bytes]:
+                yield MP4
+                for _ in range(300):
+                    await asyncio.sleep(0.01)
+                    yield b"x"
+
+            async with maker() as session:
+                with pytest.raises(MaterialError, match="upload_interrupted"):
+                    await upload_material(session, 1, drip(), name="", client_id=1)
+            assert await _rows(maker) == 0
+
+    asyncio.run(scenario())
+    assert _files(root) == []
+
+
+def test_operator_hears_about_full_disk_once_an_hour(
+    notices: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _free(monkeypatch, 0)
+
+    async def scenario(http: AsyncClient, maker: Maker) -> None:
+        await _seed(maker)
+        for client_id in (1, 2, 1):
+            _login(http, client_id)
+            assert (await _post(http, MP4)).status_code == 507
+        assert len(notices) == 1 and "место" in notices[0]
+        monkeypatch.setattr(materials, "_NO_SPACE_WINDOW_SECONDS", 0)
+        assert (await _post(http, MP4)).status_code == 507
+        assert len(notices) == 2
+
+    asyncio.run(with_api(scenario))
+
+
+@pytest.mark.parametrize("big", [2**31, 2**63, 10**30])
+def test_numbers_beyond_the_column_are_refused(big: int) -> None:
+    """PostgreSQL на таком номере отвечает ошибкой, поэтому до базы он не доходит."""
+
+    async def scenario(http: AsyncClient, maker: Maker) -> None:
+        await _seed(maker)
+        _login(http, 1)
+        mine = "/api/v1/cabinet/materials"
+        calls = [
+            ("POST", f"{mine}?brief_id={big}"),
+            ("GET", f"{mine}/{big}/file"),
+            ("DELETE", f"{mine}/{big}"),
+            ("GET", f"/api/v1/campaigns?client_id={big}"),
+            ("GET", f"/api/v1/admin/campaigns?client_id={big}"),
+        ]
+        for prefix in ("/api/v1", "/api/v1/admin"):
+            calls += [
+                ("GET", f"{prefix}/clients/{big}/progress"),
+                ("GET", f"{prefix}/clients/{big}/materials"),
+                ("POST", f"{prefix}/clients/{big}/materials"),
+                ("POST", f"{prefix}/clients/1/materials?brief_id={big}"),
+                ("GET", f"{prefix}/clients/{big}/materials/1/file"),
+                ("GET", f"{prefix}/clients/1/materials/{big}/file"),
+                ("DELETE", f"{prefix}/clients/1/materials/{big}"),
+            ]
+        for method, url in calls:
+            response = await http.request(method, url, content=MP4 if method == "POST" else None)
+            assert response.status_code == 422, (method, url, response.text)
+        for prefix in ("/api/v1", "/api/v1/admin"):
+            for brief_id, material_id in ((1, big), (big, 1)):
+                response = await http.post(
+                    f"{prefix}/briefs/{brief_id}/creative", json={"material_id": material_id}
+                )
+                assert response.status_code == 422, response.text
+
+    asyncio.run(with_api(scenario, admin=True))
 
 
 def test_limits(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:

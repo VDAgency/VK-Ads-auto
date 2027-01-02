@@ -30,6 +30,7 @@ from core.api.v1.admin_data import (
     CampaignStatus,
     campaigns_response,
 )
+from core.api.v1.briefs import Id
 
 router = APIRouter(prefix="/campaigns", tags=["campaigns"])
 
@@ -134,7 +135,7 @@ async def stop_campaign_response(session: AsyncSession, campaign_id: int) -> Cam
 @router.get("")
 async def campaigns(
     session: Annotated[AsyncSession, Depends(get_session)],
-    client_id: int | None = None,
+    client_id: Id | None = None,
     status: Annotated[list[CampaignStatus] | None, Query()] = None,
     page: Annotated[int, Query(ge=1, le=100_000)] = 1,
     per_page: Annotated[int, Query(ge=1, le=100)] = CAMPAIGNS_PER_PAGE,

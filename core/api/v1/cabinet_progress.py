@@ -22,7 +22,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.api.rate_limit import brief_rate_limit
 from core.api.v1.admin import require_admin
-from core.api.v1.briefs import BriefOut, brief_validation_error
+from core.api.v1.briefs import BriefOut, Id, brief_validation_error
 from core.api.v1.cabinet import _SESSION_COOKIE, _authenticated_client
 from core.api.v1.clients import ClientBriefIn, raise_client_error
 
@@ -122,7 +122,7 @@ async def cabinet_submit_brief(
 
 @admin_router.get("/clients/{client_id}/progress")
 @internal_router.get("/clients/{client_id}/progress")
-async def client_progress(client_id: int, session: Session) -> ProgressOut:
+async def client_progress(client_id: Id, session: Session) -> ProgressOut:
     """То же, что видит клиент, для карточки оператора."""
     client = await get_client(session, DEFAULT_ACCOUNT_ID, client_id)
     if client is None:

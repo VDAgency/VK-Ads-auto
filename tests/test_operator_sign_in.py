@@ -31,7 +31,7 @@ _OTHER_OPERATOR = 556
 def notices() -> Iterator[list[str]]:
     sent: list[str] = []
 
-    async def sender(text: str) -> None:
+    async def sender(text: str, buttons: object = ()) -> None:
         sent.append(text)
 
     register_operator_notifier(sender)

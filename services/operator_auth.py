@@ -41,7 +41,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.contact import ContactParseError, ContactType, detect_contact
-from services.notifier import mask_pii, notify_operator
+from services.notifier import NotifyButton, mask_pii, notify_operator
 from services.password import DECOY_HASH, hash_password, verify_password
 
 _MIN_PASSWORD_LEN = 10
@@ -280,7 +280,8 @@ async def notify_password_changed(operator: Operator) -> None:
     await notify_operator(
         f"🔐 Задан новый пароль для входа в панель управления ({_who(operator)}). "
         "Прежние входы завершены.\n\n"
-        "Если это были не вы, задайте другой пароль командой /set_password."
+        "Если это были не вы, задайте другой пароль командой /set_password.",
+        [NotifyButton("🔐 Задать новый пароль", "set_password")],
     )
 
 
@@ -289,5 +290,6 @@ async def notify_email_changed(operator: Operator) -> None:
     await notify_operator(
         f"📧 Почта для входа в панель управления изменена ({_who(operator)}): "
         f"{mask_pii(operator.email or '')}.\n\n"
-        "Если это были не вы, задайте новый пароль командой /set_password и верните свою почту."
+        "Если это были не вы, задайте новый пароль командой /set_password и верните свою почту.",
+        [NotifyButton("🔐 Задать новый пароль", "set_password")],
     )

@@ -10,7 +10,7 @@ from typing import Annotated, Literal, Self
 
 from db.session import get_session
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, Field, model_validator
 from services.ad_accounts import (
     AccountNotFoundError,
     AmbiguousAdAccountError,
@@ -47,6 +47,9 @@ router = APIRouter(prefix="/briefs", tags=["briefs"])
 
 # Единственный тенант на текущем этапе (швы мульти-тенанта заложены, см. PROJECT.md §6).
 DEFAULT_ACCOUNT_ID = 1
+
+# Номер строки: больше столбец INTEGER не вмещает, и PostgreSQL ответил бы ошибкой.
+Id = Annotated[int, Field(ge=1, le=2**31 - 1)]
 
 
 class BriefIn(BaseModel):
@@ -172,7 +175,7 @@ class CreativeIn(BaseModel):
 
     media_b64: str | None = None
     media_type: Literal["photo", "video"] | None = None
-    material_id: int | None = None
+    material_id: Id | None = None
     width: int = 0
     height: int = 0
     title: str = ""
@@ -394,7 +397,7 @@ async def launch_brief(
 
 @router.post("/{brief_id}/creative", status_code=201)
 async def upload_creative(
-    brief_id: int,
+    brief_id: Id,
     data: CreativeIn,
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> CreativeLaunchOut:

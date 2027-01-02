@@ -11,7 +11,7 @@ from typing import Annotated, NoReturn
 
 from db.session import get_session
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, ConfigDict
 from services import materials as service
 from services.materials import MaterialError
@@ -20,6 +20,7 @@ from starlette.requests import ClientDisconnect
 
 from core.api.rate_limit import materials_rate_limit
 from core.api.v1.admin import OkResponse, require_admin
+from core.api.v1.briefs import Id
 from core.api.v1.cabinet_progress import CurrentClient
 
 DEFAULT_ACCOUNT_ID = 1
@@ -105,7 +106,7 @@ async def _upload(
     return MaterialOut.model_validate(view)
 
 
-async def _list(session: AsyncSession, client_id: int) -> MaterialsOut:
+async def _list(session: AsyncSession, client_id: Id) -> MaterialsOut:
     try:
         result = await service.get_materials(session, DEFAULT_ACCOUNT_ID, client_id)
     except MaterialError as exc:
@@ -113,29 +114,40 @@ async def _list(session: AsyncSession, client_id: int) -> MaterialsOut:
     return MaterialsOut.model_validate(result)
 
 
-async def _file(session: AsyncSession, client_id: int, material_id: int) -> FileResponse:
+async def _file(
+    request: Request, session: AsyncSession, client_id: Id, material_id: Id
+) -> Response:
+    """Файл или 304, если у браузера он уже есть. Доступ проверен до ответа в обоих случаях."""
     try:
         file = await service.get_material_file(session, DEFAULT_ACCOUNT_ID, client_id, material_id)
     except MaterialError as exc:
         _raise(exc)
     # Сессия живёт до конца ответа: не держим соединение с базой, пока качают видео.
     await session.commit()
-    return FileResponse(
+    # `no-cache`: перед каждым показом браузер спрашивает нас, поэтому после выхода или
+    # отзыва доступа файл из его кэша не откроется.
+    caching = {"Cache-Control": "private, no-cache", "Vary": "Cookie"}
+    response = FileResponse(
         file.path,
+        stat_result=file.stat,
         media_type=file.content_type,
         filename=file.download_name,
         content_disposition_type="inline",
         headers={
-            "Cache-Control": "private, max-age=300",
-            "Vary": "Cookie",
+            **caching,
             "X-Content-Type-Options": "nosniff",
             # Иначе GZipMiddleware сожмёт кусок видео, и перемотка сломается.
             "Content-Encoding": "identity",
         },
     )
+    etag = response.headers["etag"]
+    known = request.headers.get("if-none-match", "").split(",")
+    if etag in (tag.strip().removeprefix("W/") for tag in known):
+        return Response(status_code=304, headers={**caching, "ETag": etag})
+    return response
 
 
-async def _delete(session: AsyncSession, client_id: int, material_id: int) -> OkResponse:
+async def _delete(session: AsyncSession, client_id: Id, material_id: Id) -> OkResponse:
     try:
         await service.delete_material(session, DEFAULT_ACCOUNT_ID, client_id, material_id)
     except MaterialError as exc:
@@ -174,7 +186,7 @@ async def cabinet_upload_material(
     client: CurrentClient,
     session: Session,
     name: Name = "",
-    brief_id: int | None = None,
+    brief_id: Id | None = None,
 ) -> MaterialOut:
     """Загрузить файл. `brief_id` — своя анкета, к которой он относится."""
     return await _upload(request, session, name, client_id=client.id, brief_id=brief_id)
@@ -182,14 +194,14 @@ async def cabinet_upload_material(
 
 @cabinet_router.get("/{material_id}/file")
 async def cabinet_material_file(
-    material_id: int, client: CurrentClient, session: Session
-) -> FileResponse:
-    return await _file(session, client.id, material_id)
+    request: Request, material_id: Id, client: CurrentClient, session: Session
+) -> Response:
+    return await _file(request, session, client.id, material_id)
 
 
 @cabinet_router.delete("/{material_id}")
 async def cabinet_delete_material(
-    material_id: int, client: CurrentClient, session: Session
+    material_id: Id, client: CurrentClient, session: Session
 ) -> OkResponse:
     """Удалить свой материал, пока он не использован в рекламе."""
     return await _delete(session, client.id, material_id)
@@ -200,7 +212,7 @@ async def cabinet_delete_material(
 
 @admin_router.get("/clients/{client_id}/materials")
 @internal_router.get("/clients/{client_id}/materials")
-async def client_materials(client_id: int, session: Session) -> MaterialsOut:
+async def client_materials(client_id: Id, session: Session) -> MaterialsOut:
     return await _list(session, client_id)
 
 
@@ -212,11 +224,11 @@ async def client_materials(client_id: int, session: Session) -> MaterialsOut:
 )
 @internal_router.post("/clients/{client_id}/materials", status_code=201)
 async def upload_client_material(
-    client_id: int,
+    client_id: Id,
     request: Request,
     session: Session,
     name: Name = "",
-    brief_id: int | None = None,
+    brief_id: Id | None = None,
 ) -> MaterialOut:
     """Оператор добавляет файл клиента (например, присланный в переписке)."""
     return await _upload(
@@ -226,11 +238,13 @@ async def upload_client_material(
 
 @admin_router.get("/clients/{client_id}/materials/{material_id}/file")
 @internal_router.get("/clients/{client_id}/materials/{material_id}/file")
-async def client_material_file(client_id: int, material_id: int, session: Session) -> FileResponse:
-    return await _file(session, client_id, material_id)
+async def client_material_file(
+    request: Request, client_id: Id, material_id: Id, session: Session
+) -> Response:
+    return await _file(request, session, client_id, material_id)
 
 
 @admin_router.delete("/clients/{client_id}/materials/{material_id}")
 @internal_router.delete("/clients/{client_id}/materials/{material_id}")
-async def delete_client_material(client_id: int, material_id: int, session: Session) -> OkResponse:
+async def delete_client_material(client_id: Id, material_id: Id, session: Session) -> OkResponse:
     return await _delete(session, client_id, material_id)

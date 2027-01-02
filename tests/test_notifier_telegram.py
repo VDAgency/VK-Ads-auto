@@ -83,7 +83,7 @@ def test_token_never_appears_in_logs(caplog: pytest.LogCaptureFixture) -> None:
                     httpx.Response(500, text="oops"),
                 ]
             )
-            send = build_operator_sender(_TOKEN, [111, 222])
+            send = build_operator_sender(_TOKEN, [987654321, 987654322])
             with caplog.at_level(logging.WARNING):
                 await send("текст")
 
@@ -91,6 +91,7 @@ def test_token_never_appears_in_logs(caplog: pytest.LogCaptureFixture) -> None:
     warnings = [record for record in caplog.records if record.levelno == logging.WARNING]
     assert len(warnings) == 2  # оба сбоя залогированы...
     assert _TOKEN not in caplog.text  # ...но токен в лог не попал
+    assert "98765432" not in caplog.text  # и Telegram ID получателя тоже
 
 
 def test_register_is_noop_without_token() -> None:
