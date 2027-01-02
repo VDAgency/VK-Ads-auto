@@ -606,7 +606,7 @@ def test_cabinet_page_shell_has_header() -> None:
     client = TestClient(create_app())
     body = client.get("/cabinet.html").text
     assert "cab-header" in body
-    assert 'Ads<span class="cab-brand__dot">·</span>auto' in body
+    assert 'VK Ads <span class="cab-brand__dot">Auto</span>' in body
 
 
 def test_cabinet_page_shell_served() -> None:
