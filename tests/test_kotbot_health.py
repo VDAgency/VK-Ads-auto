@@ -54,37 +54,33 @@ def test_credentials_alone_do_not_make_healthy(tmp_path: Path) -> None:
     assert automation.health()["healthy"] is False
 
 
-def test_state_makes_strategy_healthy(tmp_path: Path) -> None:
+def test_only_vk_login_makes_campaign_channel_healthy(tmp_path: Path) -> None:
     key = _key()
-    StateStore(key, str(tmp_path)).save_raw("email", b"{}")
+    store = StateStore(key, str(tmp_path))
+    store.save_raw("email", b"{}")
     automation = _automation(tmp_path, key=key)
 
-    assert _strategies(automation)["email"]["has_state"] is True
+    # Почта открывает kotbot.ru, кампании ведутся в ads.vk.ru: канал ещё не готов.
+    assert automation.health()["healthy"] is False
+    assert automation.health()["site_authorized"] is True
+
+    store.save_raw("vk", b"{}")
     assert automation.health()["healthy"] is True
 
 
-def test_needs_reauth_disables_strategy(tmp_path: Path) -> None:
-    key = _key()
-    StateStore(key, str(tmp_path)).save_raw("email", b"{}")
-    automation = _automation(tmp_path, key=key)
-    automation.mark_reauth_needed("email")
-
-    flags = _strategies(automation)["email"]
-    assert flags["needs_reauth"] is True
-    # Единственная стратегия со state требует reauth → канал нездоров.
-    assert automation.health()["healthy"] is False
-
-
-def test_second_strategy_keeps_channel_healthy(tmp_path: Path) -> None:
+def test_needs_reauth_is_counted_per_site(tmp_path: Path) -> None:
     key = _key()
     store = StateStore(key, str(tmp_path))
     store.save_raw("email", b"{}")
     store.save_raw("vk", b"{}")
     automation = _automation(tmp_path, key=key)
-    automation.mark_reauth_needed("email")
 
-    # Протухла одна стратегия, вторая жива → healthy (фолбэк, spec §1).
-    assert automation.health()["healthy"] is True
+    automation.mark_reauth_needed("vk")
+    health = automation.health()
+    assert (health["healthy"], health["site_authorized"]) == (False, True)
+
+    automation.mark_reauth_needed("email")
+    assert automation.health()["site_authorized"] is False
 
 
 def test_unconfigured_service_health_is_calm_false(tmp_path: Path) -> None:
@@ -110,6 +106,7 @@ def test_health_endpoint_shape(tmp_path: Path) -> None:
     assert resp.status_code == 200
     assert resp.json() == {
         "healthy": True,
+        "site_authorized": False,
         "strategies": {
             "email": {"has_credentials": False, "has_state": False, "needs_reauth": False},
             "vk": {"has_credentials": True, "has_state": True, "needs_reauth": False},
