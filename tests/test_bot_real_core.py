@@ -312,7 +312,9 @@ def test_every_reachable_button_opens_a_living_screen(core: Any) -> None:
         technical = re.compile(r"[Бб]риф|[Юю]зер|[Тт]окен|[A-Z]+_[A-Z]+|None|/api/|(?<![/_])\bid\b")
         shown = {
             text[max(0, found.start() - 40) : found.end() + 20]
-            for text in {*env.chat.texts, *env.chat.labels}
+            for raw in {*env.chat.texts, *env.chat.labels}
+            # В случайном коде ссылки может встретиться что угодно.
+            for text in [re.sub(r"([?&]t=)[\w-]+", r"\1", raw)]
             for found in technical.finditer(text)
         }
         assert not shown
