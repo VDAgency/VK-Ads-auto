@@ -11,7 +11,8 @@ from typing import Any, Final
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, Message, WebAppInfo
+from config.settings import get_settings
 
 from bot import core_client, screen
 from bot.access import OperatorOnly
@@ -492,13 +493,24 @@ async def _save_field(event: Event, state: FSMContext) -> None:
 @router.callback_query(F.data.regexp(r"^go:cinv:\d+$"))
 async def choose_invite(callback: CallbackQuery) -> None:
     client_id = _arg(callback)
+    base = get_settings().public_base_url.rstrip("/")
     await screen.show(
         callback,
         "📨 Какую анкету отправить?\n\nСсылка уйдёт клиенту на контакт из карточки: сначала "
-        "в Telegram, если его нет, то на почту. Телефон бот сам не пишет, он подготовит текст.",
-        buttons(
-            ("Для частного лица", f"cl:inv:{client_id}:individual"),
-            ("Для бизнеса", f"cl:inv:{client_id}:community"),
+        "в Telegram, если его нет, то на почту. Телефон бот сам не пишет, он подготовит текст."
+        "\n\nКлиент рассказал всё на словах? Заполните анкету за него: откроется его карточка "
+        "на сайте прямо здесь.",
+        keyboard(
+            [
+                [button("Для частного лица", f"cl:inv:{client_id}:individual")],
+                [button("Для бизнеса", f"cl:inv:{client_id}:community")],
+                [
+                    InlineKeyboardButton(
+                        text="✍️ Заполнить за клиента",
+                        web_app=WebAppInfo(url=f"{base}/app?client={client_id}"),
+                    )
+                ],
+            ]
         ),
         here=f"go:cinv:{client_id}",
         back=f"go:client:{client_id}",

@@ -341,6 +341,9 @@ def test_full_day_from_new_client_to_stopped_ads(core: Any, caplog: Any) -> None
         await env.press(f"go:newad:{number}")
         assert "ещё нет анкеты" in env.text
         await env.press(f"go:cinv:{number}")
+        rows = env.chat.messages[env.screen_id]["markup"].inline_keyboard
+        apps = [b.web_app.url for row in rows for b in row if b.web_app]
+        assert apps == [f"https://site.test/app?client={number}"]  # заполнить за клиента
         await env.press(f"cl:inv:{number}:individual")
         async with env.maker() as session:
             session.add(
