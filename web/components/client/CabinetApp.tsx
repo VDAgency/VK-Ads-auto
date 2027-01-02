@@ -139,7 +139,7 @@ export function CabinetApp({ contactUrl }: { contactUrl: string | null }) {
       <header className="cab-header">
         <div className="cab-header__inner">
           <Link className="cab-brand" href="/">
-            Ads<span className="cab-brand__dot">·</span>auto
+            VK Ads <span className="cab-brand__dot">Auto</span>
           </Link>
           {contactUrl ? <ContactLink className="btn cab-contact" href={contactUrl} /> : null}
           {ready ? <TourButton tour="client-tour-button" /> : null}

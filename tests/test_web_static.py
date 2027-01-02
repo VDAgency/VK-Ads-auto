@@ -727,7 +727,7 @@ def test_brief_forms_mark_email_and_phone_required() -> None:
     client = TestClient(create_app())
     for form in _BRIEF_PAGES.values():
         body = client.get(form).text
-        assert "E-mail" in body
+        assert "Почта" in body
         assert "Телефон / WhatsApp" in body
         # Звёздочка обязательности — отдельный span, скрытый от скринридера
         # (обязательность ему сообщает атрибут required на самом поле).

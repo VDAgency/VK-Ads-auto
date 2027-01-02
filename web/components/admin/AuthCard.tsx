@@ -14,7 +14,7 @@ export function AuthCard({
     <main className="adm-auth">
       <div className="adm-auth__card">
         <p className="adm-auth__brand">
-          Ads<span className="adm-brand__dot">·</span>auto
+          VK Ads <span className="adm-brand__dot">Auto</span>
         </p>
         <h1 className="adm-auth__title">{title}</h1>
         <p className="adm-auth__sub">{sub}</p>

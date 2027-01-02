@@ -30,7 +30,7 @@ INDIVIDUAL_FIELDS: list[BriefField] = [
     BriefField("full_name", "Как обращаться"),
     BriefField("phone", "Телефон"),
     BriefField("telegram", "Telegram"),
-    BriefField("email", "Email"),
+    BriefField("email", "Почта"),
     BriefField("tax_id", "ИНН"),
     # Секция 2 — страница ВКонтакте.
     BriefField("object_url", "Ссылка на страницу VK"),
@@ -63,7 +63,7 @@ COMMUNITY_FIELDS: list[BriefField] = [
     BriefField("company", "Компания / проект"),
     BriefField("phone", "Телефон"),
     BriefField("telegram", "Telegram"),
-    BriefField("email", "Email"),
+    BriefField("email", "Почта"),
     BriefField("niche", "Ниша / сфера"),
     BriefField("org_type", "Форма организации"),
     BriefField("tax_id", "ИНН / ОГРН / ОГРНИП"),

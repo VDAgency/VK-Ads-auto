@@ -61,7 +61,7 @@ export function AdminShell({
         <div className="adm-header__inner">
           <span className="adm-brand">
             <span className="adm-brand__name">
-              Ads<span className="adm-brand__dot">·</span>auto
+              VK Ads <span className="adm-brand__dot">Auto</span>
             </span>
             <span className="adm-brand__role">панель управления</span>
           </span>
