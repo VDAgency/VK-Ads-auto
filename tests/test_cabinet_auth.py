@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from datetime import UTC, datetime, timedelta
 from typing import Any, TypeVar
 
 from config.settings import get_settings
@@ -14,6 +15,7 @@ from db.session import get_session
 from httpx import ASGITransport, AsyncClient
 from services.auth_magiclink import generate_token
 from services.password import hash_password
+from services.session_token import generate_session
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 from sqlalchemy.pool import StaticPool
 
@@ -26,6 +28,7 @@ async def _with_client(
     scenario: Callable[[AsyncClient], Awaitable[T]],
     *,
     password_hash: str | None = None,
+    sessions_valid_from: datetime | None = None,
 ) -> T:
     engine = create_async_engine(
         "sqlite+aiosqlite://",
@@ -45,8 +48,10 @@ async def _with_client(
                 email="v@example.com",
                 phone="+79990000000",
                 password_hash=password_hash,
+                sessions_valid_from=sessions_valid_from,
             )
         )
+        session.add(Client(id=2, account_id=1, full_name="Другой клиент"))
         await session.commit()
 
     async def _override() -> Any:
@@ -162,3 +167,18 @@ def test_logout_clears_cookie() -> None:
         return "cabinet_session" in resp.headers.get("set-cookie", "")
 
     assert asyncio.run(_with_client(scenario)) is True
+
+
+def test_revoked_cookie_with_another_clients_link_never_opens_the_first_cabinet() -> None:
+    """Отозванная cookie одного клиента и рабочая ссылка другого: пускаем только второго."""
+
+    async def scenario(client: AsyncClient) -> tuple[int, int, int]:
+        client.cookies.set("cabinet_session", generate_session(1, _SECRET))
+        alone = await client.get("/api/v1/cabinet")
+        both = await client.get("/api/v1/cabinet", params={"token": generate_token(2, _SECRET)})
+        own = await client.get("/api/v1/cabinet", params={"token": generate_token(1, _SECRET)})
+        assert both.status_code == 200, both.text
+        return alone.status_code, int(both.json()["client_id"]), own.status_code
+
+    revoked = datetime.now(UTC) + timedelta(seconds=60)
+    assert asyncio.run(_with_client(scenario, sessions_valid_from=revoked)) == (401, 2, 401)
