@@ -31,6 +31,7 @@ from db.key_requests import (
     SENT,
     create_key_request,
     delete_kotbot_chat,
+    finish_key_request,
     get_kotbot_chat,
     list_completed_key_requests,
     list_open_key_requests,
@@ -154,10 +155,10 @@ class KeyRequestView:
     """Запрос для показа. Секретов здесь нет."""
 
     id: int
-    brief_id: int
+    brief_id: int | None
     client_id: int
     client_name: str | None
-    cabinet_ref: str
+    cabinet_ref: str | None
     status: str
     channel: str
     message_text: str
@@ -202,12 +203,14 @@ def normalize_cabinet_ref(raw: str) -> str:
     return ref
 
 
-def matches_cabinet(cabinet_ref: str, identity: VkIdentity) -> bool:
+def matches_cabinet(cabinet_ref: str | None, identity: VkIdentity) -> bool:
     """Тот ли это кабинет: сверяем номер VK или логин с указанным в запросе.
 
     В `vkads_<номер>@vk@<id>` номер кабинета — только первый: второй принадлежит
     владельцу, и его ключи не должны сойти за ключи кабинета.
     """
+    if not cabinet_ref:
+        return False
     ref = cabinet_ref.lower()
     number = ref.partition("@")[0].removeprefix("vkads_")
     username = (identity.username or "").lower()
@@ -279,7 +282,7 @@ async def create_request(
     if brief is None or brief.client_id is None:
         raise KeyRequestNotFound(str(brief_id))
     for other in await list_open_key_requests(session, account_id):
-        if other.cabinet_ref.lower() == ref.lower():
+        if (other.cabinet_ref or "").lower() == ref.lower():
             raise DuplicateKeyRequest(str(other.id))
     chat = await get_kotbot_chat(session, account_id)
     row = await create_key_request(
@@ -318,7 +321,7 @@ async def send_request(
     row = await _locked(session, account_id, request_id, DRAFT, SENT)
     if row.status == SENT:
         return await _view(session, account_id, row)
-    if chat is None or not chat.peer_id:
+    if chat is None or not chat.peer_id or not chat.token_encrypted:
         raise ChatNotConnected("kotbot chat is not connected")
     cmid = await send_message(
         box.decrypt(chat.token_encrypted), chat.peer_id, row.message_text, row.random_id
@@ -349,16 +352,9 @@ async def mark_sent(session: AsyncSession, account_id: int, request_id: int) -> 
 async def cancel_request(session: AsyncSession, account_id: int, request_id: int) -> KeyRequestView:
     """Снять запрос и стереть ключи, если они ждали решения."""
     row = await _locked(session, account_id, request_id, *OPEN_STATUSES)
-    _finish(row, CANCELLED)
+    finish_key_request(row, CANCELLED)
     await session.flush()
     return await _view(session, account_id, row)
-
-
-def _finish(row: KeyRequest, status: str) -> None:
-    row.status = status
-    row.credentials_encrypted = None
-    row.last_error = None
-    row.completed_at = datetime.now(UTC)
 
 
 # --- приём ключей -------------------------------------------------------------
@@ -435,7 +431,7 @@ async def _connect(
     row.ad_account_id = view.id
     row.found_external_id = access.identity.external_id
     row.found_title = access.identity.title[:255]
-    _finish(row, DONE)
+    finish_key_request(row, DONE)
     if not pair:
         row.last_error = _TEMPORARY_ACCESS
     await session.flush()
@@ -576,7 +572,7 @@ async def choose_chat(
     """Выбрать чат с kotbot. Прежняя переписка в нём не разбирается."""
     box = _box(settings or get_settings())
     chat = await get_kotbot_chat(session, account_id, lock=True)
-    if chat is None:
+    if chat is None or not chat.token_encrypted:
         raise ChatNotConnected("community is not connected")
     conversations = await list_conversations(box.decrypt(chat.token_encrypted))
     chosen = next((item for item in conversations if item.peer_id == peer_id), None)
@@ -756,7 +752,7 @@ async def _poll_chat(
     переписка, и она сошла бы за ответ.
     """
     chat = await get_kotbot_chat(session, account_id, lock=True)
-    if chat is None or not chat.peer_id:
+    if chat is None or not chat.peer_id or not chat.token_encrypted:
         return
     token = _box(settings).decrypt(chat.token_encrypted)
     peer_id, cursor = chat.peer_id, chat.last_seen_cmid

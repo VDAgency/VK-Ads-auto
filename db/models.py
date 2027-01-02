@@ -43,9 +43,14 @@ class Operator(TenantMixin, Base):
     Пароль веб-админки (spec 2026-08-31) — только хеш, по образцу `Client`
     (§`services.password`); `None` — пароль ещё не задан, вход возможен только
     по одноразовой ссылке из Telegram-бота.
+
+    `email_pending` — новая почта, которую ещё надо подтвердить кнопкой в боте (У17).
+    `password_reset_hash` — отметка одноразовой ссылки восстановления: сама ссылка в
+    базе не хранится, после использования поле стирается.
     """
 
     __tablename__ = "operator"
+    __table_args__ = (Index("uq_operator_account_email", "account_id", "email", unique=True),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     telegram_id: Mapped[int] = mapped_column(BigInteger, unique=True, index=True)
@@ -55,6 +60,13 @@ class Operator(TenantMixin, Base):
     sessions_valid_from: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), default=None
     )
+    email: Mapped[str | None] = mapped_column(String(255), default=None)
+    email_pending: Mapped[str | None] = mapped_column(String(255), default=None)
+    password_reset_hash: Mapped[str | None] = mapped_column(String(64), default=None)
+    password_reset_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None
+    )
+    tours_seen: Mapped[list[str]] = mapped_column(JSON, default=list)
 
 
 class IntegrationConfig(TenantMixin, Base):
@@ -62,13 +74,18 @@ class IntegrationConfig(TenantMixin, Base):
 
     Сами секреты (ключи VK/бот/Senler) живут в окружении/секретах, а не в
     этой таблице — здесь только привязанные к тенанту параметры выбора канала.
+
+    Строка одна на тенанта, создаётся при первом чтении настроек
+    (`services/account_settings.py`).
     """
 
     __tablename__ = "integration_config"
+    __table_args__ = (Index("uq_integration_config_account", "account_id", unique=True),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     default_channel: Mapped[str] = mapped_column(String(32), default="vk_api")
     channel_healthy: Mapped[bool] = mapped_column(default=True)
+    default_connection_method: Mapped[str] = mapped_column(String(16), default="kotbot")
 
 
 class AdAccount(TenantMixin, Base):
@@ -150,10 +167,21 @@ class Client(TenantMixin, Base):
     `is_self` — флаг «это сам оператор как клиент своей рекламы» (PROJECT.md §6).
     Пароль (кабинет, spec 2026-07-17) — только хеш; `null` = ещё не установлен.
     Уникальность `(account_id, email)`: NULL-email не конфликтуют (стандартная семантика).
+    Почта хранится в нижнем регистре без пробелов по краям.
+
+    `connection_method` — способ подключения рекламного кабинета, `None` — способ по
+    умолчанию из настроек. `connection_attempt` растёт при каждом выборе способа.
+    `email_confirmed_at` ставится только при входе по ссылке из письма (У2).
+    `sessions_valid_from` гасит сессии и ссылки из ответа анкеты, `links_valid_from` —
+    ссылки из писем: письмо доказывает владение почтой, поэтому живёт отдельно.
+    `login_link_sent_at` ограничивает частоту писем со ссылкой на вход.
     """
 
     __tablename__ = "client"
-    __table_args__ = (Index("uq_client_account_email", "account_id", "email", unique=True),)
+    __table_args__ = (
+        Index("uq_client_account_email", "account_id", "email", unique=True),
+        Index("uq_client_account_telegram_user", "account_id", "telegram_user_id", unique=True),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     full_name: Mapped[str | None] = mapped_column(String(255), default=None)
@@ -167,6 +195,30 @@ class Client(TenantMixin, Base):
         DateTime(timezone=True), default=None
     )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    tax_id: Mapped[str | None] = mapped_column(String(16), default=None)
+    connection_method: Mapped[str | None] = mapped_column(String(16), default=None)
+    connection_attempt: Mapped[int] = mapped_column(Integer, default=0)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    possible_duplicate_of_id: Mapped[int | None] = mapped_column(
+        ForeignKey("client.id"), index=True, default=None
+    )
+    telegram_user_id: Mapped[int | None] = mapped_column(BigInteger, default=None)
+    telegram_link_hash: Mapped[str | None] = mapped_column(String(64), default=None)
+    telegram_link_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None
+    )
+    email_confirmed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None
+    )
+    links_valid_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    login_link_sent_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None
+    )
+    oauth_state_hash: Mapped[str | None] = mapped_column(String(64), default=None)
+    oauth_state_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), default=None
+    )
+    tours_seen: Mapped[list[str]] = mapped_column(JSON, default=list)
 
 
 class Brief(TenantMixin, Base):
@@ -238,6 +290,8 @@ class Creative(TenantMixin, Base):
 
     Отправка креатива — триггер создания рекламной кампании (см. spec 2026-07-17).
     Файл лежит в volume РФ-сервера (`CREATIVES_DIR`), в БД — путь и метаданные.
+    `material_id` — из какого материала клиента взят креатив: использованный материал
+    клиент удалить уже не может.
     """
 
     __tablename__ = "creative"
@@ -248,6 +302,48 @@ class Creative(TenantMixin, Base):
     file_path: Mapped[str] = mapped_column(String(500))
     title: Mapped[str | None] = mapped_column(String(255), default=None)
     body: Mapped[str | None] = mapped_column(String(1000), default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    material_id: Mapped[int | None] = mapped_column(
+        ForeignKey("client_material.id"), index=True, default=None
+    )
+
+
+class ClientMaterial(TenantMixin, Base):
+    """Фото или видео, которые клиент прислал для рекламы. Файл на диске, здесь путь."""
+
+    __tablename__ = "client_material"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("client.id"), index=True)
+    brief_id: Mapped[int | None] = mapped_column(ForeignKey("brief.id"), index=True, default=None)
+    media_type: Mapped[str] = mapped_column(String(16))  # photo | video
+    file_path: Mapped[str] = mapped_column(String(500))
+    original_name: Mapped[str] = mapped_column(String(255))
+    size_bytes: Mapped[int] = mapped_column(BigInteger)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ClientNotification(TenantMixin, Base):
+    """Уведомление клиенту о событии. Уникальный ключ не даёт отправить его дважды.
+
+    `entity_id` — анкета, кампания или номер попытки подключения, смотря по `kind` (У15).
+    """
+
+    __tablename__ = "client_notification"
+    __table_args__ = (
+        UniqueConstraint(
+            "account_id", "client_id", "kind", "entity_id", name="uq_client_notification_event"
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    client_id: Mapped[int] = mapped_column(ForeignKey("client.id"), index=True)
+    kind: Mapped[str] = mapped_column(String(32))
+    entity_id: Mapped[int] = mapped_column(Integer)
+    channel: Mapped[str] = mapped_column(String(16))  # telegram | email
+    status: Mapped[str] = mapped_column(String(16))  # sent | failed
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_error: Mapped[str | None] = mapped_column(String(255), default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -352,6 +448,7 @@ class Discount(TenantMixin, Base):
     month: Mapped[str] = mapped_column(String(7))  # YYYY-MM
     status: Mapped[str] = mapped_column(String(16), default="pending")  # pending | applied
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
 
 class CommunityToken(TenantMixin, Base):
@@ -443,19 +540,21 @@ class ClientBankDetails(TenantMixin, Base):
 
 
 class KotbotChat(TenantMixin, Base):
-    """Чат с kotbot во ВКонтакте, куда пишет бот сообщества оператора (spec 2026-12-22 §7).
+    """Чат с kotbot во ВКонтакте (spec 2026-12-22 §7).
 
-    Одна строка на тенанта. Ключ — именно сообщества: личному аккаунту VK право
-    `messages` не выдаёт. `peer_id` пуст, пока оператор не выбрал чат из списка.
+    По одной строке каждого вида на тенанта. `community`: пишет бот сообщества, нужен
+    ключ сообщества. `personal`: пишет личная страница через сервис `kotbot`, ключа
+    здесь нет. `peer_id` пуст, пока оператор не выбрал чат из списка.
     `last_seen_cmid` — последнее разобранное сообщение чата.
     """
 
     __tablename__ = "kotbot_chat"
-    __table_args__ = (Index("uq_kotbot_chat_account", "account_id", unique=True),)
+    __table_args__ = (Index("uq_kotbot_chat_account_kind", "account_id", "kind", unique=True),)
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    token_encrypted: Mapped[str] = mapped_column(Text)
-    community_id: Mapped[str] = mapped_column(String(64))
+    kind: Mapped[str] = mapped_column(String(16), default="community")
+    token_encrypted: Mapped[str | None] = mapped_column(Text, default=None)
+    community_id: Mapped[str | None] = mapped_column(String(64), default=None)
     community_name: Mapped[str] = mapped_column(String(255), default="")
     peer_id: Mapped[int | None] = mapped_column(BigInteger, default=None)
     peer_title: Mapped[str | None] = mapped_column(String(255), default=None)
@@ -471,7 +570,9 @@ class KeyRequest(TenantMixin, Base):
 
     `status`: `draft` (текст готов, не отправлен) → `sent` (ждём ответ) → `done`;
     `review` — ключи пришли, но номер кабинета не совпал с `cabinet_ref`, решает
-    оператор; `cancelled` — снят.
+    оператор; `cancelled` — снят. Автомат kotbot начинает раньше: `creating` (создаём
+    рекламный кабинет, номера ещё нет) → `sent`, при сбое `create_failed`.
+    `channel`: `manual` | `vk_chat` | `vk_personal`.
 
     `credentials_encrypted` заполнено только в `review` и стирается при любом исходе.
     `random_id` фиксирован на запрос: повторная отправка не создаёт второе сообщение.
@@ -482,8 +583,9 @@ class KeyRequest(TenantMixin, Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     client_id: Mapped[int] = mapped_column(ForeignKey("client.id"), index=True)
-    brief_id: Mapped[int] = mapped_column(ForeignKey("brief.id"), index=True)
-    cabinet_ref: Mapped[str] = mapped_column(String(128))
+    brief_id: Mapped[int | None] = mapped_column(ForeignKey("brief.id"), index=True, default=None)
+    cabinet_ref: Mapped[str | None] = mapped_column(String(128), default=None)
+    cabinet_title: Mapped[str | None] = mapped_column(String(255), default=None)
     status: Mapped[str] = mapped_column(String(16), default="draft")
     channel: Mapped[str] = mapped_column(String(16), default="manual")
     message_text: Mapped[str] = mapped_column(Text)
@@ -491,6 +593,8 @@ class KeyRequest(TenantMixin, Base):
     sent_cmid: Mapped[int | None] = mapped_column(Integer, default=None)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     last_reminded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    warned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    repeated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     found_external_id: Mapped[str | None] = mapped_column(String(64), default=None)
     found_title: Mapped[str | None] = mapped_column(String(255), default=None)
     credentials_encrypted: Mapped[str | None] = mapped_column(Text, default=None)

@@ -16,7 +16,7 @@
 (`vk.ru/djbeauty`), а не числовой id, поэтому поиск токена под запуск
 (`find_decrypted_token`) сопоставляет сообщество по ЛЮБОМУ из двух признаков —
 числовому id или короткому адресу (`screen_name`), тем же приёмом, что
-`db/repositories.py::find_client_by_contacts`.
+`db/repositories.py::find_client_by_email`.
 """
 
 from __future__ import annotations
@@ -149,6 +149,14 @@ async def _find_active_row(
     if row is None and screen_name:
         row = await _get_active_by_screen_name(session, account_id, screen_name.strip().lower())
     return row
+
+
+async def list_community_token_rows(
+    session: AsyncSession, account_id: int
+) -> Sequence[CommunityToken]:
+    """Все ключи сообществ, включая отвязанные: для полного удаления клиента."""
+    stmt = select(CommunityToken).where(CommunityToken.account_id == account_id)
+    return (await session.execute(stmt)).scalars().all()
 
 
 async def save_community_token(

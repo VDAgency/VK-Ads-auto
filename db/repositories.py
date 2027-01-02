@@ -9,6 +9,7 @@ from typing import cast
 from sqlalchemy import CursorResult, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from db.contacts import normalize_email
 from db.models import (
     AdAccount,
     Brief,
@@ -19,6 +20,7 @@ from db.models import (
     ClientBankDetails,
     Creative,
     Discount,
+    IntegrationConfig,
     Operator,
     Referral,
     Stat,
@@ -260,30 +262,19 @@ async def save_stat(
     return stat
 
 
-async def find_client_by_contacts(
-    session: AsyncSession,
-    account_id: int,
-    email: str | None,
-    phone: str | None,
-    telegram: str | None,
-) -> Client | None:
-    """Найти клиента по совпадению ЛЮБОГО из 3 контактов (в рамках тенанта)."""
-    conditions = []
-    if email:
-        conditions.append(Client.email == email)
-    if phone:
-        conditions.append(Client.phone == phone)
-    if telegram:
-        conditions.append(Client.telegram == telegram)
-    if not conditions:
-        return None
-    stmt = select(Client).where(Client.account_id == account_id, or_(*conditions)).limit(1)
-    return (await session.execute(stmt)).scalar_one_or_none()
-
-
 async def find_client_by_email(session: AsyncSession, account_id: int, email: str) -> Client | None:
-    """Найти клиента тенанта по email (для входа в кабинет по email+паролю)."""
-    stmt = select(Client).where(Client.account_id == account_id, Client.email == email).limit(1)
+    """Найти клиента тенанта по почте: без учёта регистра и пробелов по краям.
+
+    Старые строки, отличавшиеся только регистром, миграция не объединяла, поэтому
+    точное совпадение важнее.
+    """
+    normalized = normalize_email(email)
+    stmt = (
+        select(Client)
+        .where(Client.account_id == account_id, func.lower(func.trim(Client.email)) == normalized)
+        .order_by((Client.email == normalized).desc(), Client.id)
+        .limit(1)
+    )
     return (await session.execute(stmt)).scalar_one_or_none()
 
 
@@ -301,13 +292,17 @@ async def set_client_password(
 
 
 async def revoke_client_sessions(session: AsyncSession, account_id: int, client_id: int) -> bool:
-    """Отозвать доступ клиенту: и сессии, и magic-ссылки. False — клиента нет."""
+    """Отозвать доступ клиенту: сессии и все ссылки. False — клиента нет.
+
+    Отправленное письмо больше не работает, поэтому новое можно просить сразу.
+    """
+    now = datetime.now(UTC)
     result = cast(
         CursorResult[tuple[int, ...]],
         await session.execute(
             update(Client)
             .where(Client.account_id == account_id, Client.id == client_id)
-            .values(sessions_valid_from=datetime.now(UTC))
+            .values(sessions_valid_from=now, links_valid_from=now, login_link_sent_at=None)
         ),
     )
     return bool(result.rowcount)
@@ -395,7 +390,7 @@ async def create_client(
     client = Client(
         account_id=account_id,
         full_name=full_name,
-        email=email,
+        email=(normalize_email(email) or None) if email else None,
         phone=phone,
         telegram=telegram,
         is_self=is_self,
@@ -658,20 +653,22 @@ async def list_recent_received_invites(
 async def mark_invite_received_if_sent(
     session: AsyncSession, account_id: int, invite_id: int, contact_name: str | None = None
 ) -> bool:
-    """Атомарный переход `sent → received` (защита от двойного POST /briefs).
+    """Атомарный переход `sent`/`failed` → `received` (защита от двойного POST /briefs).
 
     `contact_name` — имя клиента из присланного брифа (`full_name`): при приёме
     записываем его в инвайт, чтобы список «Пришли за неделю» показывал имя.
 
+    `failed` — канал не сработал, но оператор мог переслать ссылку сам.
+
     Возвращает True, если ровно эта строка обновилась. False — если инвайт был
-    в другом статусе (уже received, failed, superseded) → вызов клиента вернёт 409.
+    в другом статусе (уже received, superseded) → вызов клиента вернёт 409.
     """
     stmt = (
         update(BriefInvite)
         .where(
             BriefInvite.account_id == account_id,
             BriefInvite.id == invite_id,
-            BriefInvite.status == "sent",
+            BriefInvite.status.in_(("sent", "failed")),
         )
         .values(status="received", received_at=datetime.now(UTC))
     )
@@ -1118,3 +1115,13 @@ async def upsert_bank_details(
     row.correspondent_account = correspondent_account
     await session.flush()
     return row
+
+
+# --- Настройки тенанта (IntegrationConfig, spec 2027-01-02 §4) ---------------
+
+
+async def find_integration_config(
+    session: AsyncSession, account_id: int
+) -> IntegrationConfig | None:
+    stmt = select(IntegrationConfig).where(IntegrationConfig.account_id == account_id)
+    return (await session.execute(stmt)).scalar_one_or_none()

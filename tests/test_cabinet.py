@@ -62,7 +62,7 @@ def test_request_link_known_client_sends_email(monkeypatch: pytest.MonkeyPatch) 
         sent["link"] = magic_link
         return True
 
-    monkeypatch.setattr("core.api.v1.cabinet.send_login_link", fake_send)
+    monkeypatch.setattr("services.client_access.send_login_link", fake_send)
 
     async def scenario(http: AsyncClient) -> tuple[int, dict[str, Any]]:
         resp = await http.post("/api/v1/cabinet/request-link", json={"email": "i@e.com"})
@@ -82,7 +82,7 @@ def test_request_link_unknown_client_no_leak(monkeypatch: pytest.MonkeyPatch) ->
         calls["n"] += 1
         return True
 
-    monkeypatch.setattr("core.api.v1.cabinet.send_login_link", fake_send)
+    monkeypatch.setattr("services.client_access.send_login_link", fake_send)
 
     async def scenario(http: AsyncClient) -> tuple[int, dict[str, Any]]:
         resp = await http.post("/api/v1/cabinet/request-link", json={"email": "none@e.com"})

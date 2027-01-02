@@ -1,4 +1,4 @@
-"""Приём брифа: валидация → идентификация клиента по 3 контактам → запись в БД.
+"""Приём брифа: валидация → привязка к клиенту → запись в БД.
 
 Бизнес-логика приёма живёт здесь (headless-ядро), а не в роутере/боте. Источник
 (`web` — наша форма, `bot` — пересылка из бота) на логику не влияет.
@@ -7,22 +7,37 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from datetime import datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime
 
 from config.settings import get_settings
-from db.models import Brief, Client
+from db.clients import find_client_by_phone_or_telegram
+from db.contacts import normalize_email
+from db.models import Brief, BriefInvite, Client
 from db.repositories import (
     create_client,
     find_brief_invite_by_token,
-    find_client_by_contacts,
+    find_client_by_email,
     get_client,
     mark_invite_received_if_sent,
 )
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from services.brief_parser import BriefVariant, parse_brief
+from services.brief_parser import (
+    BriefValidationError,
+    BriefVariant,
+    ParsedBrief,
+    parse_brief,
+)
+from services.client_access import can_log_in, reset_unconfirmed_access, send_client_login_link
+from services.client_errors import ClientError
+from services.clients import normalize_tax_id
 from services.notifier import notify_operator, notify_operator_brief_received
 from services.referral import referral_notification, register_referral, resolve_ref_code
+
+# Анкету заполнил сам оператор.
+OPERATOR_SOURCE = "operator"
 
 
 class InviteTokenError(Exception):
@@ -59,6 +74,127 @@ async def _maybe_register_referral(
     return (referrer.full_name or "клиент", referred.full_name or "клиент", discount.percent)
 
 
+@dataclass(slots=True)
+class _Owner:
+    """Чья это анкета и что из этого следует."""
+
+    client: Client
+    is_new: bool = False
+    # Можно ли отдать ссылку на вход прямо в ответе (spec §5).
+    link_in_response: bool = False
+    # Существующий клиент, с которым совпали контакты.
+    duplicate: Client | None = None
+
+
+async def _attach_to_known(
+    session: AsyncSession,
+    account_id: int,
+    client: Client,
+    parsed: ParsedBrief,
+    email: str | None,
+    email_owner: Client | None,
+) -> _Owner:
+    """Анкета заранее известного клиента: дополняем пустое в карточке."""
+    contact = parsed.contact
+    first_contact = not client.email and not client.password_hash
+    if not client.email and email and email_owner is None:
+        try:
+            async with session.begin_nested():
+                client.email = email
+        except IntegrityError:
+            # Параллельная анкета заняла эту почту между поиском и записью.
+            await session.refresh(client)
+            email_owner = await find_client_by_email(session, account_id, email)
+    owner = _Owner(client, link_in_response=first_contact)
+    client.full_name = client.full_name or parsed.full_name
+    client.tax_id = client.tax_id or _tax_id(parsed)
+    if not client.email:
+        # Почта чужая (У12): анкету берём, адрес не сохраняем, решает оператор.
+        owner.duplicate = email_owner
+    new_phone = contact.phone if not client.phone else None
+    new_telegram = contact.telegram if not client.telegram else None
+    client.phone = client.phone or contact.phone
+    client.telegram = client.telegram or contact.telegram
+    if owner.duplicate is None:
+        owner.duplicate = await find_client_by_phone_or_telegram(
+            session, account_id, new_phone, new_telegram, exclude_id=client.id
+        )
+    return owner
+
+
+def _tax_id(parsed: ParsedBrief) -> str | None:
+    """ИНН для карточки. Непохожее на ИНН остаётся только в самой анкете."""
+    try:
+        return normalize_tax_id(parsed.tax_id)
+    except ClientError:
+        return None
+
+
+async def _resolve_owner(
+    session: AsyncSession,
+    account_id: int,
+    parsed: ParsedBrief,
+    email: str | None,
+    known: Client | None,
+) -> _Owner:
+    """Порядок из spec §5: известный клиент → совпала почта → новый (возможный дубль)."""
+    email_owner = await find_client_by_email(session, account_id, email) if email else None
+    if known is not None:
+        return await _attach_to_known(session, account_id, known, parsed, email, email_owner)
+    if email_owner is not None:
+        return _Owner(email_owner)
+    contact = parsed.contact
+    # Телефон и Telegram в анкету может вписать кто угодно, поэтому по ним чужую
+    # карточку не открываем, а только подсказываем оператору.
+    duplicate = await find_client_by_phone_or_telegram(
+        session, account_id, contact.phone, contact.telegram
+    )
+    try:
+        async with session.begin_nested():
+            client = await create_client(
+                session,
+                account_id,
+                full_name=parsed.full_name,
+                email=email,
+                phone=contact.phone,
+                telegram=contact.telegram,
+            )
+    except IntegrityError:
+        # Параллельная анкета с той же почтой успела раньше: это тот же клиент.
+        email_owner = await find_client_by_email(session, account_id, email) if email else None
+        if email_owner is None:
+            raise
+        return _Owner(email_owner)
+    client.tax_id = _tax_id(parsed)
+    return _Owner(client, is_new=True, link_in_response=True, duplicate=duplicate)
+
+
+def _ensure_fits_card(parsed: ParsedBrief) -> None:
+    """Контакты должны поместиться в колонки карточки, иначе PostgreSQL ответит ошибкой."""
+    values = {
+        "full_name": (parsed.full_name, Client.full_name),
+        "email": (parsed.contact.email, Client.email),
+        "telegram": (parsed.contact.telegram, Client.telegram),
+    }
+    too_long = [
+        name
+        for name, (value, column) in values.items()
+        if len(value or "") > column.property.columns[0].type.length
+    ]
+    if too_long:
+        raise BriefValidationError(too_long, too_long=too_long)
+
+
+async def _find_invite(session: AsyncSession, account_id: int, token: str) -> BriefInvite:
+    invite = await find_brief_invite_by_token(session, account_id, token)
+    if invite is None:
+        raise InviteTokenError("not_found")
+    if invite.status not in ("sent", "failed"):
+        # received (двойной сабмит) / superseded / pending (не доставлялся) — не принимаем.
+        raise InviteTokenError("inactive")
+    return invite
+
+
 async def intake_brief(
     session: AsyncSession,
     account_id: int,
@@ -67,53 +203,64 @@ async def intake_brief(
     source: str = "web",
     ref_code: str | None = None,
     token: str | None = None,
+    client_id: int | None = None,
 ) -> tuple[Brief, bool]:
-    """Принять бриф: разобрать, привязать/создать клиента, сохранить.
+    """Принять бриф: разобрать, привязать/создать клиента, сохранить. Коммитит сама.
 
-    Второй элемент ответа — создан ли клиент этим брифом. Совпавший контакт не
-    доказывает, что анкету прислал сам клиент, поэтому вход в кабинет по ней
-    существующему клиенту не выдаётся (см. `core/api/v1/briefs.py::submit_brief`).
+    Второй элемент ответа — можно ли вернуть ссылку на вход прямо в ответе формы. Да,
+    только если клиент создан этой анкетой либо приглашён и до неё не имел ни почты, ни
+    пароля. Совпавший контакт не доказывает, что анкету прислал сам клиент, поэтому
+    остальным ссылка уходит письмом на почту из карточки — отсюда же, после сохранения.
+
+    `client_id` — анкету заполняет оператор или вошедший клиент: владелец известен, письма
+    нет и пароль не сбрасывается. `source="operator"` ещё и не уведомляет оператора о его
+    же анкете. Нет такого клиента или он в архиве — `ClientError`.
 
     Бросает `BriefValidationError`, если не хватает обязательных полей — включая
     ИНН (`require_tax_id=True`, решение 2026-08-25): без него клиенту не завести
     рекламный кабинет. Это касается только приёма НОВОГО брифа; уже сохранённые
     брифы без ИНН по-прежнему разбираются при запуске кампании
     (`services/launch_service.py` зовёт `parse_brief` без этого флага).
-    Клиент ищется по совпадению любого из контактов (email/phone/telegram).
     Если клиент новый и пришёл по реф-коду — фиксируем реферал и скидку рефереру.
 
     Если передан `token` — форма пришла по нашему инвайту: находим инвайт, проверяем
     активность (бросаем `InviteTokenError` при not_found/inactive), связываем бриф с
     инвайтом, атомарно метим инвайт `received` и уведомляем оператора.
     """
-    invite = None
-    if token is not None:
-        invite = await find_brief_invite_by_token(session, account_id, token)
-        if invite is None:
-            raise InviteTokenError("not_found")
-        if invite.status not in ("sent", "failed"):
-            # received (двойной сабмит) / superseded / pending (не доставлялся) — не принимаем.
-            raise InviteTokenError("inactive")
-
+    invite = await _find_invite(session, account_id, token) if token is not None else None
     parsed = parse_brief(payload, variant, require_tax_id=True)
-    contact = parsed.contact
+    email = normalize_email(parsed.contact.email or "") or None
+    _ensure_fits_card(parsed)
+    if invite is not None and not await mark_invite_received_if_sent(
+        session, account_id, invite.id, contact_name=parsed.full_name
+    ):
+        # Одна ссылка — одна анкета: параллельная отправка успела раньше.
+        raise InviteTokenError("inactive")
 
-    client = await find_client_by_contacts(
-        session, account_id, contact.email, contact.phone, contact.telegram
-    )
-    is_new_client = client is None
-    if client is None:
-        client = await create_client(
-            session,
-            account_id,
-            full_name=parsed.full_name,
-            email=contact.email,
-            phone=contact.phone,
-            telegram=contact.telegram,
-        )
+    known: Client | None = None
+    if client_id is not None:
+        known = await get_client(session, account_id, client_id)
+        if known is None:
+            raise ClientError("client_not_found")
+        if known.archived_at is not None:
+            raise ClientError("client_archived")
+    elif invite is not None and invite.client_id is not None:
+        known = await get_client(session, account_id, invite.client_id)
+
+    is_public = client_id is None
+    email_before = normalize_email(known.email or "") if known is not None else None
+    owner = await _resolve_owner(session, account_id, parsed, email, known)
+    client = owner.client
+    if owner.duplicate is not None:
+        client.possible_duplicate_of_id = owner.duplicate.id
+    used_own_email = not owner.is_new and email is not None and email_before in (None, email)
+    if is_public and used_own_email and client.email_confirmed_at is None:
+        reset_unconfirmed_access(client, datetime.now(UTC))
 
     referral_info: tuple[str, str, int] | None = None
-    if ref_code and is_new_client:
+    # Совпал телефон или Telegram — скорее всего это уже известный человек: скидку за
+    # него не начисляем, иначе её можно получить, приведя самого себя с другой почтой.
+    if ref_code and owner.is_new and owner.duplicate is None:
         referral_info = await _maybe_register_referral(session, account_id, ref_code, client)
 
     brief = Brief(
@@ -127,25 +274,41 @@ async def intake_brief(
     )
     session.add(brief)
 
-    if invite is not None:
-        # Атомарный переход sent→received защищает от гонки двойного POST.
-        # Имя клиента из брифа пишем в инвайт — для списка «Пришли за неделю».
-        await mark_invite_received_if_sent(
-            session, account_id, invite.id, contact_name=parsed.full_name
-        )
-
     await session.commit()
     await session.refresh(brief)
 
     # Уведомления оператору — после commit (внешние side-effects, не в транзакции).
-    # Шлём по ЛЮБОМУ брифу: и по инвайту, и самостоятельному по реф-ссылке (Фаза 11).
-    await notify_operator_brief_received(
-        client_name=parsed.full_name or contact.telegram or "клиент",
-        variant=variant.value,
-        contact_value=contact.email or contact.phone or contact.telegram,
-    )
+    if source != OPERATOR_SOURCE:
+        await _notify_operator(parsed, variant, owner)
     # Реферал — отдельное уведомление «X привёл Y, скидка Z%» (Фаза 10).
     if referral_info is not None:
         referrer_name, referred_name, percent = referral_info
         await notify_operator(referral_notification(referrer_name, referred_name, percent))
-    return brief, is_new_client
+
+    link_in_response = is_public and owner.link_in_response and can_log_in(client)
+    if is_public and not link_in_response:
+        await send_client_login_link(session, account_id, client)
+    return brief, link_in_response
+
+
+async def _notify_operator(parsed: ParsedBrief, variant: BriefVariant, owner: _Owner) -> None:
+    """Новая анкета и то, что по ней должен решить оператор."""
+    contact = parsed.contact
+    name = parsed.full_name or contact.telegram or "клиент"
+    await notify_operator_brief_received(
+        client_name=name,
+        variant=variant.value,
+        contact_value=contact.email or contact.phone or contact.telegram,
+    )
+    if owner.duplicate is not None:
+        other = owner.duplicate.full_name or "без имени"
+        await notify_operator(
+            f"⚠️ Возможный дубль: контакты из анкеты клиента «{name}» совпали с карточкой "
+            f"«{other}». Проверьте в разделе «Клиенты»: объедините карточки или отметьте, "
+            "что это разные люди."
+        )
+    if owner.client.archived_at is not None:
+        await notify_operator(
+            f"📦 Анкету прислал клиент из архива: «{name}». Чтобы продолжить работу, "
+            "верните его из архива в разделе «Клиенты»."
+        )

@@ -219,7 +219,9 @@ def test_mark_received_if_sent_rejects_pending_invite() -> None:
     assert status == "pending"
 
 
-def test_mark_received_if_sent_rejects_failed_invite() -> None:
+def test_mark_received_accepts_failed_invite() -> None:
+    """Канал не сработал, но оператор переслал ссылку сам: анкета по ней приходит."""
+
     async def scenario(session: AsyncSession) -> bool:
         invite = await create_brief_invite(
             session, 1, 10, "tok-f", "individual", "email", "a@b.c", "email"
@@ -227,7 +229,7 @@ def test_mark_received_if_sent_rejects_failed_invite() -> None:
         await mark_invite_failed(session, 1, invite.id, "smtp_unreachable")
         return await mark_invite_received_if_sent(session, 1, invite.id)
 
-    assert asyncio.run(_with_db(scenario)) is False
+    assert asyncio.run(_with_db(scenario)) is True
 
 
 def test_token_uniqueness_is_enforced() -> None:
