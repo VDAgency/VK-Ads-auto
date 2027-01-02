@@ -68,7 +68,9 @@ def _handler(request: httpx.Request) -> httpx.Response:
                 ]
             },
         )
-    if "/ad_plans/" in path:
+    if path.endswith("/ad_groups.json"):
+        return httpx.Response(200, json={"items": [{"id": 1}]})
+    if "/ad_plans/" in path or "/ad_groups/" in path:
         return httpx.Response(200, json={})
     return httpx.Response(404)
 

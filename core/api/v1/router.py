@@ -24,6 +24,7 @@ from core.api.v1 import (
     invites,
     key_requests,
     senler,
+    site,
     stats,
 )
 
@@ -44,6 +45,7 @@ router.include_router(clients.internal_router)
 router.include_router(invites.router)
 router.include_router(key_requests.router)
 router.include_router(senler.router)
+router.include_router(site.router)
 router.include_router(stats.router)
 
 

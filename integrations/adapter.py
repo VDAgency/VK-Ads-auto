@@ -21,6 +21,33 @@ if TYPE_CHECKING:
     from integrations.vk_api import VkAgencyClient
 
 
+class CampaignNotStoppedError(RuntimeError):
+    """Кампания на площадке создана, но погасить её сразу не удалось.
+
+    Несёт внешний id: без него кампания, которая тратит деньги, потерялась бы.
+    """
+
+    def __init__(self, campaign_id: str) -> None:
+        super().__init__(f"campaign {campaign_id} was created but could not be stopped")
+        self.campaign_id = campaign_id
+
+
+class CampaignCreationUncertainError(RuntimeError):
+    """Запрос на создание ушёл, но появилась ли кампания на площадке, неизвестно.
+
+    `reference` — уникальная пометка в названии, по ней кампанию можно найти
+    (`PlatformAdapter.find_campaign`).
+    """
+
+    def __init__(self, reference: str) -> None:
+        super().__init__(f"campaign creation is uncertain, reference {reference}")
+        self.reference = reference
+
+
+class CampaignPartlyStartedError(RuntimeError):
+    """Включение оборвалось на полпути: часть кампании могла остаться включённой."""
+
+
 class PlatformAdapter(ABC):
     """Абстрактный адаптер рекламной площадки.
 
@@ -69,6 +96,13 @@ class PlatformAdapter(ABC):
     async def stop(self, campaign_id: str) -> None:
         """Остановить кампанию. По умолчанию не поддерживается каналом."""
         raise NotImplementedError("stop is not supported by this adapter")
+
+    async def find_campaign(self, reference: str) -> str | None:
+        """Id кампании по пометке в названии (`CampaignCreationUncertainError`).
+
+        `None` — площадка ответила, что такой кампании нет.
+        """
+        raise NotImplementedError("find_campaign is not supported by this adapter")
 
     async def delete_campaign(self, campaign_id: str) -> None:
         """Удалить кампанию на площадке. По умолчанию не поддерживается каналом.

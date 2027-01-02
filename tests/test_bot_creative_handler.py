@@ -89,6 +89,7 @@ class _FakeMessage:
         self.text = text
         self.photo = photo
         self.video = video
+        self.document = None
         self.answers: list[tuple[str, Any]] = []
 
     async def answer(self, text: str, reply_markup: Any = None, **kwargs: Any) -> None:

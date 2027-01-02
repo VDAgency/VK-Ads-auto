@@ -35,11 +35,6 @@ CAPTCHA_MARKER_TEXT = "Подтвердите, что вы не робот"
 # Экран согласия после кода: кнопка «Продолжить как <Имя>» (разведка §10.1 п.6).
 VKID_CONSENT_PREFIX_TEXT = "Продолжить как"
 
-# TODO(live): форма входа по почте на kotbot.ru на разведке 2026-07-17 не снималась —
-# разведка ушла на ads.vk.ru (kotbot оказался агрегатором кабинетов, а email-вход в
-# kotbot кабинет ads.vk.ru не авторизует, §10.1). Селекторы не выдумываем: стратегия
-# "email" в браузерном бэкенде отвечает `not_scouted` до живой доразведки.
-
 # --- Маркеры залогиненности кабинета ads.vk.ru ------------------------------------
 
 # Есть в тексте кабинета авторизованного пользователя.
@@ -72,3 +67,49 @@ BUDGET_INPUT_TODO = 'input[name*="budget" i]'
 #   "Настройка кампании" / "Группы объявлений" / "Объявления".
 # TODO(live): селекторы шага 2 (таргетинг: гео/возраст/пол) — дозаснять на запуске.
 # TODO(live): селекторы шага 3 (креатив: заголовок/текст/медиа) — дозаснять на запуске.
+
+# --- kotbot.ru: рекламодатели и кабинеты (обычные HTTP-запросы) ---------------------
+# Адреса и классы сняты на разведке в июле и августе 2026 года. Этим кодом живые
+# запросы не выполнялись: не проверено вживую.
+
+KOTBOT_SESSION_COOKIE = "SESSION_JWT"
+KOTBOT_CABINETS_PATH = "/cabinet"
+KOTBOT_NEW_CABINET_PATH = "/cabinet/new/vkads"
+KOTBOT_CREATE_TAXPAYER_PATH = "/cabinet/create_taxpayer"
+KOTBOT_RENAME_PATH = "/api/cabinet/rename"
+# Форма входа: сюда kotbot отправляет анонима.
+KOTBOT_LOGIN_PATH = "/cabinet/login"
+# Ссылка выхода есть только у вошедшего.
+KOTBOT_LOGOUT_MARKER = "/logout"
+
+KOTBOT_CARD_CLASS = "cabinet-card"
+KOTBOT_CARD_NAME_CLASS = "cabinet_name"
+# На этом элементе `data-id` (внутренний номер kotbot), внутри текст с номером VK.
+KOTBOT_CARD_ID_CLASS = "cabinet_id"
+# Новый кабинет kotbot называет сам: «<Владелец>, Кабинет #ММДД/<номер>».
+KOTBOT_AUTO_NAME_MARKER = "Кабинет #"
+# Список рекламодателей в форме нового кабинета, пункты «ФИО, ИНН».
+KOTBOT_TAXPAYER_LIST_CLASS = "taxpayer-dropdown"
+KOTBOT_TAXPAYER_ITEM_CLASS = "item"
+
+# --- Личный чат VK ------------------------------------------------------------------
+# Вся группа: не проверено вживую. Ошибка в любом из классов даёт `flow_failed`, а не
+# ложный успех: чат без единого распознанного сообщения считается неоткрытым.
+
+VK_BASE = "https://vk.ru"
+VK_CHAT_PATH = "/im/convo/{peer_id}"
+# Ссылки на файлы ведут только на эти узлы.
+VK_HOSTS = frozenset({"vk.com", "vk.ru"})
+VK_LOGIN_INPUT = 'input[name="login"]'
+
+VK_MESSAGE_CLASS = "ConvoMessage"
+VK_MESSAGE_OUT_CLASS = "ConvoMessage--out"
+VK_MESSAGE_CMID_ATTR = "data-cmid"
+# Время сообщения, секунды Unix.
+VK_MESSAGE_TIME_ATTR = "data-ts"
+VK_MESSAGE_TEXT_CLASS = "MessageText"
+# Цитата внутри сообщения: её текст и файлы принадлежат другому сообщению.
+VK_MESSAGE_REPLY_CLASS = "ConvoMessage__reply"
+
+VK_COMPOSER_INPUT = '.ConvoComposer__input[contenteditable="true"]'
+VK_COMPOSER_SEND = ".ConvoComposer__sendButton"

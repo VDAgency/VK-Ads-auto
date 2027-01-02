@@ -13,6 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from bot import step_secrets
 from bot.api_client import UserbotAuthError, UserbotHealth, UserbotUnavailable
 from bot.handlers import link_userbot
 from bot.keyboards import code_keypad
@@ -115,12 +116,14 @@ def test_mock_mode_full_flow_no_network(monkeypatch: pytest.MonkeyPatch) -> None
     phone_msg = _FakeMessage("+79990001122")
     asyncio.run(link_userbot.enter_phone(phone_msg, state))
     assert state.state == LinkUserbot.entering_code
+    assert phone_msg.deleted
+    assert state.data == {}  # телефон в состояние (Redis) не попал
     # Клавиатура показана вместе с приглашением.
     assert phone_msg.answer_kwargs[-1].get("reply_markup") is not None
 
     screen = _FakeMessage()
     _press(state, screen, "code:d:1", "code:d:2", "code:ok")
-    assert any("Демо" in e for e in screen.edits)
+    assert any("Демо" in e for e in screen.answers)
     assert state.state is None  # завершили демо на коде
 
 
@@ -144,7 +147,7 @@ def _configure_real(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
 def _code_state() -> _FakeState:
     state = _FakeState()
     state.state = LinkUserbot.entering_code
-    state.data = {"phone": "+7999", "phone_code_hash": "hash", "code": ""}
+    step_secrets.put(_OPERATOR_ID, phone="+7999", phone_code_hash="hash", code="")
     return state
 
 
@@ -158,10 +161,10 @@ def test_keypad_assembles_code_and_submits(monkeypatch: pytest.MonkeyPatch) -> N
     assert captured["code"] == "54321"
     assert captured["sender_id"] == _OPERATOR_ID
     assert captured["phone"] == "+7999"
-    assert any("подключён" in e for e in screen.edits)
+    assert any("подключён" in e for e in screen.answers)
     assert state.state is None
     # Экран с цифрами перезаписан — код не остался в чате.
-    assert "5 4 3 2 1" not in screen.edits[-1]
+    assert "5 4 3 2 1" not in screen.answers[-1]
 
 
 def test_keypad_del_removes_last_digit(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -170,7 +173,7 @@ def test_keypad_del_removes_last_digit(monkeypatch: pytest.MonkeyPatch) -> None:
     screen = _FakeMessage()
 
     _press(state, screen, "code:d:1", "code:d:2", "code:del")
-    assert state.data["code"] == "1"
+    assert step_secrets.get(_OPERATOR_ID)["code"] == "1"
 
 
 def test_keypad_cancel_clears_state(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -180,7 +183,7 @@ def test_keypad_cancel_clears_state(monkeypatch: pytest.MonkeyPatch) -> None:
 
     _press(state, screen, "code:d:9", "code:cancel")
     assert state.state is None
-    assert any("Отменено" in e for e in screen.edits)
+    assert any("Отменено" in e for e in screen.answers)
 
 
 def test_keypad_ok_with_empty_code_alerts(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -205,7 +208,7 @@ def test_keypad_code_triggers_password_step(monkeypatch: pytest.MonkeyPatch) -> 
 
     _press(state, screen, "code:d:1", "code:ok")
     assert state.state == LinkUserbot.entering_password
-    assert any("2FA" in e for e in screen.edits)
+    assert any("2FA" in e for e in screen.answers)
 
 
 def test_keypad_invalid_code_shows_hint(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -219,8 +222,20 @@ def test_keypad_invalid_code_shows_hint(monkeypatch: pytest.MonkeyPatch) -> None
     screen = _FakeMessage()
 
     _press(state, screen, "code:d:0", "code:ok")
-    assert any("Неверный код" in e for e in screen.edits)
+    assert any("Неверный код" in e for e in screen.answers)
     assert state.state is None
+
+
+def test_keypad_after_restart_explains_lost_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured = _configure_real(monkeypatch)
+    state = _code_state()
+    step_secrets.drop(_OPERATOR_ID)
+    screen = _FakeMessage()
+
+    _press(state, screen, "code:d:1")
+    assert screen.answers == [step_secrets.LOST]
+    assert state.state is None
+    assert captured == {}
 
 
 def test_keypad_length_limit(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -229,7 +244,7 @@ def test_keypad_length_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     screen = _FakeMessage()
 
     callback = _press(state, screen, *(["code:d:7"] * 9))
-    assert len(state.data["code"]) == 8  # девятая цифра не добавилась
+    assert len(step_secrets.get(_OPERATOR_ID)["code"]) == 8  # девятая цифра не добавилась
     assert callback.alerts  # оператор получил подсказку
 
 
@@ -334,7 +349,7 @@ def test_code_unavailable_during_submit(monkeypatch: pytest.MonkeyPatch) -> None
     screen = _FakeMessage()
     _press(state, screen, "code:d:1", "code:ok")
 
-    assert any("недоступен" in e for e in screen.edits)
+    assert any("недоступен" in e for e in screen.answers)
     assert state.state is None
 
 

@@ -1,12 +1,10 @@
-"""`ensure_logged_in()` — 4 ступени перед каждым action (spec §4.2).
+"""`ensure_logged_in()`: живая сессия ads.vk.ru перед каждым действием (spec §4.2).
 
-1. storage_state предпочтительной стратегии (порядок `strategy_order`);
-2. протух → storage_state второй стратегии;
-3. обе протухли → скриптовый релогин по сохранённым кредам (код/капча в
-   неинтерактивном режиме → НЕ ретраим, `needs_reauth[strategy] = True`);
-4. все ступени мимо → `ReauthRequired`.
+1. сохранённая сессия VK;
+2. протухла → вход по сохранённым кредам (код или капча → НЕ повторяем);
+3. не вышло → `ReauthRequired`.
 
-Браузера нет: бэкенд фейковый, ответы задаются по стратегиям.
+Почта сюда не входит: она открывает kotbot.ru, а не ads.vk.ru. Браузера нет.
 """
 
 from __future__ import annotations
@@ -16,13 +14,9 @@ from pathlib import Path
 
 import pytest
 from cryptography.fernet import Fernet
+from kotbot.adsvk_flow import FlowError
 from kotbot.backend import LoginOutcome, SessionCheck
-from kotbot.service import (
-    AuthError,
-    KotbotAutomation,
-    ReauthRequired,
-    parse_strategy_order,
-)
+from kotbot.service import AuthError, KotbotAutomation, ReauthRequired
 from kotbot.store import CredentialStore, StateStore
 
 
@@ -56,192 +50,40 @@ class FakeBackend:
 
 
 def _make(
-    tmp_path: Path,
-    backend: FakeBackend,
-    *,
-    order: tuple[str, ...] = ("email", "vk"),
-    key: str | None = None,
+    tmp_path: Path, backend: FakeBackend, *, key: str | None = None
 ) -> tuple[KotbotAutomation, CredentialStore, StateStore]:
     secret = Fernet.generate_key().decode("ascii") if key is None else key
     credentials = CredentialStore(secret, str(tmp_path))
     states = StateStore(secret, str(tmp_path))
-    automation = KotbotAutomation(
-        credentials=credentials,
-        states=states,
-        backend=backend,
-        strategy_order=order,
-    )
-    return automation, credentials, states
+    return KotbotAutomation(credentials, states, backend), credentials, states
 
 
-# --- parse_strategy_order ---------------------------------------------------------
-
-
-def test_parse_strategy_order_keeps_configured_priority() -> None:
-    assert parse_strategy_order("vk,email") == ("vk", "email")
-
-
-def test_parse_strategy_order_appends_missing_and_drops_unknown() -> None:
-    assert parse_strategy_order("vk, telepathy") == ("vk", "email")
-
-
-def test_parse_strategy_order_falls_back_to_default_when_empty() -> None:
-    assert parse_strategy_order("") == ("email", "vk")
-
-
-# --- ступень 1: storage_state предпочтительной стратегии ---------------------------
-
-
-def test_stage1_uses_preferred_strategy_state(tmp_path: Path) -> None:
-    backend = FakeBackend(
-        checks={"email": SessionCheck(logged_in=True, storage_state=b"fresh-email")}
-    )
-    automation, _, states = _make(tmp_path, backend)
-    states.save_raw("email", b"stored-email")
-    states.save_raw("vk", b"stored-vk")
-
-    assert asyncio.run(automation.ensure_logged_in()) == "email"
-    # Проверяли только предпочтительную стратегию — вторую не трогали.
-    assert backend.check_calls == [("email", b"stored-email")]
-    # State-файл обновлён свежим состоянием.
-    assert states.load_raw("email") == b"fresh-email"
-    assert backend.login_calls == []
-
-
-def test_stage1_respects_configured_order(tmp_path: Path) -> None:
-    backend = FakeBackend(checks={"vk": SessionCheck(logged_in=True)})
-    automation, _, states = _make(tmp_path, backend, order=("vk", "email"))
-    states.save_raw("email", b"stored-email")
-    states.save_raw("vk", b"stored-vk")
-
-    assert asyncio.run(automation.ensure_logged_in()) == "vk"
-    assert backend.check_calls == [("vk", b"stored-vk")]
-
-
-def test_stage1_clears_needs_reauth_flag(tmp_path: Path) -> None:
-    backend = FakeBackend(checks={"email": SessionCheck(logged_in=True)})
-    automation, _, states = _make(tmp_path, backend)
-    states.save_raw("email", b"stored-email")
-    automation.mark_reauth_needed("email")
-
-    assert asyncio.run(automation.ensure_logged_in()) == "email"
+def _vk_flag(automation: KotbotAutomation) -> bool:
     strategies = automation.health()["strategies"]
     assert isinstance(strategies, dict)
-    assert strategies["email"]["needs_reauth"] is False
+    return bool(strategies["vk"]["needs_reauth"])
 
 
-# --- ступень 2: вторая стратегия --------------------------------------------------
-
-
-def test_stage2_falls_back_to_second_strategy_state(tmp_path: Path) -> None:
-    backend = FakeBackend(
-        checks={
-            "email": SessionCheck(logged_in=False),
-            "vk": SessionCheck(logged_in=True, storage_state=b"fresh-vk"),
-        }
-    )
+def test_saved_vk_session_is_used_and_refreshed(tmp_path: Path) -> None:
+    backend = FakeBackend(checks={"vk": SessionCheck(logged_in=True, storage_state=b"fresh-vk")})
     automation, _, states = _make(tmp_path, backend)
-    states.save_raw("email", b"stored-email")
     states.save_raw("vk", b"stored-vk")
+    automation.mark_reauth_needed("vk")
 
-    assert asyncio.run(automation.ensure_logged_in()) == "vk"
-    assert backend.check_calls == [("email", b"stored-email"), ("vk", b"stored-vk")]
+    asyncio.run(automation.ensure_logged_in())
+    assert backend.check_calls == [("vk", b"stored-vk")]
     assert states.load_raw("vk") == b"fresh-vk"
     assert backend.login_calls == []
+    assert _vk_flag(automation) is False
 
 
-def test_stage2_skips_strategy_without_saved_state(tmp_path: Path) -> None:
-    backend = FakeBackend(checks={"vk": SessionCheck(logged_in=True)})
-    automation, _, states = _make(tmp_path, backend)
-    states.save_raw("vk", b"stored-vk")
-
-    assert asyncio.run(automation.ensure_logged_in()) == "vk"
-    assert backend.check_calls == [("vk", b"stored-vk")]
-
-
-# --- ступень 3: скриптовый релогин ------------------------------------------------
-
-
-def test_stage3_relogins_with_saved_credentials(tmp_path: Path) -> None:
+def test_alive_email_session_does_not_open_ads_cabinet(tmp_path: Path) -> None:
     backend = FakeBackend(
-        checks={"email": SessionCheck(logged_in=False), "vk": SessionCheck(logged_in=False)},
-        logins={"vk": LoginOutcome(status="ok", storage_state=b"vk-state")},
+        checks={"email": SessionCheck(logged_in=True)}, logins={"email": LoginOutcome(status="ok")}
     )
     automation, credentials, states = _make(tmp_path, backend)
     states.save_raw("email", b"stored-email")
-    states.save_raw("vk", b"stored-vk")
-    credentials.save("vk", "+79990000000", "secret")
-
-    assert asyncio.run(automation.ensure_logged_in()) == "vk"
-    assert backend.login_calls == [("vk", "+79990000000", "secret")]
-    assert states.load_raw("vk") == b"vk-state"
-
-
-def test_stage3_tries_strategies_in_configured_order(tmp_path: Path) -> None:
-    backend = FakeBackend(
-        logins={
-            "email": LoginOutcome(status="error", error_code="invalid_credentials"),
-            "vk": LoginOutcome(status="ok", storage_state=b"vk-state"),
-        }
-    )
-    automation, credentials, _ = _make(tmp_path, backend)
     credentials.save("email", "user@example.com", "secret")
-    credentials.save("vk", "+79990000000", "secret")
-
-    assert asyncio.run(automation.ensure_logged_in()) == "vk"
-    assert [call[0] for call in backend.login_calls] == ["email", "vk"]
-
-
-def test_stage3_does_not_retry_when_code_is_required(tmp_path: Path) -> None:
-    # Неинтерактивный режим: код спросить некому → НЕ ретраим (защита от блокировки).
-    backend = FakeBackend(
-        logins={
-            "email": LoginOutcome(status="code_required", attempt="parked-flow"),
-            "vk": LoginOutcome(status="error", error_code="captcha_required"),
-        }
-    )
-    automation, credentials, _ = _make(tmp_path, backend)
-    credentials.save("email", "user@example.com", "secret")
-    credentials.save("vk", "+79990000000", "secret")
-
-    with pytest.raises(ReauthRequired):
-        asyncio.run(automation.ensure_logged_in())
-    assert [call[0] for call in backend.login_calls] == ["email", "vk"]
-    # Припаркованный флоу освобождён, флаги взведены.
-    assert backend.closed == ["parked-flow"]
-    strategies = automation.health()["strategies"]
-    assert isinstance(strategies, dict)
-    assert strategies["email"]["needs_reauth"] is True
-    assert strategies["vk"]["needs_reauth"] is True
-    assert automation.health()["healthy"] is False
-
-
-def test_stage3_skips_strategy_flagged_for_reauth(tmp_path: Path) -> None:
-    backend = FakeBackend(logins={"vk": LoginOutcome(status="ok", storage_state=b"vk-state")})
-    automation, credentials, _ = _make(tmp_path, backend)
-    credentials.save("email", "user@example.com", "secret")
-    credentials.save("vk", "+79990000000", "secret")
-    automation.mark_reauth_needed("email")
-
-    assert asyncio.run(automation.ensure_logged_in()) == "vk"
-    assert [call[0] for call in backend.login_calls] == ["vk"]
-
-
-def test_stage3_skips_strategy_without_credentials(tmp_path: Path) -> None:
-    backend = FakeBackend(logins={"vk": LoginOutcome(status="ok")})
-    automation, credentials, _ = _make(tmp_path, backend)
-    credentials.save("vk", "+79990000000", "secret")
-
-    assert asyncio.run(automation.ensure_logged_in()) == "vk"
-    assert [call[0] for call in backend.login_calls] == ["vk"]
-
-
-# --- ступень 4: всё мимо ----------------------------------------------------------
-
-
-def test_stage4_raises_reauth_required_without_state_and_credentials(tmp_path: Path) -> None:
-    backend = FakeBackend()
-    automation, _, _ = _make(tmp_path, backend)
 
     with pytest.raises(ReauthRequired):
         asyncio.run(automation.ensure_logged_in())
@@ -249,24 +91,68 @@ def test_stage4_raises_reauth_required_without_state_and_credentials(tmp_path: P
     assert backend.login_calls == []
 
 
-def test_stage4_raises_after_all_stages_fail(tmp_path: Path) -> None:
-    backend = FakeBackend(
-        checks={"email": SessionCheck(logged_in=False), "vk": SessionCheck(logged_in=False)},
-        logins={
-            "email": LoginOutcome(status="error", error_code="invalid_credentials"),
-            "vk": LoginOutcome(status="error", error_code="login_failed"),
-        },
-    )
-    automation, credentials, states = _make(tmp_path, backend)
-    states.save_raw("email", b"stored-email")
+def test_newer_login_is_not_overwritten_by_checked_state(tmp_path: Path) -> None:
+    automation, _, states = _make(tmp_path, backend := FakeBackend())
     states.save_raw("vk", b"stored-vk")
-    credentials.save("email", "user@example.com", "secret")
+
+    async def check(strategy: str, storage_state: bytes) -> SessionCheck:
+        states.save_raw("vk", b"newer-login")
+        return SessionCheck(logged_in=True, storage_state=b"refreshed-old")
+
+    backend.check_session = check  # type: ignore[method-assign]
+    asyncio.run(automation.ensure_logged_in())
+    assert states.load_raw("vk") == b"newer-login"
+
+
+def test_relogin_with_saved_credentials(tmp_path: Path) -> None:
+    backend = FakeBackend(logins={"vk": LoginOutcome(status="ok", storage_state=b"vk-state")})
+    automation, credentials, states = _make(tmp_path, backend)
+    states.save_raw("vk", b"stored-vk")
     credentials.save("vk", "+79990000000", "secret")
 
+    asyncio.run(automation.ensure_logged_in())
+    assert backend.login_calls == [("vk", "+79990000000", "secret")]
+    assert states.load_raw("vk") == b"vk-state"
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        LoginOutcome(status="code_required", attempt="parked-flow"),
+        LoginOutcome(status="error", error_code="captcha_required"),
+    ],
+)
+def test_refused_relogin_is_not_repeated(tmp_path: Path, outcome: LoginOutcome) -> None:
+    # Код спросить некому, а повторы грозят блокировкой аккаунта.
+    backend = FakeBackend(logins={"vk": outcome})
+    automation, credentials, _ = _make(tmp_path, backend)
+    credentials.save("vk", "+79990000000", "secret")
+
+    for _ in range(2):
+        with pytest.raises(ReauthRequired):
+            asyncio.run(automation.ensure_logged_in())
+    assert len(backend.login_calls) == 1
+    assert backend.closed == ([outcome.attempt] if outcome.attempt else [])
+    assert _vk_flag(automation) is True
+
+
+def test_busy_browser_is_not_a_lost_session(tmp_path: Path) -> None:
+    backend = FakeBackend(logins={"vk": LoginOutcome(status="error", error_code="browser_busy")})
+    automation, credentials, _ = _make(tmp_path, backend)
+    credentials.save("vk", "+79990000000", "secret")
+
+    with pytest.raises(FlowError) as error:
+        asyncio.run(automation.ensure_logged_in())
+    assert error.value.step == "browser_busy"
+    assert _vk_flag(automation) is False
+
+
+def test_nothing_saved_needs_operator(tmp_path: Path) -> None:
+    backend = FakeBackend()
+    automation, _, _ = _make(tmp_path, backend)
     with pytest.raises(ReauthRequired):
         asyncio.run(automation.ensure_logged_in())
-    assert len(backend.check_calls) == 2
-    assert len(backend.login_calls) == 2
+    assert (backend.check_calls, backend.login_calls) == ([], [])
 
 
 def test_ensure_logged_in_requires_configured_service(tmp_path: Path) -> None:

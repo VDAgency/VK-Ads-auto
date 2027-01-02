@@ -17,7 +17,7 @@ from services.delivery.email import human_message as email_human_message
 from services.delivery.telegram import human_message as telegram_human_message
 from services.invites_fallback import EmailOffer, offer_email
 
-from bot import api_client, userbot_watch
+from bot import api_client, screen, userbot_watch
 from bot.access import OperatorOnly
 from bot.api_client import ContactNotRecognized, CoreUnavailable, InviteCreated
 from bot.keyboards import BTN_SEND_BRIEF, email_fallback_keyboard, variant_keyboard
@@ -28,21 +28,23 @@ router.message.filter(OperatorOnly())
 router.callback_query.filter(OperatorOnly())
 
 _CHANNEL_LABEL = {"telegram": "Telegram", "email": "email"}
+_SENDING = "⏳ Отправляю анкету…"
 _CORE_DOWN = "Сервис временно недоступен, попробуйте позже."
 
 
 @router.message(or_f(Command("send_brief"), F.text == BTN_SEND_BRIEF))
-async def start_send_brief(message: Message, state: FSMContext) -> None:
+@router.callback_query(F.data == "go:send_brief")
+async def start_send_brief(event: Message | CallbackQuery, state: FSMContext) -> None:
     """Начать сценарий: спросить вариант брифа (+ баннер, если сессия не привязана)."""
-    user = message.from_user
+    user = event.from_user
     if user is not None:
         # Текст зависит от причины: «не подключён», «сеть не пускает» и «сервис лёг» —
         # разные ситуации с разными действиями оператора.
         banner = userbot_watch.banner_for(user.id)
         if banner is not None:
-            await message.answer(banner)
+            screen.note(event, banner)
     await state.set_state(SendBrief.choosing_variant)
-    await message.answer("Кому отправляем бриф?", reply_markup=variant_keyboard())
+    await screen.show(event, "Кому отправляем анкету?", variant_keyboard(), back="nav:clients")
 
 
 @router.callback_query(StateFilter(SendBrief.choosing_variant), F.data.startswith("variant:"))
@@ -52,11 +54,16 @@ async def choose_variant(callback: CallbackQuery, state: FSMContext) -> None:
     await state.update_data(variant=data.split(":", 1)[1])
     await state.set_state(SendBrief.entering_contact)
     if isinstance(callback.message, Message):
-        await callback.message.answer("Введите контакт клиента — email, телефон или @username:")
-    await callback.answer()
+        await screen.show(
+            callback.message,
+            "Введите контакт клиента: email, телефон или @username.",
+            back="go:send_brief",
+            howto="client_contact",
+        )
+    await screen.ack(callback)
 
 
-@router.message(StateFilter(SendBrief.entering_contact))
+@router.message(StateFilter(SendBrief.entering_contact), F.text)
 async def got_contact(message: Message, state: FSMContext) -> None:
     """Создать инвайт в ядре и показать оператору итог доставки (§8.1)."""
     contact_raw = (message.text or "").strip()
@@ -65,21 +72,22 @@ async def got_contact(message: Message, state: FSMContext) -> None:
         return
 
     data = await state.get_data()
+    await screen.busy(message, _SENDING)
     try:
         result = await api_client.create_invite(data["variant"], contact_raw, user.id)
     except ContactNotRecognized:
         # Остаёмся в состоянии — оператор вводит контакт заново.
-        await message.answer("Не распознал контакт. Введите email, телефон или @username.")
+        await screen.show(message, "Не распознал контакт. Введите email, телефон или @username.")
         return
     except CoreUnavailable:
         await state.clear()
-        await message.answer(_CORE_DOWN)
+        await screen.show(message, _CORE_DOWN)
         return
 
     offer = offer_email(result.status, result.channel, result.error, result.fallback_email)
     if offer is None:
         await state.clear()
-        await message.answer(_render_result(contact_raw, result))
+        await screen.show(message, _render_result(contact_raw, result))
         return
     await _offer_email_fallback(message, state, contact_raw, result, offer)
 
@@ -105,15 +113,17 @@ async def _offer_email_fallback(
     if offer.email:
         await state.set_state(SendBrief.offering_email)
         await state.update_data(fallback_email=offer.email)
-        await message.answer(
-            f"{text}\n\n📧 У этого клиента есть email — можно отправить бриф письмом.",
+        await screen.show(
+            message,
+            f"{text}\n\n📧 У этого клиента есть email — можно отправить анкету письмом.",
             reply_markup=email_fallback_keyboard(offer.email),
         )
         return
     await state.set_state(SendBrief.entering_fallback_email)
-    await message.answer(
-        f"{text}\n\n📧 Если знаете email клиента — пришлите его, отправлю бриф письмом. "
-        "Или просто перешлите текст выше вручную."
+    await screen.show(
+        message,
+        f"{text}\n\n📧 Если знаете email клиента — пришлите его, отправлю анкету письмом. "
+        "Или просто перешлите текст выше вручную.",
     )
 
 
@@ -130,7 +140,7 @@ async def send_to_known_email(callback: CallbackQuery, state: FSMContext) -> Non
             str(data["fallback_email"]),
             callback.from_user.id,
         )
-    await callback.answer()
+    await screen.ack(callback)
 
 
 @router.callback_query(StateFilter(SendBrief.offering_email), F.data == "invite_cancel")
@@ -139,11 +149,11 @@ async def decline_email(callback: CallbackQuery, state: FSMContext) -> None:
     await state.clear()
     message = _reply_target(callback)
     if message is not None:
-        await message.answer("Хорошо, письмо не отправляю.")
-    await callback.answer()
+        await screen.show(message, "Хорошо, письмо не отправляю.")
+    await screen.ack(callback)
 
 
-@router.message(StateFilter(SendBrief.entering_fallback_email))
+@router.message(StateFilter(SendBrief.entering_fallback_email), F.text)
 async def got_fallback_email(message: Message, state: FSMContext) -> None:
     """Оператор прислал email вручную — отправляем бриф письмом."""
     user = message.from_user
@@ -159,25 +169,26 @@ async def _create_email_invite(
     message: Message, state: FSMContext, variant: str, email: str, operator_id: int
 ) -> None:
     """Второй инвайт на email. Канал выбирает ядро по типу контакта — как обычно."""
+    await screen.busy(message, _SENDING)
     try:
         result = await api_client.create_invite(variant, email, operator_id)
     except ContactNotRecognized:
         # Остаёмся в состоянии: оператор поправит адрес.
-        await message.answer("Не похоже на email. Пришлите адрес вида ivan@mail.ru.")
+        await screen.show(message, "Не похоже на email. Пришлите адрес вида ivan@mail.ru.")
         return
     except CoreUnavailable:
         await state.clear()
-        await message.answer(_CORE_DOWN)
+        await screen.show(message, _CORE_DOWN)
         return
     await state.clear()
-    await message.answer(_render_result(email, result))
+    await screen.show(message, _render_result(email, result))
 
 
 def _render_result(contact: str, result: InviteCreated) -> str:
     """Текст оператору по трём сценариям §8.1 спеки."""
     if result.status == "sent" and result.channel in _CHANNEL_LABEL:
         label = _CHANNEL_LABEL[result.channel]
-        return f"✅ Отправлено клиенту {contact} через {label}. Ожидаем бриф."
+        return f"✅ Отправлено клиенту {contact} через {label}. Ждём анкету."
     if result.status == "sent" and result.channel == "manual":
         return (
             "📞 Автоотправка на телефон невозможна. Перешлите клиенту вручную:\n\n"

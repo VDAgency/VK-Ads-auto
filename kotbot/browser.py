@@ -15,9 +15,8 @@
   только из машинного имени шага и метки времени (никаких секретов).
 
 Что именно автоматизируем: вход в кабинет **ads.vk.ru** через VK ID (разведка
-2026-07-17, spec §10.1). Форма входа по почте на kotbot.ru не снималась и
-кабинет ads.vk.ru всё равно не авторизует — стратегия `email` честно отвечает
-`not_scouted`, селекторы не выдумываем.
+2026-07-17, spec §10.1). Стратегия `email` браузера не касается: это вход на сам
+kotbot.ru обычными запросами (`kotbot/site.py`), кабинет ads.vk.ru он не открывает.
 
 Playwright импортируется **только** внутри `PlaywrightLauncher.launch` — модуль
 импортируется на машине и в CI без установленных браузеров (spec §14), а тесты
@@ -30,13 +29,15 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Sequence
+import time
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
-from kotbot.adsvk_flow import is_logged_in, text_locator
+from kotbot.adsvk_flow import FlowError, is_logged_in, text_locator
 from kotbot.backend import LoginOutcome, SessionCheck
 from kotbot.config import KotbotSettings, get_settings
 from kotbot.pageapi import PageLike
@@ -49,6 +50,7 @@ from kotbot.selectors import (
     VKID_PASSWORD_INPUT,
     VKID_PHONE_INPUT,
 )
+from kotbot.site import KotbotSite
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +63,9 @@ SETTLE_MS = 1500
 # Задержка между символами при вводе в маскированные поля (телефон, ячейки кода).
 TYPE_DELAY_MS = 50
 
+# Сколько ждать занятый браузер: вход, припаркованный на экране кода, держит его до 5 минут.
+LOCK_WAIT_SECONDS = 60.0
+
 # Стратегии, поддержанные браузерным бэкендом (см. заголовок модуля про `email`).
 _SUPPORTED_STRATEGIES = ("email", "vk")
 
@@ -68,8 +73,33 @@ _SUPPORTED_STRATEGIES = ("email", "vk")
 # --- Протоколы браузера (в тестах реализуются фейками) ------------------------------
 
 
+@dataclass(frozen=True, slots=True)
+class FetchedFile:
+    """Ответ на скачивание файла сессией страницы."""
+
+    status: int
+    content_type: str
+    body: bytes
+
+
 class PageHandle(PageLike, Protocol):
     """Страница браузера: `PageLike` (его ждёт `adsvk_flow`) + скриншот для отладки."""
+
+    def current_url(self) -> str:
+        """Адрес страницы после всех перенаправлений."""
+        ...
+
+    async def html(self) -> str:
+        """Снимок разметки страницы."""
+        ...
+
+    async def scroll_to_first(self, selector: str) -> None:
+        """Прокрутить к первому такому элементу: VK дорисует историю выше."""
+        ...
+
+    async def fetch(self, url: str, max_bytes: int) -> FetchedFile:
+        """Скачать файл с куками страницы; просим не больше `max_bytes` + 1 байт."""
+        ...
 
     async def screenshot(self, path: str) -> None:
         """Сохранить PNG страницы по абсолютному пути."""
@@ -136,8 +166,10 @@ class PlaywrightBackend:
         self,
         settings: KotbotSettings | None = None,
         launcher: BrowserLauncher | None = None,
+        site: KotbotSite | None = None,
     ) -> None:
         self._settings = settings or get_settings()
+        self._site = site or KotbotSite(self._settings.site_url)
         self._launcher = launcher or PlaywrightLauncher(self._settings.nav_timeout_ms)
         self._lock = asyncio.Lock()
         self._browser: BrowserHandle | None = None
@@ -150,11 +182,13 @@ class PlaywrightBackend:
             logger.warning("kotbot: неизвестная стратегия входа %r", strategy)
             return LoginOutcome(status="error", error_code="invalid_strategy")
         if strategy == "email":
-            # Селекторы формы kotbot.ru не сняты на разведке — не выдумываем (§10.1).
-            logger.warning("kotbot: стратегия email не реализована браузером (not_scouted)")
-            return LoginOutcome(status="error", error_code="not_scouted")
+            # kotbot.ru пускает по почте обычным запросом: браузер не нужен.
+            return await self._site.login(login, password)
 
-        await self._lock.acquire()
+        try:
+            await self._acquire()
+        except FlowError as exc:
+            return LoginOutcome(status="error", error_code=exc.step)
         attempt: _Attempt | None = None
         try:
             browser = await self._ensure_browser()
@@ -201,7 +235,12 @@ class PlaywrightBackend:
 
     async def check_session(self, strategy: str, storage_state: bytes) -> SessionCheck:
         """Проверить браузером, жива ли сохранённая сессия (spec §4.2, ступени 1–2)."""
-        async with self._lock:
+        if strategy == "email":
+            # Почта открывает kotbot.ru, а не ads.vk.ru: там эта сессия всегда «чужая».
+            return await self._site.check(storage_state, time.time())
+        # Занятый браузер выходит наружу ошибкой: о самой сессии он ничего не говорит.
+        await self._acquire()
+        try:
             browser = await self._ensure_browser()
             context = await browser.new_context(storage_state)
             page = await context.new_page()
@@ -217,6 +256,44 @@ class PlaywrightBackend:
                 return SessionCheck(logged_in=False)
             finally:
                 await context.close()
+        finally:
+            self._lock.release()
+
+    @asynccontextmanager
+    async def open_session(
+        self, load_state: Callable[[], bytes]
+    ) -> AsyncIterator[tuple[ContextHandle, PageHandle]]:
+        """Страница с сохранённой сессией под общим Lock (чат VK).
+
+        Сессию читаем уже под Lock: пока ждали браузер, оператор мог войти заново.
+        Скриншотов при сбое нет намеренно: на экране личная переписка.
+        """
+        await self._acquire()
+        try:
+            storage_state = load_state()
+            try:
+                browser = await self._ensure_browser()
+                context = await browser.new_context(storage_state)
+            except Exception as exc:
+                # Упавший Chromium сам не оживёт: забываем его, следующий вызов поднимет новый.
+                logger.warning("kotbot: браузер не открылся (%s)", type(exc).__name__)
+                with suppress(Exception):
+                    await self.close()
+                raise FlowError("browser") from exc
+            try:
+                try:
+                    page = await context.new_page()
+                except Exception as exc:
+                    raise FlowError("browser") from exc
+                yield context, page
+            finally:
+                try:
+                    await context.close()
+                except Exception as exc:
+                    # Действие уже состоялось: сбой уборки не должен выглядеть его отказом.
+                    logger.warning("kotbot: контекст не закрылся (%s)", type(exc).__name__)
+        finally:
+            self._lock.release()
 
     async def close(self) -> None:
         """Закрыть браузер (остановка сервиса). Повторный вызов безопасен."""
@@ -307,6 +384,14 @@ class PlaywrightBackend:
         return LoginOutcome(status="error", error_code="captcha_required")
 
     # --- инфраструктура -------------------------------------------------------------
+
+    async def _acquire(self) -> None:
+        """Занять браузер; не дождались: `FlowError("browser_busy")`, а не вечное ожидание."""
+        try:
+            async with asyncio.timeout(LOCK_WAIT_SECONDS):
+                await self._lock.acquire()
+        except TimeoutError:
+            raise FlowError("browser_busy") from None
 
     async def _ensure_browser(self) -> BrowserHandle:
         """Ленивый старт браузера: поднимаем на первом флоу, дальше переиспользуем."""
@@ -456,12 +541,39 @@ class _PwPage:
     async def screenshot(self, path: str) -> None:
         await self._page.screenshot(path=path)
 
+    def current_url(self) -> str:
+        url: str = self._page.url
+        return url
+
+    async def html(self) -> str:
+        html: str = await self._page.content()
+        return html
+
+    async def scroll_to_first(self, selector: str) -> None:
+        # Не проверено вживую, что этого достаточно для подгрузки истории.
+        await self._page.locator(selector).first.evaluate("node => node.scrollIntoView()")
+
+    async def fetch(self, url: str, max_bytes: int) -> FetchedFile:
+        # Range не даёт большому файлу целиком лечь в память. Не проверено вживую.
+        response = await self._page.context.request.get(
+            url, headers={"Range": f"bytes=0-{max_bytes}"}
+        )
+        try:
+            return FetchedFile(
+                status=response.status,
+                content_type=response.headers.get("content-type", ""),
+                body=await response.body(),
+            )
+        finally:
+            await response.dispose()
+
 
 __all__ = [
     "LAUNCH_ARGS",
     "BrowserHandle",
     "BrowserLauncher",
     "ContextHandle",
+    "FetchedFile",
     "PageHandle",
     "PlaywrightBackend",
     "PlaywrightLauncher",

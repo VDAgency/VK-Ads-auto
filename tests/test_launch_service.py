@@ -202,10 +202,13 @@ def test_kotbot_channel_only_when_base_url_set() -> None:
     assert isinstance(adapters[Channel.KOTBOT], KotbotAdapter)
 
 
-def test_default_channel_is_kotbot_when_configured() -> None:
-    config = _channel_config(Settings(_env_file=None, kotbot_base_url="http://kotbot:8002"))
-    assert config.default is Channel.KOTBOT
+def test_kotbot_address_alone_does_not_switch_the_channel() -> None:
+    """Запуск идёт через VK API, даже если адрес kotbot задан, а VK не отвечает (AC24)."""
+    cfg = _live_settings(kotbot_base_url=_KOTBOT_URL)
+    config = _channel_config(cfg)
+    assert config.default is Channel.VK_API
     assert config.forced is None
+    assert list(_build_router(cfg, SecretStr("tok"))._adapters) == [Channel.VK_API]
 
 
 def test_forced_channel_from_settings() -> None:
@@ -450,8 +453,12 @@ def test_fallback_to_stub_warns_operator() -> None:
 
 
 def _kotbot_settings() -> Settings:
-    """Настройки «канал kotbot включён»: боевой канал ожидается, автозапуск разрешён."""
-    return _settings(kotbot_base_url=_KOTBOT_URL, vk_campaign_autostart=True)
+    """Настройки «канал kotbot выбран явно»: боевой канал ожидается, автозапуск разрешён."""
+    return _settings(
+        kotbot_base_url=_KOTBOT_URL,
+        integration_forced_channel="kotbot",
+        vk_campaign_autostart=True,
+    )
 
 
 async def _launch_with_kotbot(session: AsyncSession, action: httpx.Response) -> tuple[str, str]:
@@ -506,6 +513,7 @@ def test_kotbot_not_implemented_falls_back_to_stub_without_fake_success() -> Non
     assert persisted_status == "prepared"
     assert external_id.startswith("stub-campaign")
     assert "не запущена" in message
+    assert "kotbot" in message
     assert sent and "⚠️" in sent[0]
 
 

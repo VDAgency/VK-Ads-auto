@@ -23,24 +23,29 @@ import logging
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
+from typing import Literal
 from urllib.parse import urlsplit
 
+import httpx
 from config.settings import Settings, get_settings
 from db.community_tokens import find_decrypted_token
-from db.models import Brief, Campaign, Creative
+from db.models import AdAccount, Brief, Campaign, Creative
 from db.repositories import (
     create_cabinet_row,
+    find_active_ad_account_by_external_id,
     find_cabinet,
+    get_ad_account,
     get_brief,
     get_cabinet,
     get_campaign,
     list_campaigns_for_brief,
+    lock_ad_account,
     lock_brief_for_launch,
     save_brief_object_resolution,
-    set_campaign_status,
+    save_stat,
 )
-from integrations.adapter import PlatformAdapter
+from integrations.adapter import CampaignPartlyStartedError, PlatformAdapter
 from integrations.channels import Channel, ChannelConfig, ChannelRouter, NoHealthyChannelError
 from integrations.kotbot_http import KotbotAdapter
 from integrations.stub import StubAdapter
@@ -51,13 +56,17 @@ from integrations.vk_surfaces import surface_for
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from services import campaign_status
 from services.ad_accounts import (
+    HEALTH_HEALTHY,
+    HEALTH_UNAUTHORIZED,
     AccountNotFoundError,
     AdAccountView,
     AmbiguousAdAccountError,
-    NoAdAccountError,
     TokenUnavailableError,
+    check_health,
     get_account,
+    list_accounts_for_client,
     mark_unauthorized,
     resolve_default_account,
     resolve_token,
@@ -74,6 +83,7 @@ from services.brief_parser import (
 from services.brief_view import field_value, get_brief_card, tax_id
 from services.goals import launch_goal_title
 from services.launch import (
+    UNCERTAIN_PREFIX,
     LaunchResult,
     balance_below_daily_budget,
     daily_budget_rub,
@@ -89,11 +99,18 @@ from services.mapping import (
 from services.notifier import notify_operator
 from services.secret_box import NotConfiguredError
 from services.senler import detect_senler
+from services.stats import fetch_campaign_stats
 
 logger = logging.getLogger(__name__)
 
 # Канал заглушки в `Cabinet.channel` (набор: kotbot | vk_api | stub).
 STUB_CHANNEL = "stub"
+
+# Сколько ждать, прежде чем верить VK, что неподтверждённой кампании у него нет.
+_UNCERTAIN_SETTLES_IN = timedelta(minutes=10)
+
+# Ключ в `Campaign.spec_json`: просили ли сразу включить показы.
+_AUTOSTART_KEY = "autostart"
 
 # Статусы площадки, которые считаем модерацией (VK отдаёт `moderation`/`pending`).
 # Публичная константа: тем же признаком пользуется синк статистики (`services/stats_sync`).
@@ -246,8 +263,27 @@ class BudgetBelowMinimumError(Exception):
         self.surface_title = surface_title
 
 
+class CampaignAccessError(Exception):
+    """Доступа к кабинету этой кампании нет. Текст исключения готов для оператора."""
+
+
 class CampaignStopError(Exception):
-    """Площадка не смогла остановить кампанию (сеть/недоступный канал)."""
+    """Площадка не смогла остановить кампанию. Текст готов для оператора."""
+
+
+class CampaignStartError(Exception):
+    """Показы не включены. `message` готов для оператора, `code` для канала.
+
+    Коды отказа до обращения к площадке: `stub_campaign`, `already_running`,
+    `status_not_allowed`, `live_disabled`, `ad_account_unavailable`. От площадки:
+    `platform_error` (статус не изменился), `start_uncertain` (показы могли начаться,
+    остановить не удалось, статус `launched`).
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,20 +296,26 @@ class LaunchOutcome:
 
 
 _PREPARED_MSG = (
-    "🚀 Креатив принят, кампания подготовлена по брифу.\n"
-    "Боевой запуск в VK включится после подтверждения агентского статуса ИП "
-    "и доступа к VK API."
+    "📝 Кампания подготовлена по анкете, в VK ничего не создано.\n"
+    "Причина: создание кампаний в VK выключено в настройках сервера (VK_LIVE_CAMPAIGNS)."
 )
-_LAUNCHED_MSG = "🚀 Креатив принят, кампания запущена в VK и добавлена в отслеживание."
+_LAUNCHED_MSG = "🚀 Кампания запущена в VK и добавлена в отслеживание."
 _CREATED_NOT_STARTED_MSG = (
-    "🚀 Креатив принят, кампания создана на площадке, но НЕ запущена: "
-    "автозапуск выключен (VK_CAMPAIGN_AUTOSTART).\n"
-    "Проверьте кампанию глазами и запустите вручную — деньги пока не тратятся."
+    "✅ Кампания создана в VK остановленной и пока НЕ запущена, деньги не тратятся.\n"
+    "Проверьте её и включите показы."
 )
-_FALLBACK_MSG = (
-    "⚠️ Боевой канал недоступен — кампания подготовлена, но не запущена.\n"
-    "Проверьте канал (VK API / kotbot) и повторите загрузку креатива."
+_START_FAILED_MSG = (
+    "⚠️ Кампания создана в VK, но включить показы не удалось. Она остановлена, "
+    "деньги не тратятся.\nПопробуйте включить показы ещё раз."
 )
+
+# Причины, по которым кампания осталась только подготовленной.
+_KEYS_REJECTED = (
+    "VK отклонил ключи рекламного кабинета, продлить доступ не удалось. "
+    "Обновите ключи кабинета и повторите запуск."
+)
+_VK_UNREACHABLE = "VK не ответил на проверку связи. Повторите запуск позже."
+_KOTBOT_FAILED = "сервис kotbot не выполнил запуск."
 _SENLER_UNVERIFIED_NOTE = (
     "⚠️ Подключение Senler к сообществу проверить не удалось — сверьте вручную, "
     "что чат-бот отвечает на сообщения."
@@ -302,8 +344,7 @@ def _build_adapters(settings: Settings, vk_token: SecretStr) -> dict[Channel, Pl
 
 
 def _channel_config(settings: Settings) -> ChannelConfig:
-    """Канал по умолчанию + ручной переключатель (`integration_forced_channel`)."""
-    default = Channel.KOTBOT if settings.kotbot_base_url else Channel.VK_API
+    """Канал по умолчанию (VK API) + ручной переключатель (`integration_forced_channel`)."""
     forced: Channel | None = None
     raw = settings.integration_forced_channel.strip()
     if raw:
@@ -311,18 +352,27 @@ def _channel_config(settings: Settings) -> ChannelConfig:
             forced = Channel(raw)
         except ValueError:
             logger.warning("Unknown INTEGRATION_FORCED_CHANNEL %r ignored", raw)
-    return ChannelConfig(default=default, forced=forced)
+    return ChannelConfig(forced=forced)
 
 
 def _build_router(settings: Settings, vk_token: SecretStr) -> ChannelRouter:
-    """Роутер каналов: адаптеры + конфиг выбора (health-check и фолбэк внутри)."""
-    return ChannelRouter(_build_adapters(settings, vk_token), _channel_config(settings))
+    """Роутер каналов: адаптеры + конфиг выбора (health-check и фолбэк внутри).
+
+    kotbot участвует, только если выбран явно: сам по себе его адрес в настройках
+    запуск туда не уводит, даже когда VK не отвечает (spec 2027-01-02 §10).
+    """
+    adapters = _build_adapters(settings, vk_token)
+    config = _channel_config(settings)
+    if config.forced is not Channel.KOTBOT:
+        adapters.pop(Channel.KOTBOT, None)
+    return ChannelRouter(adapters, config)
 
 
 def _live_channel_expected(settings: Settings, vk_token: SecretStr) -> bool:
     """Ждали ли мы боевого канала (есть ли что «терять» при фолбэке на заглушку)."""
     token = vk_token.get_secret_value()
-    return bool(settings.kotbot_base_url) or bool(token and settings.vk_live_campaigns)
+    kotbot = bool(settings.kotbot_base_url) and _channel_config(settings).forced is Channel.KOTBOT
+    return kotbot or bool(token and settings.vk_live_campaigns)
 
 
 def _channel_name(channel: Channel, adapter: PlatformAdapter) -> str:
@@ -416,6 +466,25 @@ def _is_stub_campaign(campaign: Campaign) -> bool:
     return campaign.external_id is not None and campaign.external_id.startswith("stub-campaign-")
 
 
+def uncertain_reference(campaign: Campaign) -> str | None:
+    """Пометка в названии, если неизвестно, есть ли кампания в VK; иначе `None`."""
+    external_id = campaign.external_id or ""
+    if not external_id.startswith(UNCERTAIN_PREFIX):
+        return None
+    return external_id.removeprefix(UNCERTAIN_PREFIX)
+
+
+def meant_to_start(campaign: Campaign) -> bool:
+    """Создавалась ли кампания сразу с показами. Не записано — считаем, что нет."""
+    return bool((campaign.spec_json or {}).get(_AUTOSTART_KEY))
+
+
+def created_at(campaign: Campaign) -> datetime:
+    """Время создания с часовым поясом: SQLite его теряет."""
+    moment = campaign.created_at
+    return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
+
+
 async def _check_no_active_campaign(
     session: AsyncSession, account_id: int, brief_id: int, *, allow_relaunch: bool
 ) -> None:
@@ -504,30 +573,104 @@ def _is_unauthorized(exc: BaseException) -> bool:
     return status_code in (401, 403)
 
 
+async def recheck_ad_account(
+    session: AsyncSession, account_id: int, ad_account_id: int, settings: Settings
+) -> AdAccountView | None:
+    """Проверить доступ к кабинету и при необходимости продлить ключи.
+
+    Отдельной транзакцией, как `ad_accounts._renew_early`: новый ключ не должен
+    пропасть, если вызывающий откатится, а незакоммиченная правка строки здесь
+    заблокировала бы следующее продление навсегда. Блокировка строки не даёт двум
+    проверкам продлить ключи дважды. `None` — кабинета у тенанта нет.
+    """
+    async with AsyncSession(session.bind, expire_on_commit=False) as own:
+        locked = await lock_ad_account(own, account_id, ad_account_id)
+        if locked is None:
+            return None
+        view = await check_health(own, account_id, ad_account_id, settings=settings)
+        await own.commit()
+    row = await get_ad_account(session, account_id, ad_account_id)
+    if row is not None:
+        await session.refresh(row)
+    return view
+
+
+async def _restore_access(
+    session: AsyncSession, account_id: int, ad_account_id: int, settings: Settings
+) -> tuple[SecretStr | None, str]:
+    """Рабочий токен после отказа VK либо `None` и причина словами для оператора."""
+    checked = await recheck_ad_account(session, account_id, ad_account_id, settings)
+    if checked is None or checked.health == HEALTH_UNAUTHORIZED:
+        return None, _KEYS_REJECTED
+    if checked.health != HEALTH_HEALTHY:
+        return None, _VK_UNREACHABLE
+    return await resolve_token(session, account_id, ad_account_id, settings=settings), ""
+
+
+def _failure_reason(exc: BaseException, channel: Channel) -> str:
+    """Настоящая причина отказа площадки словами, без технических подробностей."""
+    if channel is Channel.KOTBOT:
+        return _KOTBOT_FAILED
+    if _is_unauthorized(exc):
+        return _KEYS_REJECTED
+    status_code = getattr(getattr(exc, "response", None), "status_code", None)
+    if status_code is not None and status_code < 500:
+        return f"VK не принял запрос (код {status_code})."
+    if isinstance(exc, httpx.HTTPError):
+        return "VK не ответил вовремя, кампания не создана. Повторите запуск позже."
+    return "внутренняя ошибка, подробности в журнале сервера."
+
+
 async def _resolve_ad_account(
     session: AsyncSession,
     account_id: int,
     ad_account_id: int | None,
     settings: Settings,
+    client_id: int | None,
 ) -> tuple[AdAccountView, SecretStr]:
     """Выбранный кабинет и его токен.
 
     Отдельная функция, потому что оба значения нужны в разных местах запуска:
     токен уходит в адаптер, а сам кабинет — в `external_ref` и в `Campaign`.
 
-    Оператор не выбрал кабинет (`ad_account_id is None`) — берём кабинет по
-    умолчанию (`resolve_default_account`): единственный активный. Кабинетов нет
+    Оператор не выбрал кабинет (`ad_account_id is None`) — берём собственный кабинет
+    клиента, затем общий (`_account_for_client`), затем кабинет по умолчанию
+    (`resolve_default_account`): единственный активный. Кабинетов нет
     или их несколько — явная ошибка (`NoAdAccountError`/`AmbiguousAdAccountError`),
     а не угадывание и не токен из окружения: `VK_ADS_ACCESS_TOKEN` для запуска
     больше не используется (только для одноразового посева, `seed_from_env`).
     """
     if ad_account_id is None:
-        return await resolve_default_account(session, account_id, settings=settings)
+        own_or_shared = await _account_for_client(session, account_id, client_id, settings)
+        if own_or_shared is None:
+            return await resolve_default_account(session, account_id, settings=settings)
+        token = await resolve_token(session, account_id, own_or_shared.id, settings=settings)
+        return own_or_shared, token
     view = await get_account(session, account_id, ad_account_id)
     if view is None:
         raise AccountNotFoundError(str(ad_account_id))
     token = await resolve_token(session, account_id, ad_account_id, settings=settings)
     return view, token
+
+
+async def _account_for_client(
+    session: AsyncSession, account_id: int, client_id: int | None, settings: Settings
+) -> AdAccountView | None:
+    """Кабинет клиента, если оператор не выбрал: собственный раньше общего.
+
+    `None` — клиенту не подходит ни один. Несколько равноценных — явная ошибка:
+    чей бюджет тратить, решает оператор.
+    """
+    if client_id is None:
+        return None
+    views = await list_accounts_for_client(
+        session, account_id, client_id, refresh_stale=False, settings=settings
+    )
+    candidates = [view for view in views if view.client_id == client_id] or views
+    candidates = [view for view in candidates if view.is_usable] or candidates
+    if len(candidates) > 1:
+        raise AmbiguousAdAccountError(f"{len(candidates)} ad accounts suit client {client_id}")
+    return candidates[0] if candidates else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -615,7 +758,9 @@ async def launch_preview(
     if card is None:
         raise BriefNotFoundError(str(brief_id))
 
-    ad_account, _token = await _resolve_ad_account(session, account_id, ad_account_id, cfg)
+    ad_account, _token = await _resolve_ad_account(
+        session, account_id, ad_account_id, cfg, card.client_id
+    )
 
     budget_text = field_value(card, "Бюджет")
     amount, needs_discussion = parse_budget(budget_text)
@@ -677,12 +822,14 @@ async def _resolve_cabinet(
     (`_resolve_ad_account`) — явно оператором либо как единственный активный,
     поэтому заводить кабинет на площадке отсюда больше не требуется.
     """
+    external_ref = ad_account.external_id
     if client_id is not None:
         existing = await find_cabinet(session, account_id, client_id, channel_name, spec.object_url)
-        if existing is not None:
-            return existing.external_ref or "", existing.id
+        # Тот же объект, но другой рекламный кабинет: заводим новую строку, иначе
+        # кампания числилась бы за чужим кабинетом.
+        if existing is not None and existing.external_ref in (None, "", external_ref):
+            return external_ref, existing.id
 
-    external_ref = ad_account.external_id
     if client_id is None:
         # Бриф без клиента (редкий случай): кабинет не персистим — FK не заполнить.
         return external_ref, None
@@ -750,7 +897,12 @@ async def _prepare_on_platform(
         budget_limit_day=daily_budget_rub(spec),
         autostart=autostart,
     )
-    status = await _refine_status(adapter, result.campaign_id) if result.launched else "prepared"
+    if result.issue == "creation_uncertain":
+        status = campaign_status.LAUNCHED
+    elif result.launched:
+        status = await _refine_status(adapter, result.campaign_id)
+    else:
+        status = campaign_status.PREPARED
     return cabinet_id, result, status
 
 
@@ -892,7 +1044,9 @@ async def launch_from_creative(
 
     # Кабинет разбираем до брифа: его пригодность от брифа не зависит, а оператор
     # должен узнать про мёртвый доступ сразу, а не после разбора полей.
-    ad_account, vk_token = await _resolve_ad_account(session, account_id, ad_account_id, cfg)
+    ad_account, vk_token = await _resolve_ad_account(
+        session, account_id, ad_account_id, cfg, brief.client_id
+    )
 
     # Разбор УЖЕ СОХРАНЁННОГО брифа, не приём нового — `require_tax_id=False`
     # явно: среди старых брифов физлиц есть такие, где ИНН не спрашивали
@@ -958,6 +1112,14 @@ async def launch_from_creative(
         )
 
     channel, adapter, fallback = await _select_channel(cfg, router, vk_token)
+    reason = _KOTBOT_FAILED
+    if fallback and cfg.vk_live_campaigns:
+        # Просроченный ключ валит уже проверку связи: до боевого вызова, который
+        # вернул бы 401, дело не доходит. Продлеваем и пробуем ещё раз.
+        fresh_token, reason = await _restore_access(session, account_id, ad_account.id, cfg)
+        if fresh_token is not None:
+            channel, adapter, fallback = await _select_channel(cfg, router, fresh_token)
+            reason = _VK_UNREACHABLE
 
     async def prepare(platform: PlatformAdapter) -> tuple[int | None, LaunchResult, str]:
         return await _prepare_on_platform(
@@ -974,15 +1136,29 @@ async def launch_from_creative(
             ad_account=ad_account,
         )
 
+    async def prepare_renewing(
+        platform: PlatformAdapter,
+    ) -> tuple[int | None, LaunchResult, str]:
+        try:
+            return await prepare(platform)
+        except Exception as exc:
+            if channel is not Channel.VK_API or not _is_unauthorized(exc):
+                raise
+            # Ошибка до создания кампании (`run_campaign`), повтор её не удвоит.
+            token, _ = await _restore_access(session, account_id, ad_account.id, cfg)
+            if token is None:
+                raise
+            return await prepare(_build_adapters(cfg, token)[Channel.VK_API])
+
     try:
-        cabinet_id, result, status = await prepare(adapter)
+        cabinet_id, result, status = await prepare_renewing(adapter)
     except Exception as exc:  # noqa: BLE001 — любой отказ канала → честный фолбэк, не 500
         if isinstance(adapter, StubAdapter):
             # Заглушка ничего не мутирует: её падение — баг, а не отказ канала.
             raise
         # Отозванный токен — не «канал моргнул»: помечаем кабинет мёртвым сразу,
         # чтобы оператор увидел причину в списке, а не гадал по фолбэку.
-        if _is_unauthorized(exc):
+        if channel is Channel.VK_API and _is_unauthorized(exc):
             await mark_unauthorized(
                 session, account_id, ad_account.id, "VK отклонил токен при запуске"
             )
@@ -991,6 +1167,7 @@ async def launch_from_creative(
         logger.exception("Channel %s failed during launch; falling back to stub", channel.value)
         adapter = StubAdapter()
         fallback = True
+        reason = _failure_reason(exc, channel)
         cabinet_id, result, status = await prepare(adapter)
 
     is_live = not isinstance(adapter, StubAdapter)
@@ -1000,28 +1177,57 @@ async def launch_from_creative(
         client_id=brief.client_id,
         cabinet_id=cabinet_id,
         ad_account_id=ad_account.id,
-        status=status,
+        status=campaign_status.PREPARED,
         objective=spec.objective,
-        spec_json=asdict(spec),
+        spec_json={**asdict(spec), _AUTOSTART_KEY: cfg.vk_campaign_autostart},
         external_id=result.campaign_id,
-        launched_at=datetime.now(UTC) if result.launched else None,
     )
     session.add(campaign)
     await session.flush()
+    await campaign_status.transition(session, campaign, status)
 
-    message = _outcome_message(status, is_live=is_live, fallback=fallback)
+    message = _outcome_message(
+        status,
+        result,
+        is_live=is_live,
+        fallback_reason=reason if fallback else None,
+        ad_account=ad_account,
+    )
     if senler_note:
         message = f"{message}\n{senler_note}"
-    if fallback:
+    if fallback or result.issue:
         # Честная обратная связь: успех не имитируем (CLAUDE.md §7).
         await notify_operator(message)
     return LaunchOutcome(campaign_status=status, campaign_id=campaign.id, message=message)
 
 
-def _outcome_message(status: str, *, is_live: bool, fallback: bool) -> str:
+def _outcome_message(
+    status: str,
+    result: LaunchResult,
+    *,
+    is_live: bool,
+    fallback_reason: str | None,
+    ad_account: AdAccountView,
+) -> str:
     """Сообщение оператору по факту: запущено / создано без запуска / только подготовлено."""
-    if fallback:
-        return _FALLBACK_MSG
+    if fallback_reason is not None:
+        return f"⚠️ Кампания подготовлена, но не запущена.\nПричина: {fallback_reason}"
+    if result.issue == "creation_uncertain":
+        return (
+            "🚨 Кампания могла появиться в VK, но VK это не подтвердил: показы могут идти и "
+            f"тратить деньги.\nОткройте рекламный кабинет «{ad_account.title}» "
+            f"(№{ad_account.external_id}) и найдите кампанию с пометкой "
+            f"{result.campaign_id.removeprefix(UNCERTAIN_PREFIX)} в названии. Если она есть, "
+            "остановите её там или здесь. Не создавайте кампанию заново, пока не проверите."
+        )
+    if result.issue == "stop_failed":
+        return (
+            "🚨 Кампания создана в VK, но остановить её не удалось: показы могут идти и "
+            "тратить деньги.\nОстановите её здесь или в рекламном кабинете VK. "
+            f"Номер кампании в VK: {result.campaign_id}"
+        )
+    if result.issue == "start_failed":
+        return _START_FAILED_MSG
     if status in ("launched", "moderation"):
         return _LAUNCHED_MSG
     if is_live:
@@ -1035,7 +1241,7 @@ def adapter_for_channel(
     """Адаптер канала, которым кампания была создана (для остановки/статуса/статистики).
 
     `vk_token` обязателен — токен кабинета, к которому относится кампания
-    (см. `campaign_vk_token`). Неизвестное имя канала (в т.ч. `stub`) → заглушка:
+    (см. `campaign_access`). Неизвестное имя канала (в т.ч. `stub`) → заглушка:
     боевых мутаций не делаем.
     """
     adapters = _build_adapters(settings, vk_token)
@@ -1046,66 +1252,133 @@ def adapter_for_channel(
     return adapters.get(channel, StubAdapter())
 
 
-async def campaign_vk_token(
-    session: AsyncSession, account_id: int, campaign: Campaign, settings: Settings
-) -> SecretStr | None:
-    """Токен кабинета, в котором заведена кампания (для остановки и статистики).
-
-    При нескольких кабинетах токен из окружения больше не годится: остановить
-    кампанию можно только тем доступом, которым она создавалась. `None` — у
-    кампаний, созданных до мультикабинетности, либо если кабинет уже удалён:
-    вызывающая сторона в этом случае берёт кабинет по умолчанию
-    (`resolve_default_account`), а не токен из окружения.
-    """
-    if campaign.ad_account_id is None:
-        return None
-    try:
-        return await resolve_token(session, account_id, campaign.ad_account_id, settings=settings)
-    except (AccountNotFoundError, TokenUnavailableError, NotConfiguredError):
-        logger.warning(
-            "campaign %s references ad account %s without a usable token",
-            campaign.id,
-            campaign.ad_account_id,
-        )
-        return None
-
-
 async def campaign_channel(session: AsyncSession, account_id: int, campaign: Campaign) -> str:
-    """Имя канала кампании (по её кабинету). Без кабинета — заглушка."""
-    if campaign.cabinet_id is None:
+    """Имя канала кампании (по её кабинету).
+
+    Без строки `cabinet` кампания всё равно может быть настоящей: считать её
+    заглушкой значило бы «останавливать» её, не обращаясь к VK.
+    """
+    if _is_stub_campaign(campaign):
         return STUB_CHANNEL
-    cabinet = await get_cabinet(session, account_id, campaign.cabinet_id)
-    return cabinet.channel if cabinet is not None else STUB_CHANNEL
+    if campaign.cabinet_id is not None:
+        cabinet = await get_cabinet(session, account_id, campaign.cabinet_id)
+        if cabinet is not None:
+            return cabinet.channel
+    return Channel.VK_API.value
 
 
-async def resolve_channel_vk_token(
+async def _campaign_ad_account(
+    session: AsyncSession, account_id: int, campaign: Campaign
+) -> AdAccount | None:
+    """Рекламный кабинет, в котором заведена кампания (spec 2027-01-02, У10).
+
+    Свой кабинет, а если он в архиве, активный с тем же VK-номером (подключили
+    заново). У кампаний без `ad_account_id` номер берём из строки `cabinet`. Другой
+    кабинет не подставляем никогда: это чужой доступ.
+    """
+    external_id: str | None = None
+    if campaign.ad_account_id is not None:
+        row = await get_ad_account(session, account_id, campaign.ad_account_id)
+        if row is not None:
+            if row.status == "active":
+                return row
+            external_id = row.external_id
+    if external_id is None and campaign.cabinet_id is not None:
+        cabinet = await get_cabinet(session, account_id, campaign.cabinet_id)
+        external_id = cabinet.external_ref if cabinet is not None else None
+    if not external_id:
+        return None
+    return await find_active_ad_account_by_external_id(session, account_id, external_id)
+
+
+@dataclass(frozen=True, slots=True)
+class CampaignAccess:
+    """Чем обращаться к площадке по кампании. `ad_account_id` — только у VK."""
+
+    adapter: PlatformAdapter
+    ad_account_id: int | None = None
+
+
+async def campaign_access(
+    session: AsyncSession, account_id: int, campaign: Campaign, settings: Settings
+) -> CampaignAccess:
+    """Адаптер с доступом кабинета САМОЙ кампании (остановка, включение, статистика).
+
+    Каналам `stub` и `kotbot` токен VK не нужен. Бросает `CampaignAccessError`.
+    """
+    channel_name = await campaign_channel(session, account_id, campaign)
+    if channel_name != Channel.VK_API.value:
+        return CampaignAccess(adapter_for_channel(settings, channel_name, SecretStr("")))
+    if not settings.vk_live_campaigns:
+        # Заглушка здесь «остановила» бы идущую кампанию и записала нули вместо метрик.
+        raise CampaignAccessError(
+            "Работа с кампаниями VK выключена в настройках сервера (VK_LIVE_CAMPAIGNS)."
+        )
+    row = await _campaign_ad_account(session, account_id, campaign)
+    if row is None:
+        raise CampaignAccessError(
+            "Рекламный кабинет этой кампании удалён или отключён. Подключите его "
+            "заново или управляйте кампанией в самом VK."
+        )
+    try:
+        token = await resolve_token(session, account_id, row.id, settings=settings)
+    except (AccountNotFoundError, TokenUnavailableError, NotConfiguredError) as exc:
+        raise CampaignAccessError(
+            "Ключи рекламного кабинета этой кампании недоступны. Обновите их."
+        ) from exc
+    return CampaignAccess(adapter_for_channel(settings, channel_name, token), row.id)
+
+
+async def _on_platform(
     session: AsyncSession,
     account_id: int,
-    campaign: Campaign,
-    channel_name: str,
+    access: CampaignAccess,
     settings: Settings,
-) -> SecretStr | None:
-    """Токен для канала, которым заведена кампания. `None` — кабинет не определить.
+    operation: Callable[[PlatformAdapter], Awaitable[None]],
+) -> PlatformAdapter:
+    """Выполнить действие, при отказе в доступе продлив ключи и повторив один раз.
 
-    Порядок: токен кабинета самой кампании → для не-VK каналов пустой токен →
-    кабинет по умолчанию.
-
-    Каналам `stub` и `kotbot` токен VK не нужен: заглушка его игнорирует, а kotbot
-    ходит своим доступом. Требовать ради них заведённый кабинет значило бы
-    запретить останавливать и синхронизировать подготовленные кампании, пока
-    оператор не добавит кабинет, — а площадку при этом никто не трогает.
+    Возвращает адаптер, которым действие удалось.
     """
-    token = await campaign_vk_token(session, account_id, campaign, settings)
-    if token is not None:
-        return token
-    if channel_name != Channel.VK_API.value:
-        return SecretStr("")
     try:
-        _, token = await resolve_default_account(session, account_id, settings=settings)
-    except (NoAdAccountError, AmbiguousAdAccountError) as exc:
-        logger.warning("campaign %s has no resolvable ad account: %s", campaign.id, exc)
-        return None
-    return token
+        await operation(access.adapter)
+        return access.adapter
+    except Exception as exc:
+        if access.ad_account_id is None or not _is_unauthorized(exc):
+            raise
+        token, _ = await _restore_access(session, account_id, access.ad_account_id, settings)
+        if token is None:
+            raise
+        adapter = adapter_for_channel(settings, Channel.VK_API.value, token)
+        await operation(adapter)
+        return adapter
+
+
+async def _save_final_stats(
+    session: AsyncSession, account_id: int, campaign: Campaign, adapter: PlatformAdapter
+) -> None:
+    """Последний срез метрик при остановке: дальше синк эту кампанию не спрашивает.
+
+    Сбой остановку не отменяет. Пустой ответ не пишем: нули поверх накопленного
+    итога испортили бы отчёт.
+    """
+    external_id = campaign.external_id or ""
+    try:
+        stats = await fetch_campaign_stats(adapter, external_id)
+        if not any((stats.shows, stats.clicks, stats.spent, stats.results)):
+            return
+        async with session.begin_nested():
+            await save_stat(
+                session,
+                account_id,
+                external_id,
+                stats.shows,
+                stats.clicks,
+                stats.spent,
+                stats.results,
+            )
+    except Exception:  # noqa: BLE001 — кампания уже остановлена, срез вторичен
+        logger.exception("final stats snapshot failed for campaign %s", campaign.id)
 
 
 async def stop_campaign(
@@ -1119,31 +1392,247 @@ async def stop_campaign(
     """Остановить кампанию на площадке и перевести её в статус `stopped`.
 
     `None` — кампании нет либо она принадлежит чужому тенанту (скоуп §1.3).
-    Коммит — на вызывающем. Ошибку площадки поднимаем как `CampaignStopError`,
-    чтобы оператор увидел настоящую причину, а не «успешно остановлено». Та же
-    ошибка — у VK-кампаний без своего кабинета (созданных до мультикабинетности),
-    если кабинет по умолчанию сейчас не определён однозначно (кабинетов нет или
-    их несколько): имитировать успех нечем, площадку никто не спрашивал.
+    Коммит — на вызывающем. Ошибку площадки и отсутствие доступа к кабинету кампании
+    поднимаем как `CampaignStopError` с текстом для оператора: имитировать успех
+    нечем, кампания может продолжать тратить деньги.
     """
     cfg = settings or get_settings()
     campaign = await get_campaign(session, account_id, campaign_id)
     if campaign is None:
         return None
+    # Блокировка строки: одновременные «включить» и «остановить» идут по очереди,
+    # иначе статус мог бы разойтись с площадкой.
+    await session.refresh(campaign, with_for_update=True)
 
-    channel_name = await campaign_channel(session, account_id, campaign)
-    if adapter is not None:
-        platform = adapter
-    else:
-        vk_token = await resolve_channel_vk_token(session, account_id, campaign, channel_name, cfg)
-        if vk_token is None:
-            raise CampaignStopError(
-                "cannot resolve the ad account for this campaign: "
-                "add one via /cabinets or choose it explicitly"
-            )
-        platform = adapter_for_channel(cfg, channel_name, vk_token)
-    if campaign.external_id:
+    external_id = campaign.external_id
+    if external_id:
         try:
-            await platform.stop(campaign.external_id)
-        except Exception as exc:  # noqa: BLE001 — любая ошибка канала → понятный ответ
+            access = (
+                CampaignAccess(adapter)
+                if adapter is not None
+                else await campaign_access(session, account_id, campaign, cfg)
+            )
+        except CampaignAccessError as exc:
             raise CampaignStopError(str(exc)) from exc
-    return await set_campaign_status(session, account_id, campaign_id, "stopped")
+        reference = uncertain_reference(campaign)
+
+        async def halt(used: PlatformAdapter) -> None:
+            target = external_id
+            if reference is not None:
+                found = await used.find_campaign(reference)
+                if found is None:
+                    return
+                campaign.external_id = target = found
+            await used.stop(target)
+
+        try:
+            platform = await _on_platform(session, account_id, access, cfg, halt)
+        except Exception as exc:  # noqa: BLE001 — любая ошибка канала → понятный ответ
+            logger.exception("failed to stop campaign %s", campaign.id)
+            raise CampaignStopError(
+                "Остановить кампанию не удалось, показы могут продолжаться. "
+                "Повторите или остановите её в рекламном кабинете VK."
+            ) from exc
+        if uncertain_reference(campaign) is not None:
+            # VK ответил, что такой кампании нет. Сразу после сбоя это ещё не точно.
+            if datetime.now(UTC) - created_at(campaign) < _UNCERTAIN_SETTLES_IN:
+                raise CampaignStopError(
+                    "Кампании пока нет в VK, но она ещё может появиться. "
+                    "Повторите через 10 минут или проверьте рекламный кабинет VK."
+                )
+        elif not _is_stub_campaign(campaign):
+            await _save_final_stats(session, account_id, campaign, platform)
+    await campaign_status.transition(session, campaign, campaign_status.STOPPED)
+    return campaign
+
+
+StopOutcome = Literal["stopped", "not_found_in_vk", "never_created"]
+
+
+def stop_outcome(campaign: Campaign) -> tuple[StopOutcome, str]:
+    """Чем на деле кончилась остановка уже остановленной кампании и текст оператору."""
+    if uncertain_reference(campaign) is not None:
+        return "not_found_in_vk", (
+            f"⏹ Кампания №{campaign.id} закрыта: VK ответил, что такой кампании у него нет. "
+            "Если она там появится в ближайшие дни, мы остановим её и сообщим."
+        )
+    if not campaign.external_id or _is_stub_campaign(campaign):
+        return "never_created", (
+            f"⏹ Кампания №{campaign.id} закрыта. В VK её не создавали, останавливать было нечего."
+        )
+    return "stopped", (
+        f"⏹ Кампания №{campaign.id} остановлена в VK (номер {campaign.external_id}). "
+        "Показы прекращены, деньги не тратятся."
+    )
+
+
+async def _start_blocker(
+    session: AsyncSession, campaign: Campaign, settings: Settings
+) -> CampaignStartError | None:
+    """Почему показы нельзя включить прямо сейчас, без обращения к площадке."""
+    reference = uncertain_reference(campaign)
+    if reference is not None:
+        return CampaignStartError(
+            "creation_uncertain",
+            "VK не подтвердил, что эта кампания создана. Проверьте в рекламном кабинете, "
+            f"есть ли кампания с пометкой {reference} в названии.",
+        )
+    if campaign.status in campaign_status.RUNNING_STATUSES:
+        return CampaignStartError("already_running", "Показы этой кампании уже включены.")
+    if campaign.status not in (campaign_status.PREPARED, campaign_status.STOPPED):
+        return CampaignStartError(
+            "status_not_allowed", "Эту кампанию включить нельзя: создайте её заново."
+        )
+    channel = await campaign_channel(session, campaign.account_id, campaign)
+    if not campaign.external_id or channel == STUB_CHANNEL:
+        return CampaignStartError(
+            "stub_campaign",
+            "Кампания только подготовлена, в VK её ещё нет. Сначала создайте её в VK.",
+        )
+    last_day = _last_day(campaign)
+    if last_day is not None and last_day < campaign_dates(None)[0]:
+        return CampaignStartError(
+            "term_expired",
+            f"Срок рекламы закончился {last_day:%d.%m.%Y}. Создайте кампанию заново.",
+        )
+    if not settings.vk_live_campaigns:
+        return CampaignStartError(
+            "live_disabled",
+            "Работа с кампаниями VK выключена в настройках сервера (VK_LIVE_CAMPAIGNS).",
+        )
+    return None
+
+
+def _last_day(campaign: Campaign) -> date | None:
+    """Последний день рекламы: считается от дня создания, как и отправлено в VK."""
+    term_days = (campaign.spec_json or {}).get("term_days")
+    return campaign_dates(term_days, created_at(campaign))[1]
+
+
+async def start_campaign(
+    session: AsyncSession,
+    account_id: int,
+    campaign_id: int,
+    *,
+    settings: Settings | None = None,
+    adapter: PlatformAdapter | None = None,
+) -> Campaign | None:
+    """Включить показы созданной или остановленной кампании (spec 2027-01-02, У1).
+
+    `None` — кампании нет либо она чужого тенанта. Коммит на вызывающем, в том числе
+    после `CampaignStartError`: при `start_uncertain` статус уже изменён на честный
+    `launched`, и терять его нельзя.
+    """
+    cfg = settings or get_settings()
+    campaign = await get_campaign(session, account_id, campaign_id)
+    if campaign is None:
+        return None
+    await session.refresh(campaign, with_for_update=True)
+
+    blocker = await _start_blocker(session, campaign, cfg)
+    if blocker is not None:
+        raise blocker
+    external_id = campaign.external_id or ""
+    try:
+        access = (
+            CampaignAccess(adapter)
+            if adapter is not None
+            else await campaign_access(session, account_id, campaign, cfg)
+        )
+    except CampaignAccessError as exc:
+        raise CampaignStartError("ad_account_unavailable", str(exc)) from exc
+
+    try:
+        await _on_platform(session, account_id, access, cfg, lambda used: used.launch(external_id))
+    except Exception as exc:  # noqa: BLE001 — любая ошибка канала → понятный ответ
+        logger.exception("failed to start campaign %s", campaign.id)
+        # Любая другая ошибка значит, что VK ничего не включил: статус не трогаем.
+        if isinstance(exc, CampaignPartlyStartedError):
+            await _undo_failed_start(session, campaign, access, cfg)
+        reason = (
+            _KEYS_REJECTED if _is_unauthorized(exc) else "VK не выполнил запрос, повторите позже."
+        )
+        raise CampaignStartError("platform_error", f"Показы не включены: {reason}") from exc
+
+    await campaign_status.transition(session, campaign, campaign_status.LAUNCHED)
+    return campaign
+
+
+async def _undo_failed_start(
+    session: AsyncSession,
+    campaign: Campaign,
+    access: CampaignAccess,
+    settings: Settings,
+) -> None:
+    """Погасить всё после оборванного включения; не вышло — честно считать запущенной."""
+    external_id = campaign.external_id or ""
+    try:
+        await _on_platform(
+            session, campaign.account_id, access, settings, lambda used: used.stop(external_id)
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("campaign %s may be running after a failed start", campaign.id)
+        await campaign_status.transition(session, campaign, campaign_status.LAUNCHED)
+        message = (
+            f"🚨 Кампания №{campaign.id}: включение показов оборвалось, остановить её не "
+            "удалось. Показы могут идти и тратить деньги. Проверьте её в рекламном "
+            f"кабинете VK. Номер кампании в VK: {campaign.external_id}"
+        )
+        await notify_operator(message)
+        raise CampaignStartError("start_uncertain", message) from exc
+
+
+@dataclass(frozen=True, slots=True)
+class CampaignStartPreview:
+    """Что показать перед включением показов. Только чтение, в VK не ходим."""
+
+    campaign_id: int
+    name: str
+    status: str
+    daily_budget_rub: float | None
+    term_days: int | None
+    end_date: date | None
+    ad_account_id: int | None
+    ad_account_title: str | None
+    ad_account_external_id: str | None
+    can_start: bool
+    blocker_code: str | None
+    blocker_message: str | None
+
+
+async def campaign_start_preview(
+    session: AsyncSession, account_id: int, campaign_id: int, *, settings: Settings | None = None
+) -> CampaignStartPreview | None:
+    """Бюджет в день, срок и кабинет кампании плюс можно ли её включить.
+
+    `None` — кампании нет либо она чужого тенанта.
+    """
+    cfg = settings or get_settings()
+    campaign = await get_campaign(session, account_id, campaign_id)
+    if campaign is None:
+        return None
+    spec = campaign.spec_json or {}
+    term_days = spec.get("term_days")
+
+    row = await _campaign_ad_account(session, account_id, campaign)
+    blocker = await _start_blocker(session, campaign, cfg)
+    if blocker is None and row is None:
+        blocker = CampaignStartError(
+            "ad_account_unavailable", "Рекламный кабинет этой кампании удалён или отключён."
+        )
+    return CampaignStartPreview(
+        campaign_id=campaign.id,
+        name=spec.get("name") or f"Кампания №{campaign.id}",
+        status=campaign.status,
+        daily_budget_rub=daily_budget_rub_from_amount(
+            spec.get("budget_rub"), bool(spec.get("needs_budget_discussion")), term_days
+        ),
+        term_days=term_days,
+        end_date=_last_day(campaign),
+        ad_account_id=row.id if row is not None else None,
+        ad_account_title=row.title if row is not None else None,
+        ad_account_external_id=row.external_id if row is not None else None,
+        can_start=blocker is None,
+        blocker_code=blocker.code if blocker is not None else None,
+        blocker_message=blocker.message if blocker is not None else None,
+    )

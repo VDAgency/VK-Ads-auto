@@ -21,8 +21,10 @@ from __future__ import annotations
 
 import contextlib
 import logging
-from dataclasses import asdict
+from collections.abc import Sequence
+from dataclasses import asdict, dataclass
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 from services.mapping import CampaignSpec
@@ -64,26 +66,101 @@ class KotbotRequestError(KotbotError):
     """Сервис недоступен или ответил ошибкой (транспорт, 501 и прочие не-2xx)."""
 
 
+class KotbotAutoDisabled(KotbotRequestError):
+    """Создание кабинетов и чат VK выключены (503 `auto_disabled`)."""
+
+
+class KotbotRateLimited(KotbotRequestError):
+    """Писать в чат рано (429): ничего не отправлено, повторить через `retry_after` секунд."""
+
+    def __init__(self, message: str, retry_after: int) -> None:
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+class KotbotDocumentUnavailable(KotbotRequestError):
+    """Файла в чате нет (404) или он больше 1 МБ (413): повтор не поможет."""
+
+
+@dataclass(frozen=True, slots=True)
+class KotbotAdvertiser:
+    """Кабинет клиента в kotbot: номер VK (как на экране kotbot, с «#») и название."""
+
+    external_ref: str
+    title: str
+
+
+class KotbotConfirmCabinet(KotbotError):
+    """Чей новый кабинет, неясно (409 `confirm_cabinet`): нужен выбор оператора.
+
+    Выбранный `external_ref` передают в `create_advertiser(..., confirm_ref=...)`. Пустой
+    список: подтверждать нечего, выбранный кабинет больше не подходит.
+    """
+
+    def __init__(self, candidates: tuple[KotbotAdvertiser, ...]) -> None:
+        super().__init__("kotbot cabinet needs operator confirmation")
+        self.candidates = candidates
+
+
+@dataclass(frozen=True, slots=True)
+class KotbotChatDocument:
+    id: str
+    title: str
+
+
+@dataclass(frozen=True, slots=True)
+class KotbotChatMessage:
+    """Сообщение личного чата VK. `cmid`: порядковый номер внутри чата."""
+
+    cmid: int
+    outgoing: bool
+    text: str
+    reply_cmid: int | None
+    documents: tuple[KotbotChatDocument, ...]
+
+
 def _detail(response: httpx.Response) -> str:
     """Код ошибки из тела FastAPI (`{"detail": ...}`); пусто, если тело не JSON."""
     with contextlib.suppress(ValueError):
         payload = response.json()
         if isinstance(payload, dict):
-            return str(payload.get("detail", ""))
+            detail = payload.get("detail", "")
+            # Список ошибок проверки полей повторяет присланные значения (ИНН, имя):
+            # в исключения и журналы его не пускаем.
+            return detail if isinstance(detail, str) else "invalid_request"
     return ""
+
+
+def _candidates(response: httpx.Response, method: str, path: str) -> tuple[KotbotAdvertiser, ...]:
+    """Кабинеты на выбор оператору из ответа `confirm_cabinet`."""
+    try:
+        return tuple(
+            KotbotAdvertiser(str(item["external_ref"]), str(item["title"]))
+            for item in response.json()["candidates"]
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise KotbotRequestError(f"kotbot returned unexpected body on {method} {path}") from exc
 
 
 def _raise_for_status(response: httpx.Response, method: str, path: str) -> None:
     """Перевести ответ сервиса в исключение канала (или пропустить дальше 2xx)."""
-    if response.status_code == REAUTH_STATUS:
-        raise KotbotReauthRequired
     detail = _detail(response)
+    if response.status_code == REAUTH_STATUS:
+        if detail == "confirm_cabinet":
+            raise KotbotConfirmCabinet(_candidates(response, method, path))
+        raise KotbotReauthRequired
     if response.status_code == FLOW_FAILED_STATUS and detail.startswith(FLOW_FAILED_PREFIX):
         raise KotbotFlowFailed(detail[len(FLOW_FAILED_PREFIX) :])
     if response.status_code >= 400:
-        raise KotbotRequestError(
-            f"kotbot {response.status_code} on {method} {path}: {detail or 'no detail'}"
-        )
+        message = f"kotbot {response.status_code} on {method} {path}: {detail or 'no detail'}"
+        if detail == "auto_disabled":
+            raise KotbotAutoDisabled(message)
+        if detail == "rate_limited":
+            retry_after = response.headers.get("retry-after", "")
+            raise KotbotRateLimited(message, int(retry_after) if retry_after.isdecimal() else 60)
+        if detail in ("document_not_found", "document_too_large"):
+            raise KotbotDocumentUnavailable(message)
+        raise KotbotRequestError(message)
 
 
 def _as_float(value: Any) -> float | None:
@@ -109,15 +186,18 @@ class KotbotAdapter(PlatformAdapter):
         path: str,
         *,
         json: dict[str, Any] | None = None,
+        params: dict[str, str | int] | None = None,
         request_timeout: httpx.Timeout = ACTION_TIMEOUT,
     ) -> httpx.Response:
         """Один запрос к сервису; транспортную ошибку заворачиваем в ошибку канала."""
         url = f"{self._base_url}{path}"
         try:
             if self._client is not None:
-                return await self._client.request(method, url, json=json, timeout=request_timeout)
+                return await self._client.request(
+                    method, url, json=json, params=params, timeout=request_timeout
+                )
             async with httpx.AsyncClient(timeout=request_timeout) as client:
-                return await client.request(method, url, json=json)
+                return await client.request(method, url, json=json, params=params)
         except httpx.HTTPError as exc:
             raise KotbotRequestError(f"kotbot is unreachable on {method} {path}: {exc}") from exc
 
@@ -131,6 +211,11 @@ class KotbotAdapter(PlatformAdapter):
         """Действие сервиса: запрос → карта ошибок → тело-объект."""
         response = await self._send(method, path, json=json)
         _raise_for_status(response, method, path)
+        return self._json(response, method, path)
+
+    @staticmethod
+    def _json(response: httpx.Response, method: str, path: str) -> dict[str, Any]:
+        """Тело-объект ответа."""
         try:
             payload = response.json()
         except ValueError as exc:
@@ -138,6 +223,107 @@ class KotbotAdapter(PlatformAdapter):
         if not isinstance(payload, dict):
             raise KotbotRequestError(f"kotbot returned unexpected body on {method} {path}")
         return payload
+
+    # --- кабинеты kotbot и личный чат VK (spec 2027-01-02, У4) ------------------------
+
+    async def create_advertiser(
+        self,
+        name: str,
+        tax_id: str,
+        cabinet_name: str,
+        *,
+        confirm_ref: str | None = None,
+        reject_refs: Sequence[str] = (),
+    ) -> KotbotAdvertiser:
+        """`POST /advertisers`: создать кабинет или вернуть существующий с этим именем.
+
+        `KotbotConfirmCabinet`: после сбоя неясно, какой кабинет наш. Выбор оператора
+        передают в `confirm_ref`; такой вызов нового кабинета не создаёт. Ответ «не наш»
+        передают в `reject_refs`: сервис запомнит эти номера и спросит об остальных, а если
+        их нет, до истечения суток после обрыва ответит `flow_failed:cabinet_pending`.
+        """
+        path = "/advertisers"
+        body: dict[str, Any] = {"name": name, "tax_id": tax_id, "cabinet_name": cabinet_name}
+        if confirm_ref is not None:
+            body["confirm_ref"] = confirm_ref
+        if reject_refs:
+            body["reject_refs"] = list(reject_refs)
+        payload = await self._request("POST", path, json=body)
+        return self._advertiser(payload, "POST", path)
+
+    async def find_advertiser(self, cabinet_name: str) -> KotbotAdvertiser | None:
+        """`GET /advertisers?name=`: кабинет с этим именем или `None`."""
+        path = "/advertisers"
+        response = await self._send("GET", path, params={"name": cabinet_name})
+        # Любой другой 404 (старая версия сервиса) не означает «кабинета нет».
+        if response.status_code == 404 and _detail(response) == "advertiser_not_found":
+            return None
+        _raise_for_status(response, "GET", path)
+        return self._advertiser(self._json(response, "GET", path), "GET", path)
+
+    async def send_chat_message(self, peer_id: int, text: str) -> int:
+        """`POST /vk-chat/messages`: отправить текст (без дублей за 3 часа), вернуть `cmid`."""
+        path = "/vk-chat/messages"
+        payload = await self._request("POST", path, json={"peer_id": peer_id, "text": text})
+        try:
+            return int(payload["cmid"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise KotbotRequestError(f"kotbot returned unexpected body on POST {path}") from exc
+
+    async def read_chat_messages(
+        self, peer_id: int, after_cmid: int = 0
+    ) -> list[KotbotChatMessage]:
+        """`GET /vk-chat/messages`: сообщения новее `after_cmid` по возрастанию.
+
+        `KotbotFlowFailed` с шагом `history_gap`: до `after_cmid` не долистать, повтор даст
+        то же самое. Чтобы продолжить, читать с `after_cmid=0` (видимый конец чата, без
+        проверки пропусков), поставить курсор на последний `cmid` и предупредить оператора:
+        часть сообщений могла остаться непрочитанной.
+        """
+        path = "/vk-chat/messages"
+        response = await self._send(
+            "GET", path, params={"peer_id": peer_id, "after_cmid": after_cmid}
+        )
+        _raise_for_status(response, "GET", path)
+        try:
+            return [
+                KotbotChatMessage(
+                    cmid=int(item["cmid"]),
+                    outgoing=bool(item["outgoing"]),
+                    text=str(item["text"]),
+                    reply_cmid=None if item["reply_cmid"] is None else int(item["reply_cmid"]),
+                    documents=tuple(
+                        KotbotChatDocument(str(doc["id"]), str(doc["title"]))
+                        for doc in item["documents"]
+                    ),
+                )
+                for item in response.json()
+            ]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise KotbotRequestError(f"kotbot returned unexpected body on GET {path}") from exc
+
+    async def download_chat_document(self, document_id: str) -> bytes:
+        """`GET /vk-chat/documents/{id}`: содержимое файла, до 1 МБ."""
+        path = f"/vk-chat/documents/{quote(document_id, safe='')}"
+        response = await self._send("GET", path)
+        _raise_for_status(response, "GET", path)
+        return response.content
+
+    async def chat_health(self) -> bool:
+        """`GET /vk-chat/health`: открыт ли чат сохранённой сессией VK.
+
+        `False` означает «нужен вход». Сбой сервиса приходит исключением, а не `False`.
+        Каждый вызов открывает браузер: не для частого опроса.
+        """
+        payload = await self._request("GET", "/vk-chat/health")
+        return payload.get("authorized") is True
+
+    @staticmethod
+    def _advertiser(payload: dict[str, Any], method: str, path: str) -> KotbotAdvertiser:
+        ref, title = payload.get("external_ref"), payload.get("title")
+        if not isinstance(ref, str) or not ref or not isinstance(title, str):
+            raise KotbotRequestError(f"kotbot returned unexpected body on {method} {path}")
+        return KotbotAdvertiser(ref, title)
 
     async def health_check(self) -> bool:
         """`GET /health` (5с): здоров = сервис отвечает и есть живая стратегия входа.

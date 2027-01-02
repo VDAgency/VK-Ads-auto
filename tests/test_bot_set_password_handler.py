@@ -69,8 +69,9 @@ def test_operator_is_allowed_and_stranger_is_rejected(monkeypatch: pytest.Monkey
     settings = Settings(_env_file=None, operator_telegram_ids=frozenset({_OPERATOR_ID}))
     monkeypatch.setattr("bot.access.get_settings", lambda: settings)
 
-    operator_event: Any = SimpleNamespace(from_user=SimpleNamespace(id=_OPERATOR_ID))
-    stranger_event: Any = SimpleNamespace(from_user=SimpleNamespace(id=999))
+    chat = SimpleNamespace(type="private")
+    operator_event: Any = SimpleNamespace(from_user=SimpleNamespace(id=_OPERATOR_ID), chat=chat)
+    stranger_event: Any = SimpleNamespace(from_user=SimpleNamespace(id=999), chat=chat)
     assert asyncio.run(OperatorOnly()(operator_event)) is True
     assert asyncio.run(OperatorOnly()(stranger_event)) is False
 
@@ -176,7 +177,9 @@ def test_weak_password_shows_the_human_reason_from_core(monkeypatch: pytest.Monk
 
     monkeypatch.setattr("bot.api_client.set_operator_password", fake_set)
     message, state = _FakeMessage("short"), _FakeState()
+    state.state = SetPassword.entering_password
     asyncio.run(set_password.got_password(message, state))
+    assert state.state == SetPassword.entering_password, "шаг должен ждать новый пароль"
     assert any(reason in answer for answer in message.answers)
     assert message.deleted is True
 

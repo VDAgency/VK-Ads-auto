@@ -21,6 +21,7 @@ import asyncio
 import contextlib
 import logging
 import re
+import secrets
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,7 +33,12 @@ from pydantic import SecretStr
 from services.brief_parser import TargetType
 from services.mapping import CampaignSpec, campaign_dates
 
-from integrations.adapter import PlatformAdapter
+from integrations.adapter import (
+    CampaignCreationUncertainError,
+    CampaignNotStoppedError,
+    CampaignPartlyStartedError,
+    PlatformAdapter,
+)
 from integrations.vk_creative_formats import (
     fit_to_slot,
     is_video,
@@ -53,6 +59,10 @@ from integrations.vk_surfaces import (
 from integrations.vk_video import image_to_video
 
 logger = logging.getLogger(__name__)
+
+# Поиск плана по названию: сколько просить за раз и предел числа запросов.
+_PLAN_PAGE = 50
+_PLAN_PAGES_MAX = 100
 
 BASE_URL = "https://ads.vk.com/api/v2"
 
@@ -597,7 +607,10 @@ class VkApiAdapter(PlatformAdapter):
             # НЕДОСТАТОЧНО, деньги начнут списываться (боевая проверка 2026-07-27).
             # Поэтому гасим немедленно; по умолчанию создание неактивно.
             logger.info("Campaign %s created inactive: stopping right after creation", plan_id)
-            await self.stop(plan_id)
+            try:
+                await self.stop(plan_id)
+            except Exception as exc:
+                raise CampaignNotStoppedError(plan_id) from exc
         return plan_id
 
     async def _upload_for_slot(
@@ -634,10 +647,69 @@ class VkApiAdapter(PlatformAdapter):
         return str(response.json()["id"])
 
     async def _post_ad_plan(self, body: Mapping[str, Any]) -> str:
-        """Отправить тело плана и вернуть id созданного ad_plan."""
-        response = await self._request("POST", "/ad_plans.json", json=dict(body))
-        response.raise_for_status()
-        return str(response.json()["id"])
+        """Отправить тело плана и вернуть id созданного ad_plan.
+
+        Таймаут, 5xx и нечитаемый ответ не значат «не создано»: VK мог принять план,
+        и тогда он уже тратит деньги. Поэтому план ищем по уникальной пометке в
+        названии; не нашли — `CampaignCreationUncertainError`. Только 4xx — чистый отказ.
+        """
+        reference = secrets.token_hex(4)
+        payload = {**body, "name": f"{body['name']} · {reference}"}
+        try:
+            response = await self._request("POST", "/ad_plans.json", json=payload)
+            response.raise_for_status()
+            plan_id = response.json()["id"]
+            if not plan_id:
+                raise ValueError("ad_plan id is empty")
+            return str(plan_id)
+        except Exception as exc:
+            if isinstance(exc, httpx.HTTPStatusError) and exc.response.is_client_error:
+                raise
+            logger.exception("ad_plan creation is uncertain, looking for %s", reference)
+            try:
+                found = await self.find_campaign(reference)
+            except Exception:  # noqa: BLE001 — исход один: судьба плана неизвестна
+                logger.exception("lookup of ad_plan %s failed", reference)
+                found = None
+            if found is None:
+                raise CampaignCreationUncertainError(reference) from exc
+            return found
+
+    async def find_campaign(self, reference: str) -> str | None:
+        """Id плана, в названии которого есть `reference`; `None` — такого нет.
+
+        Фильтра по названию у VK нет (справка `…/resource/AdPlans`), поэтому читаем
+        список страницами. `None` — только когда прочитаны все `count` планов: по нему
+        кампанию закрывают. Неполный список — исключение. Сдвигаемся на число
+        полученных строк: VK может отдать меньше, чем просили. VERIFY: `limit`, `offset`
+        и `sorting` у этого списка вживую не проверены.
+        """
+        seen: set[str] = set()
+        for _ in range(_PLAN_PAGES_MAX):
+            response = await self._request(
+                "GET",
+                "/ad_plans.json",
+                params={
+                    "fields": "id,name",
+                    "limit": _PLAN_PAGE,
+                    "offset": len(seen),
+                    # Новые первыми: удаление старого плана не сдвинет нужный между страницами.
+                    "sorting": "-id",
+                },
+            )
+            response.raise_for_status()
+            payload = response.json()
+            items, total = payload["items"], int(payload["count"])
+            for item in items:
+                if reference in str(item.get("name") or ""):
+                    return str(item["id"])
+            before = len(seen)
+            seen.update(str(item["id"]) for item in items)
+            if len(seen) >= total:
+                return None
+            if len(seen) == before:
+                raise RuntimeError("ad_plans list ended before its count")
+        raise RuntimeError("too many ad_plans to look through")
 
     async def build_targetings(self, spec: CampaignSpec) -> dict[str, Any]:
         """Собрать `targetings` кампании: гео (region id), возраст, пол, не-подписчики."""
@@ -670,28 +742,63 @@ class VkApiAdapter(PlatformAdapter):
         return str(response.json()["id"])
 
     async def launch(self, campaign_id: str) -> None:
-        """Перевести кампанию в активное состояние."""
-        response = await self._request(
-            "POST", f"/ad_plans/{campaign_id}.json", json={"status": STATUS_ACTIVE}
-        )
-        response.raise_for_status()
+        """Включить кампанию: сначала все группы объявлений, потом сам план.
+
+        `stop()` блокирует оба уровня, поэтому включать нужно тоже оба. План последним:
+        пока он заблокирован, оборванное включение не начинает показы.
+
+        Поле `status` и значения `active`/`blocked` у групп и планов сверены со справкой
+        VK (`ads.vk.ru/en/doc/api/resource/AdGroups`, `…/AdPlans`). VERIFY: сам переход
+        `blocked` → `active` у остановленной кампании вживую ещё не проверен.
+
+        Бросает `CampaignPartlyStartedError`, если часть запросов могла сработать;
+        обычная ошибка httpx значит, что VK ничего не включил.
+        """
+        group_ids = await self._campaign_ids(campaign_id)
+        if not group_ids:
+            raise RuntimeError(f"ad_plan {campaign_id} has no ad groups to activate")
+        paths = [f"/ad_groups/{group_id}.json" for group_id in group_ids]
+        paths.append(f"/ad_plans/{campaign_id}.json")
+        for index, path in enumerate(paths):
+            try:
+                response = await self._request("POST", path, json={"status": STATUS_ACTIVE})
+                response.raise_for_status()
+            except httpx.HTTPError as exc:
+                rejected = isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code < 500
+                if index == 0 and rejected:
+                    raise
+                raise CampaignPartlyStartedError(
+                    f"campaign {campaign_id} activation failed at {path}"
+                ) from exc
 
     async def stop(self, campaign_id: str) -> None:
         """Остановить кампанию и все её группы объявлений (в VK — статус `blocked`).
 
         Гасим оба уровня: остановки одного `ad_plan` недостаточно, деньги списываются
         по группам. Порядок именно такой — сперва план, потом группы, чтобы между
-        запросами ничего не успело открутиться.
+        запросами ничего не успело открутиться. Сбой на одном уровне не отменяет
+        остальных: гасим всё, что получится, и только потом сообщаем об ошибке.
         """
-        response = await self._request(
-            "POST", f"/ad_plans/{campaign_id}.json", json={"status": STATUS_BLOCKED}
-        )
+        failure: httpx.HTTPError | None = None
+        try:
+            await self._block(f"/ad_plans/{campaign_id}.json")
+        except httpx.HTTPError as exc:
+            failure = exc
+        try:
+            group_ids = await self._campaign_ids(campaign_id)
+        except httpx.HTTPError as exc:
+            raise failure or exc from exc
+        for group_id in group_ids:
+            try:
+                await self._block(f"/ad_groups/{group_id}.json")
+            except httpx.HTTPError as exc:
+                failure = failure or exc
+        if failure is not None:
+            raise failure
+
+    async def _block(self, path: str) -> None:
+        response = await self._request("POST", path, json={"status": STATUS_BLOCKED})
         response.raise_for_status()
-        for group_id in await self._campaign_ids(campaign_id):
-            group = await self._request(
-                "POST", f"/ad_groups/{group_id}.json", json={"status": STATUS_BLOCKED}
-            )
-            group.raise_for_status()
 
     async def delete_campaign(self, campaign_id: str) -> None:
         """Удалить кампанию в VK Ads API — перевод `ad_plan` в статус `deleted`.

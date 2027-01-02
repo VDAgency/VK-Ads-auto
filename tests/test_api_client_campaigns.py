@@ -18,6 +18,37 @@ def _configure(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("bot.api_client.get_settings", lambda: SimpleNamespace(core_base_url=_CORE))
 
 
+def test_list_campaigns_parses_payload(monkeypatch: pytest.MonkeyPatch) -> None:
+    _configure(monkeypatch)
+    monkeypatch.setattr("bot.api_client._admin_auth_cookies", lambda uid: {"admin_session": "t"})
+
+    async def scenario() -> None:
+        with respx.mock() as router:
+            route = router.get(f"{_CORE}/api/v1/admin/campaigns").mock(
+                return_value=httpx.Response(
+                    200, json={"items": [{"id": 12, "client_name": None, "status": "launched"}]}
+                )
+            )
+            items = await api_client.list_campaigns(555)
+        assert items == [api_client.CampaignItem(id=12, client_name=None, status="launched")]
+        assert route.calls.last.request.headers["cookie"] == "admin_session=t"
+
+    asyncio.run(scenario())
+
+
+def test_list_campaigns_core_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    _configure(monkeypatch)
+    monkeypatch.setattr("bot.api_client._admin_auth_cookies", lambda uid: {"admin_session": "t"})
+
+    async def scenario() -> None:
+        with respx.mock() as router:
+            router.get(f"{_CORE}/api/v1/admin/campaigns").mock(return_value=httpx.Response(401))
+            with pytest.raises(CoreUnavailable):
+                await api_client.list_campaigns(555)
+
+    asyncio.run(scenario())
+
+
 def test_stop_campaign_parses_payload(monkeypatch: pytest.MonkeyPatch) -> None:
     _configure(monkeypatch)
 

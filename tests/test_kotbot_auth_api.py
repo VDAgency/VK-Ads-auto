@@ -95,7 +95,7 @@ def test_start_ok_saves_credentials_and_state(tmp_path: Path) -> None:
     assert isinstance(strategies, dict)
     assert strategies["email"]["has_credentials"] is True
     assert strategies["email"]["has_state"] is True
-    assert health["healthy"] is True
+    assert health["site_authorized"] is True
 
 
 def test_start_ok_without_storage_state_keeps_has_state_false(tmp_path: Path) -> None:
@@ -176,7 +176,7 @@ def test_code_ok_persists_credentials(tmp_path: Path) -> None:
     assert resp.status_code == 200
     assert resp.json() == {"status": "ok"}
     assert backend.code_calls[0][1] == "123456"
-    assert automation.health()["healthy"] is True
+    assert automation.health()["site_authorized"] is True
 
 
 def test_code_invalid_returns_400_and_allows_retry(tmp_path: Path) -> None:

@@ -460,24 +460,31 @@ def test_sync_uses_campaigns_own_cabinet_token(monkeypatch: pytest.MonkeyPatch) 
     assert _RecordingVkAdapter.tokens_seen == [TOKEN]
 
 
-def test_sync_falls_back_to_default_cabinet_for_legacy_campaign(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(
+    ("external_ref", "expected"),
+    [(IDENTITY.external_id, "ok"), ("99999999", "skipped"), (None, "skipped")],
+)
+def test_sync_of_legacy_campaign_needs_a_matching_ad_account(
+    monkeypatch: pytest.MonkeyPatch, external_ref: str | None, expected: str
 ) -> None:
-    """Кампания без своего `ad_account_id` (легаси) синкается кабинетом по умолчанию."""
+    """Без `ad_account_id` кабинет ищем по VK-номеру; чужой, даже единственный, не берём."""
     _RecordingVkAdapter.tokens_seen = []
     monkeypatch.setattr(launch_service, "VkApiAdapter", _RecordingVkAdapter)
 
     async def scenario(session: AsyncSession) -> dict[int, str]:
         cfg = _live_settings()
         await add_account(session, 1, TOKEN, settings=cfg)
+        cabinet = await session.get(Cabinet, 1)
+        assert cabinet is not None
+        cabinet.external_ref = external_ref
         await session.commit()
         session.add(_campaign(1, external_id="vk-1", cabinet_id=1, ad_account_id=None))
         await session.commit()
         return await sync_campaign_stats(session, 1, settings=cfg)
 
     summary = asyncio.run(_with_db(scenario))
-    assert summary == {1: "ok"}
-    assert _RecordingVkAdapter.tokens_seen == [TOKEN]
+    assert summary == {1: expected}
+    assert _RecordingVkAdapter.tokens_seen == ([TOKEN] if expected == "ok" else [])
 
 
 def test_sync_does_not_mix_tokens_of_different_cabinets_on_same_channel(
@@ -557,11 +564,15 @@ def test_sync_of_stub_campaign_needs_no_ad_account() -> None:
     """
 
     async def scenario(session: AsyncSession) -> dict[int, str]:
-        session.add(_campaign(1, cabinet_id=None, ad_account_id=None))
+        session.add(
+            _campaign(1, external_id="stub-campaign-1", cabinet_id=None, ad_account_id=None)
+        )
+        # Настоящий id без привязок — не заглушка: метрики нулями не подменяем.
+        session.add(_campaign(2, external_id="ext-2", cabinet_id=None, ad_account_id=None))
         await session.commit()
         return await sync_campaign_stats(session, 1, settings=_live_settings())
 
-    assert asyncio.run(_with_db(scenario)) == {1: "ok"}
+    assert asyncio.run(_with_db(scenario)) == {1: "ok", 2: "skipped"}
 
 
 def test_sync_skips_campaign_when_default_cabinet_is_ambiguous(

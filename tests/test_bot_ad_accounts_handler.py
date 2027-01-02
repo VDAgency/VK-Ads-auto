@@ -538,7 +538,23 @@ def test_check_of_missing_cabinet_alerts(monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr("bot.api_client.check_ad_account", fake_check)
     callback = _FakeCallback("adacc:checkone:1")
     asyncio.run(ad_accounts.check_one(callback))
-    assert any("удалён" in alert for alert in callback.alerts)
+    # Экраном, а не окном: на экране в этот момент «⏳» без кнопок.
+    assert "удалён" in callback.message.answers[0]
+
+
+def test_account_line_escapes_html() -> None:
+    item = _item(
+        title="<Ромашка>",
+        health_error="<b>",
+        client_id=1,
+        client_name="A&B",
+        advertiser_kind="third_party",
+        advertiser_name="<i>",
+    )
+    line = ad_accounts._account_line(item, 1)
+    for raw in ("<Ромашка>", "  <b>", "A&B", "<i>"):
+        assert raw not in line
+    assert "&lt;Ромашка&gt;" in line and "A&amp;B" in line
 
 
 def test_delete_asks_for_confirmation() -> None:

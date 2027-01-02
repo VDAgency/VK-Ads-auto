@@ -12,8 +12,8 @@ import re
 
 from bot.api_client import BriefCard, BriefFieldItem
 from bot.handlers.brief_card import _render_card
+from bot.handlers.menu import SECTIONS
 from bot.handlers.surfaces import render_surfaces
-from bot.menu import bot_commands
 from services.brief_view import BriefCardView, BriefFieldView
 from services.goals import subscription_targets
 
@@ -56,8 +56,9 @@ def test_surfaces_command_lists_every_surface() -> None:
         assert target.kind in text, "оператору нужно знать, что писать в бриф"
 
 
-def test_surfaces_command_is_in_the_menu() -> None:
-    assert "surfaces" in {command.command for command in bot_commands()}
+def test_surfaces_are_in_the_ads_section() -> None:
+    """Оператор должен найти справку сам: кнопка лежит в разделе «Реклама»."""
+    assert "go:surfaces" in {cd for _, cd in SECTIONS["nav:ads"].items}
 
 
 def test_surfaces_command_produces_html_telegram_will_accept() -> None:

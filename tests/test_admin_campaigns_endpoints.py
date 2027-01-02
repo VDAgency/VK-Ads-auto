@@ -196,7 +196,13 @@ def test_campaign_stop_sets_campaign_status() -> None:
         return body
 
     data = asyncio.run(_with_admin(scenario, extra_setup=_with_launched_campaign))
-    assert data == {"campaign_id": 1, "status": "stopped", "external_id": "stub-campaign-1"}
+    assert data.pop("message")
+    assert data == {
+        "campaign_id": 1,
+        "status": "stopped",
+        "external_id": "stub-campaign-1",
+        "outcome": "never_created",
+    }
 
 
 def test_campaign_stop_unknown_campaign_is_404() -> None:

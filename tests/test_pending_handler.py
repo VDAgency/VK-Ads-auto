@@ -57,7 +57,7 @@ def test_renders_name_contact_and_numbering(monkeypatch: pytest.MonkeyPatch) -> 
     asyncio.run(pending.show_pending(message))
 
     text = message.answers[0]
-    assert "Ждём бриф (2)" in text
+    assert "Ждём анкеты (2)" in text
     assert "1. Вячеслав — @CryptoSamara" in text
     assert "2. ivan@mail.ru" in text  # без имени — контакт как есть
     assert "Пришли за неделю (1)" in text

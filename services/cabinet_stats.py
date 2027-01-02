@@ -20,7 +20,11 @@ from db.repositories import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from services.launch_service import uncertain_reference
 from services.mock_gate import mock_enabled
+
+# Вместо внутренней пометки `uncertain-…`, которая остаётся только ключом запроса.
+_UNCONFIRMED_NAME = "Кампания не подтверждена VK"
 
 Period = Literal["all", "month", "week"]
 
@@ -128,7 +132,11 @@ async def list_cabinets(
         return [
             CabinetView(
                 id=campaign.external_id or "",
-                name=campaign.external_id or "",
+                name=(
+                    campaign.external_id or ""
+                    if uncertain_reference(campaign) is None
+                    else _UNCONFIRMED_NAME
+                ),
                 status=campaign.status,
                 launched_at=campaign.launched_at or campaign.created_at,
                 is_mock=False,

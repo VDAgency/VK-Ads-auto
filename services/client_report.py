@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.brief_parser import TargetType
 from services.goals import target_title
+from services.launch_service import uncertain_reference
 
 # Статус кампании клиенту — по-русски, не сырым кодом площадки (`Campaign.status`,
 # db/models.py). Формулировки согласованы с текстом кабинета (женский род — «кампания»).
@@ -101,8 +102,9 @@ async def build_client_report(
     rows: list[ClientCampaignRow] = []
     for campaign in campaigns:
         external_id = campaign.external_id
-        if not external_id:
-            continue  # list_client_campaigns это уже отфильтровал; страховка типов
+        # Неподтверждённой площадкой кампании для клиента нет: показов может и не быть.
+        if not external_id or uncertain_reference(campaign) is not None:
+            continue
         agg = await aggregate_cabinet_stats(session, account_id, external_id)
         rows.append(
             ClientCampaignRow(
@@ -127,7 +129,8 @@ async def brief_stages(session: AsyncSession, account_id: int, client_id: int) -
     """
     by_brief: dict[int, list[str]] = {}
     for campaign in await list_client_campaigns(session, account_id, client_id):
-        by_brief.setdefault(campaign.brief_id, []).append(campaign.status)
+        if uncertain_reference(campaign) is None:
+            by_brief.setdefault(campaign.brief_id, []).append(campaign.status)
     stages: dict[int, str] = {}
     for brief_id, statuses in by_brief.items():
         status = next((s for s in ("launched", "moderation") if s in statuses), statuses[-1])

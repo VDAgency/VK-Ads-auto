@@ -52,7 +52,8 @@ def test_stranger_message_has_contact_button() -> None:
 def _event(user_id: int | None) -> Message:
     """Мини-заглушка апдейта: важен только `from_user.id` для фильтра."""
     from_user = SimpleNamespace(id=user_id) if user_id is not None else None
-    return cast(Message, SimpleNamespace(from_user=from_user))
+    chat = SimpleNamespace(type="private")
+    return cast(Message, SimpleNamespace(from_user=from_user, chat=chat))
 
 
 def test_nonoperator_filter(monkeypatch: pytest.MonkeyPatch) -> None:

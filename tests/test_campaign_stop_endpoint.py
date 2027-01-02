@@ -63,7 +63,13 @@ def test_stop_sets_campaign_status() -> None:
     code, data, status = asyncio.run(_call("/api/v1/campaigns/1/stop"))
     assert code == 200
     # `external_id` в ответе нужен боту: по нему видно, была ли кампания на площадке.
-    assert data == {"campaign_id": 1, "status": "stopped", "external_id": "stub-campaign-1"}
+    assert data.pop("message")
+    assert data == {
+        "campaign_id": 1,
+        "status": "stopped",
+        "external_id": "stub-campaign-1",
+        "outcome": "never_created",
+    }
     assert status == "stopped"
 
 

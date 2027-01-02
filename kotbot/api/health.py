@@ -1,7 +1,8 @@
 """Health kotbot: GET /health → состояние стратегий входа (spec §4.1).
 
 Дёшево: файлы хранилищ + кеш-флаги needs_reauth, браузер не трогаем.
-`healthy` = есть хоть одна стратегия с has_state и без needs_reauth.
+`healthy` = есть вход VK (ads.vk.ru, там кампании), `site_authorized` = есть вход на
+kotbot.ru по почте. Оба значат «сессия сохранена и не отвергнута».
 """
 
 from __future__ import annotations

@@ -13,13 +13,14 @@
 from __future__ import annotations
 
 import logging
+from html import escape
 
 from aiogram import F, Router
 from aiogram.filters import Command, StateFilter
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InaccessibleMessage, Message
 
-from bot import api_client
+from bot import api_client, screen
 from bot.access import OperatorOnly
 from bot.api_client import (
     AdAccountItem,
@@ -45,7 +46,7 @@ router.callback_query.filter(OperatorOnly())
 
 _UNAVAILABLE = "Сервис временно недоступен, попробуйте позже."
 # Инструкция для клиента, у которого ещё нет своего кабинета VK Рекламы: ID кабинета
-# больше не спрашивают в брифе, но страница осталась — оператор пересылает ссылку
+# больше не спрашивают в анкете, но страница осталась — оператор пересылает ссылку
 # вручную. Абсолютная ссылка обычным текстом, без markdown-обёртки: чтобы её можно
 # было переслать клиенту прямо из чата.
 _SETUP_INSTRUCTION_LINE = (
@@ -80,6 +81,7 @@ _ASK_CLIENT = (
     "За каким клиентом закрепить кабинет? Либо оставьте его общим — тогда кабинет "
     "будет доступен для запуска с любым клиентом."
 )
+_CHECKING = "⏳ Проверяю токен в VK…"
 _CANCELLED = "Отменено."
 
 _HEALTH_LABEL = {
@@ -93,14 +95,6 @@ _HEALTH_LABEL = {
 def _redact(value: str) -> str:
     """Замаскировать секрет для логов: длину видно, содержимое — нет."""
     return f"<redacted:{len(value)}>"
-
-
-async def _delete_secret(message: Message) -> None:
-    """Стереть сообщение с токеном из чата. Отказ удаления гасим — не блокер."""
-    try:
-        await message.delete()
-    except Exception:  # noqa: BLE001 — Telegram может запретить удаление
-        logger.debug("ad_accounts: message.delete() failed, continuing")
 
 
 def _client_binding_label(item: AdAccountItem) -> str:
@@ -125,7 +119,7 @@ def _client_binding_label(item: AdAccountItem) -> str:
 def _client_label(item: ClientItem) -> str:
     """Подпись кнопки выбора клиента: имя, иначе первый известный контакт."""
     name = item.full_name or item.email or item.phone or item.telegram or f"клиент №{item.id}"
-    return f"{name} — {item.brief_count} бриф."
+    return f"{name} — анкет: {item.brief_count}"
 
 
 async def _client_items(operator_telegram_id: int) -> list[tuple[int, str]]:
@@ -139,16 +133,16 @@ def _account_line(item: AdAccountItem, index: int) -> str:
     health = _HEALTH_LABEL.get(item.health, item.health)
     tail = f"…{item.token_tail}" if item.token_tail else "—"
     lines = [
-        f"<b>{index}. {item.title}</b>",
-        f"    id {item.external_id} · токен {tail} · {health}",
+        f"<b>{index}. {escape(item.title)}</b>",
+        f"    id {escape(item.external_id)} · токен {escape(tail)} · {health}",
     ]
     if item.health_error:
-        lines.append(f"    {item.health_error}")
-    lines.append(f"    {_client_binding_label(item)}")
+        lines.append(f"    {escape(item.health_error)}")
+    lines.append(f"    {escape(_client_binding_label(item))}")
     if item.advertiser_kind == "third_party":
         advertiser = item.advertiser_name or "не указан"
         inn = f", ИНН {item.advertiser_inn}" if item.advertiser_inn else ""
-        lines.append(f"    реклама третьего лица: {advertiser}{inn}")
+        lines.append(f"    реклама третьего лица: {escape(advertiser + inn)}")
     if item.balance_rub:
         lines.append(f"    баланс {item.balance_rub} ₽")
     return "\n".join(lines)
@@ -166,23 +160,28 @@ def _pick_items(items: list[AdAccountItem]) -> list[tuple[int, str]]:
     return [(item.id, f"{item.title} (id {item.external_id})") for item in items]
 
 
-async def _show_list(message: Message) -> None:
+async def _show_list(event: Message | CallbackQuery) -> None:
     """Отрисовать список кабинетов с кнопками действий."""
     try:
         items = await api_client.list_ad_accounts()
     except CoreUnavailable:
-        await message.answer(_UNAVAILABLE)
+        await screen.show(event, _UNAVAILABLE, back="nav:settings")
         return
-    await message.answer(
-        _render(items), parse_mode="HTML", reply_markup=ad_accounts_keyboard(bool(items))
+    await screen.show(
+        event,
+        _render(items),
+        ad_accounts_keyboard(bool(items)),
+        parse_mode="HTML",
+        back="nav:settings",
     )
 
 
 @router.message(Command("cabinets"))
-async def cabinets_command(message: Message, state: FSMContext) -> None:
+@router.callback_query(F.data == "go:cabinets")
+async def cabinets_command(event: Message | CallbackQuery, state: FSMContext) -> None:
     """`/cabinets` — список рекламных кабинетов оператора."""
     await state.clear()
-    await _show_list(message)
+    await _show_list(event)
 
 
 @router.callback_query(F.data == "adacc:cancel")
@@ -190,8 +189,8 @@ async def cancel(callback: CallbackQuery, state: FSMContext) -> None:
     """Отмена любого сценария кабинетов."""
     await state.clear()
     if isinstance(callback.message, Message):
-        await callback.message.answer(_CANCELLED)
-    await callback.answer()
+        await screen.show(callback.message, _CANCELLED)
+    await screen.ack(callback)
 
 
 # --- добавление ---------------------------------------------------------------
@@ -202,10 +201,14 @@ async def start_add(callback: CallbackQuery, state: FSMContext) -> None:
     """Начать добавление кабинета: сперва спрашиваем, чья это реклама."""
     await state.set_state(AddAdAccount.choosing_kind)
     if isinstance(callback.message, Message):
-        await callback.message.answer(
-            _ASK_KIND, parse_mode="HTML", reply_markup=ad_account_kind_keyboard()
+        await screen.show(
+            callback.message,
+            _ASK_KIND,
+            ad_account_kind_keyboard(),
+            parse_mode="HTML",
+            back="go:cabinets",
         )
-    await callback.answer()
+    await screen.ack(callback)
 
 
 @router.callback_query(F.data.startswith("adacckind:"), StateFilter(AddAdAccount.choosing_kind))
@@ -216,13 +219,13 @@ async def got_kind(callback: CallbackQuery, state: FSMContext) -> None:
     if isinstance(callback.message, Message):
         if kind == "third_party":
             await state.set_state(AddAdAccount.entering_advertiser)
-            await callback.message.answer(_ASK_ADVERTISER, parse_mode="HTML")
+            await screen.show(callback.message, _ASK_ADVERTISER, parse_mode="HTML")
         else:
             await _ask_client(callback.message, callback.from_user.id, state)
-    await callback.answer()
+    await screen.ack(callback)
 
 
-@router.message(StateFilter(AddAdAccount.entering_advertiser))
+@router.message(StateFilter(AddAdAccount.entering_advertiser), F.text)
 async def got_advertiser(message: Message, state: FSMContext) -> None:
     """Разобрать «название, ИНН». ИНН — последнее число из 10–12 цифр, если есть."""
     raw = (message.text or "").strip()
@@ -249,43 +252,46 @@ async def _ask_client(
         items = await _client_items(operator_telegram_id)
     except CoreUnavailable:
         await state.clear()
-        await message.answer(_UNAVAILABLE)
+        await screen.show(message, _UNAVAILABLE)
         return
     await state.set_state(AddAdAccount.choosing_client)
-    await message.answer(_ASK_CLIENT, reply_markup=client_pick_keyboard(items, page, "addclient"))
+    await screen.show(
+        message, _ASK_CLIENT, reply_markup=client_pick_keyboard(items, page, "addclient")
+    )
 
 
 @router.callback_query(F.data.startswith("addclient:"), StateFilter(AddAdAccount.choosing_client))
 async def got_client(callback: CallbackQuery, state: FSMContext) -> None:
     """Клиент выбран (или «оставить общим») — запомнить выбор и попросить токен."""
     if not isinstance(callback.message, Message):
-        await callback.answer()
+        await screen.ack(callback)
         return
     choice = (callback.data or "").split(":", 1)[1]
     if choice.startswith("pg:"):
         page = int(choice.split(":", 1)[1])
         await _ask_client(callback.message, callback.from_user.id, state, page=page)
-        await callback.answer()
+        await screen.ack(callback)
         return
     client_id = None if choice == "none" else int(choice)
     await state.update_data(client_id=client_id)
     await state.set_state(AddAdAccount.entering_token)
-    await callback.message.answer(_ASK_TOKEN, parse_mode="HTML")
-    await callback.answer()
+    await screen.show(callback.message, _ASK_TOKEN, parse_mode="HTML", howto="vk_token")
+    await screen.ack(callback)
 
 
 @router.message(StateFilter(AddAdAccount.entering_token))
 async def got_token(message: Message, state: FSMContext) -> None:
     """Принять токен, немедленно стереть сообщение и завести кабинет через ядро."""
     token = (message.text or "").strip()
-    await _delete_secret(message)
+    await screen.delete_secret(message)
     if not token:
-        await message.answer("Пустое сообщение — пришлите токен ещё раз.")
+        await screen.show(message, "Пустое сообщение, пришлите токен ещё раз.")
         return
     logger.info("ad account token received: %s", _redact(token))
 
     data = await state.get_data()
     await state.clear()
+    await screen.busy(message, _CHECKING)
     try:
         item = await api_client.add_ad_account(
             token,
@@ -295,17 +301,17 @@ async def got_token(message: Message, state: FSMContext) -> None:
             client_id=data.get("client_id"),
         )
     except AdAccountRejected as exc:
-        await message.answer(f"❌ {exc.reason}")
+        await screen.show(message, f"❌ {exc.reason}")
         return
     except CoreUnavailable:
-        await message.answer(_UNAVAILABLE)
+        await screen.show(message, _UNAVAILABLE)
         return
 
-    await message.answer(
-        f"✅ Кабинет добавлен: <b>{item.title}</b>\n"
+    screen.note(
+        message,
+        f"✅ Кабинет добавлен: {item.title}\n"
         f"id {item.external_id} · токен …{item.token_tail}\n"
         f"{_client_binding_label(item)}",
-        parse_mode="HTML",
     )
     await _show_list(message)
 
@@ -319,31 +325,32 @@ async def start_check(callback: CallbackQuery) -> None:
     try:
         items = await api_client.list_ad_accounts()
     except CoreUnavailable:
-        await callback.answer(_UNAVAILABLE, show_alert=True)
+        await screen.ack(callback, _UNAVAILABLE, show_alert=True)
         return
     if isinstance(callback.message, Message):
-        await callback.message.answer(
+        await screen.show(
+            callback.message,
             "Какой кабинет проверить?",
             reply_markup=ad_account_pick_keyboard(_pick_items(items), "checkone"),
+            back="go:cabinets",
         )
-    await callback.answer()
+    await screen.ack(callback)
 
 
 @router.callback_query(F.data.startswith("adacc:checkone:"))
 async def check_one(callback: CallbackQuery) -> None:
     """Проверить конкретный кабинет и показать свежий результат."""
     account_id = int((callback.data or "").rsplit(":", 1)[1])
+    await screen.busy(callback, _CHECKING)
     try:
         item = await api_client.check_ad_account(account_id)
     except AdAccountNotFound:
-        await callback.answer("Кабинет уже удалён.", show_alert=True)
+        await screen.show(callback, "Кабинет уже удалён.", back="go:cabinets")
         return
     except CoreUnavailable:
-        await callback.answer(_UNAVAILABLE, show_alert=True)
+        await screen.show(callback, _UNAVAILABLE, back="go:cabinets")
         return
-    if isinstance(callback.message, Message):
-        await callback.message.answer(_account_line(item, 1), parse_mode="HTML")
-    await callback.answer()
+    await screen.show(callback, _account_line(item, 1), parse_mode="HTML", back="go:cabinets")
 
 
 # --- удаление -----------------------------------------------------------------
@@ -355,14 +362,16 @@ async def start_delete(callback: CallbackQuery) -> None:
     try:
         items = await api_client.list_ad_accounts()
     except CoreUnavailable:
-        await callback.answer(_UNAVAILABLE, show_alert=True)
+        await screen.ack(callback, _UNAVAILABLE, show_alert=True)
         return
     if isinstance(callback.message, Message):
-        await callback.message.answer(
+        await screen.show(
+            callback.message,
             "Какой кабинет удалить?",
             reply_markup=ad_account_pick_keyboard(_pick_items(items), "delpick"),
+            back="go:cabinets",
         )
-    await callback.answer()
+    await screen.ack(callback)
 
 
 @router.callback_query(F.data.startswith("adacc:delpick:"))
@@ -370,12 +379,13 @@ async def confirm_delete(callback: CallbackQuery) -> None:
     """Спросить подтверждение: токен стирается безвозвратно."""
     account_id = int((callback.data or "").rsplit(":", 1)[1])
     if isinstance(callback.message, Message):
-        await callback.message.answer(
+        await screen.show(
+            callback.message,
             "Удалить кабинет? Сохранённый токен будет стёрт безвозвратно.\n"
             "Кампании, запущенные в нём, останутся в отчётах.",
             reply_markup=ad_account_delete_confirm_keyboard(account_id),
         )
-    await callback.answer()
+    await screen.ack(callback)
 
 
 @router.callback_query(F.data.startswith("adacc:delok:"))
@@ -385,17 +395,17 @@ async def do_delete(callback: CallbackQuery) -> None:
     try:
         await api_client.delete_ad_account(account_id)
     except AdAccountNotFound:
-        await callback.answer("Кабинет уже удалён.", show_alert=True)
+        await screen.ack(callback, "Кабинет уже удалён.", show_alert=True)
         return
     except CoreUnavailable:
-        await callback.answer(_UNAVAILABLE, show_alert=True)
+        await screen.ack(callback, _UNAVAILABLE, show_alert=True)
         return
     if isinstance(callback.message, Message) and not isinstance(
         callback.message, InaccessibleMessage
     ):
-        await callback.message.answer("🗑 Кабинет удалён.")
+        screen.note(callback.message, "🗑 Кабинет удалён.")
         await _show_list(callback.message)
-    await callback.answer()
+    await screen.ack(callback)
 
 
 # --- перепривязка к клиенту (spec 2026-08-25 §1.2) -----------------------------
@@ -413,14 +423,16 @@ async def start_rebind(callback: CallbackQuery) -> None:
     try:
         items = await api_client.list_ad_accounts()
     except CoreUnavailable:
-        await callback.answer(_UNAVAILABLE, show_alert=True)
+        await screen.ack(callback, _UNAVAILABLE, show_alert=True)
         return
     if isinstance(callback.message, Message):
-        await callback.message.answer(
+        await screen.show(
+            callback.message,
             "Какому кабинету изменить привязку?",
             reply_markup=ad_account_pick_keyboard(_pick_items(items), "clientpick"),
+            back="go:cabinets",
         )
-    await callback.answer()
+    await screen.ack(callback)
 
 
 async def _ask_rebind_client(
@@ -430,10 +442,12 @@ async def _ask_rebind_client(
     try:
         items = await _client_items(operator_telegram_id)
     except CoreUnavailable:
-        await message.answer(_UNAVAILABLE)
+        await screen.show(message, _UNAVAILABLE)
         return
-    await message.answer(
-        _ASK_CLIENT, reply_markup=client_pick_keyboard(items, page, f"adaccbind:{account_id}")
+    await screen.show(
+        message,
+        _ASK_CLIENT,
+        reply_markup=client_pick_keyboard(items, page, f"adaccbind:{account_id}"),
     )
 
 
@@ -443,7 +457,7 @@ async def pick_client_for_rebind(callback: CallbackQuery) -> None:
     account_id = int((callback.data or "").rsplit(":", 1)[1])
     if isinstance(callback.message, Message):
         await _ask_rebind_client(callback.message, callback.from_user.id, account_id)
-    await callback.answer()
+    await screen.ack(callback)
 
 
 @router.callback_query(F.data.startswith("adaccbind:"))
@@ -452,28 +466,28 @@ async def rebind_client(callback: CallbackQuery) -> None:
     parts = (callback.data or "").split(":")
     account_id, choice = int(parts[1]), parts[2]
     if not isinstance(callback.message, Message):
-        await callback.answer()
+        await screen.ack(callback)
         return
     if choice == "pg":
         page = int(parts[3])
         await _ask_rebind_client(callback.message, callback.from_user.id, account_id, page=page)
-        await callback.answer()
+        await screen.ack(callback)
         return
 
     client_id = None if choice == "none" else int(choice)
     try:
         item = await api_client.set_ad_account_client(account_id, client_id)
     except AdAccountNotFound:
-        await callback.answer("Кабинет уже удалён.", show_alert=True)
+        await screen.ack(callback, "Кабинет уже удалён.", show_alert=True)
         return
     except AdAccountRejected as exc:
-        await callback.message.answer(f"❌ {exc.reason}")
-        await callback.answer()
+        await screen.show(callback.message, f"❌ {exc.reason}")
+        await screen.ack(callback)
         return
     except CoreUnavailable:
-        await callback.answer(_UNAVAILABLE, show_alert=True)
+        await screen.ack(callback, _UNAVAILABLE, show_alert=True)
         return
 
-    await callback.message.answer(f"🔗 Привязка обновлена: {_client_binding_label(item)}.")
+    screen.note(callback.message, f"🔗 Привязка обновлена: {_client_binding_label(item)}.")
     await _show_list(callback.message)
-    await callback.answer()
+    await screen.ack(callback)

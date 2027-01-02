@@ -48,6 +48,7 @@ from integrations.vk_oauth import (
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from services.notifier import notify_operator
 from services.secret_box import NotConfiguredError, SecretBox, token_tail
 from services.vk_identity import (
     InvalidTokenError,
@@ -445,6 +446,8 @@ async def list_accounts_for_client(
     """
     cfg = settings or get_settings()
     rows = await list_ad_accounts_for_client(session, account_id, client_id)
+    # Собственный кабинет клиента предлагаем раньше общего.
+    rows = sorted(rows, key=lambda row: row.client_id is None)
     return await _build_views(session, account_id, rows, refresh_stale=refresh_stale, settings=cfg)
 
 
@@ -564,6 +567,9 @@ async def check_health(
             # которую держит эта.
             health, error, balance = await _probe(box.decrypt(row.token_encrypted))
 
+    if health == HEALTH_UNAUTHORIZED:
+        await mark_unauthorized(session, account_id, ad_account_id, error or "")
+        return await _view_with_client(session, account_id, row)
     updated = await set_ad_account_health(
         session, account_id, ad_account_id, health, error=error, balance_rub=balance
     )
@@ -770,13 +776,25 @@ async def resolve_default_account(
 async def mark_unauthorized(
     session: AsyncSession, account_id: int, ad_account_id: int, reason: str
 ) -> None:
-    """Пометить кабинет мёртвым по 401 из боевого вызова.
+    """Пометить кабинет мёртвым: ключи отклонены и продлить их не вышло.
 
-    Самый честный сигнал: он приходит из реальной работы, а не из опроса.
+    Единственное место, где появляется `unauthorized`, поэтому отсюда же оператор
+    узнаёт о потере доступа, один раз, кто бы её ни заметил (У15). Блокировка
+    строки нужна, чтобы две проверки сразу не сообщили дважды.
     """
+    row = await lock_ad_account(session, account_id, ad_account_id)
+    if row is None:
+        return
+    lost_now = row.health != HEALTH_UNAUTHORIZED
     await set_ad_account_health(
         session, account_id, ad_account_id, HEALTH_UNAUTHORIZED, error=reason[:255]
     )
+    if lost_now:
+        await notify_operator(
+            f"⚠️ Рекламный кабинет «{row.title}» (№{row.external_id}): доступ перестал "
+            "работать, продлить ключи не удалось. Обновите ключи, иначе кампании этого "
+            "кабинета не запустить и не остановить отсюда."
+        )
 
 
 async def delete_account(session: AsyncSession, account_id: int, ad_account_id: int) -> None:

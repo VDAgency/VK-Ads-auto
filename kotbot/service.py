@@ -14,9 +14,10 @@ from __future__ import annotations
 import logging
 import secrets
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass
 
+from kotbot.adsvk_flow import FlowError
 from kotbot.backend import AutomationBackend, LoginOutcome
 from kotbot.store import CredentialStore, StateStore
 
@@ -27,6 +28,9 @@ STRATEGIES = ("email", "vk")
 
 # Сколько живёт припаркованный браузерный флоу в ожидании кода (spec §4.1).
 _ATTEMPT_TTL_SECONDS = 300.0
+
+# Сбой сети kotbot ничего не говорит о пароле: флаг `needs_reauth` по нему не взводим.
+_NETWORK_FAILURE = ("email", "flow_failed")
 
 
 class AuthError(Exception):
@@ -42,18 +46,6 @@ class ReauthRequired(Exception):
 
     API-слой отвечает на неё 409 `{detail: "reauth_required"}` (spec §4.2 п.4).
     """
-
-
-def parse_strategy_order(raw: str) -> tuple[str, ...]:
-    """Разобрать `KOTBOT_STRATEGY_ORDER` в порядок стратегий для `ensure_logged_in`.
-
-    Неизвестные значения отбрасываем, пропущенные дописываем в каноничном порядке —
-    так опечатка в env не отключает стратегию молча.
-    """
-    configured = [item.strip() for item in raw.split(",")]
-    ordered = [item for item in configured if item in STRATEGIES]
-    ordered += [item for item in STRATEGIES if item not in ordered]
-    return tuple(ordered)
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,13 +78,11 @@ class KotbotAutomation:
         backend: AutomationBackend,
         *,
         clock: Callable[[], float] = time.monotonic,
-        strategy_order: Sequence[str] = STRATEGIES,
     ) -> None:
         self._credentials = credentials
         self._states = states
         self._backend = backend
         self._clock = clock
-        self._strategy_order = tuple(strategy_order)
         self._pending: dict[str, _PendingAttempt] = {}
         self._needs_reauth: dict[str, bool] = {}
 
@@ -101,6 +91,8 @@ class KotbotAutomation:
         if strategy not in STRATEGIES:
             raise AuthError("invalid_strategy")
         self._require_configured()
+        # Брошенный на экране кода вход держит браузер: без этого новый вход ждал бы зря.
+        await self.prune_expired()
         outcome = await self._backend.login(strategy, login, password)
         if outcome.status == "ok":
             self._persist_success(strategy, login, password, outcome)
@@ -120,7 +112,7 @@ class KotbotAutomation:
     async def auth_code(self, attempt_id: str, code: str) -> AuthResult:
         """Донести код подтверждения до припаркованного флоу."""
         self._require_configured()
-        await self._prune_expired()
+        await self.prune_expired()
         pending = self._pending.get(attempt_id)
         if pending is None:
             # Неизвестный или уже вычищенный по TTL attempt — для оператора одно и то же.
@@ -138,71 +130,63 @@ class KotbotAutomation:
         # code_invalid — оставляем попытку живой: оператор может ввести код ещё раз.
         raise AuthError(error_code)
 
-    async def ensure_logged_in(self) -> str:
-        """Гарантировать живую сессию перед action; вернуть рабочую стратегию.
+    async def ensure_logged_in(self) -> None:
+        """Гарантировать живую сессию ads.vk.ru перед действием с кампаниями.
 
-        Четыре ступени (spec §4.2): storage_state предпочтительной стратегии →
-        storage_state второй → скриптовый релогин по сохранённым кредам →
-        `ReauthRequired`. Порядок стратегий берётся из `strategy_order`.
+        Сохранённая сессия VK → вход по сохранённым кредам → `ReauthRequired`. Почта сюда
+        не входит: она открывает kotbot.ru. Занятый браузер: `FlowError("browser_busy")`.
         """
         self._require_configured()
-        working = await self._try_saved_states()
-        if working is not None:
-            return working
-        working = await self._try_scripted_relogin()
-        if working is not None:
-            return working
-        logger.warning("kotbot: все ступени ensure_logged_in мимо — нужна ручная авторизация")
+        await self.prune_expired()
+        state = self._states.load_raw("vk")
+        if state is not None:
+            check = await self._backend.check_session("vk", state)
+            if check.logged_in:
+                # Пока проверяли, оператор мог войти заново: его сессию не затираем.
+                if check.storage_state is not None and self._states.load_raw("vk") == state:
+                    self._states.save_raw("vk", check.storage_state)
+                self._needs_reauth["vk"] = False
+                return
+        if await self._relogin("vk"):
+            return
+        logger.warning("kotbot: сессии ads.vk.ru нет, нужна ручная авторизация")
         raise ReauthRequired("reauth_required")
 
-    async def _try_saved_states(self) -> str | None:
-        """Ступени 1–2: проверить сохранённые storage_state по порядку стратегий.
+    async def relogin_email(self) -> bool:
+        """Войти в kotbot.ru заново сохранёнными почтой и паролем, без оператора.
 
-        Флаг `needs_reauth` здесь не смотрим: живой state авторитетнее флага и
-        сбрасывает его. Успех продлевает сессию — перезаписываем state-файл.
+        Зовут, когда сессия уже не принята: без кредов помочь может только оператор.
         """
-        for strategy in self._strategy_order:
-            state = self._states.load_raw(strategy)
-            if state is None:
-                continue
-            check = await self._backend.check_session(strategy, state)
-            if not check.logged_in:
-                continue
-            if check.storage_state is not None:
-                self._states.save_raw(strategy, check.storage_state)
-            self._needs_reauth[strategy] = False
-            logger.info("kotbot: сессия стратегии %s жива", strategy)
-            return strategy
-        return None
+        if not self._credentials.has("email"):
+            self.mark_reauth_needed("email")
+        return await self._relogin("email")
 
-    async def _try_scripted_relogin(self) -> str | None:
-        """Ступень 3: неинтерактивный релогин по сохранённым кредам.
-
-        Запрос кода или капча означают, что без оператора не пройти: НЕ ретраим
-        (защита от блокировки аккаунта), взводим `needs_reauth[strategy]`.
-        """
-        for strategy in self._strategy_order:
-            if self._needs_reauth.get(strategy, False):
-                continue
-            credentials = self._credentials.load(strategy)
-            if credentials is None:
-                continue
-            login, password = credentials
-            outcome = await self._backend.login(strategy, login, password)
-            if outcome.status == "ok":
-                self._persist_success(strategy, login, password, outcome)
-                logger.info("kotbot: скриптовый релогин стратегией %s удался", strategy)
-                return strategy
-            if outcome.status == "code_required":
-                # Кода спросить некому — освобождаем припаркованный флоу.
-                await self._backend.close_attempt(outcome.attempt)
-            logger.warning(
-                "kotbot: релогин стратегией %s невозможен неинтерактивно (%s)",
-                strategy,
-                outcome.error_code or outcome.status,
-            )
+    async def _relogin(self, strategy: str) -> bool:
+        """Одна попытка входа сохранёнными кредами; после отказа ждём оператора."""
+        if self._needs_reauth.get(strategy, False):
+            return False
+        credentials = self._credentials.load(strategy)
+        if credentials is None:
+            return False
+        login, password = credentials
+        outcome = await self._backend.login(strategy, login, password)
+        if outcome.status == "ok":
+            self._persist_success(strategy, login, password, outcome)
+            logger.info("kotbot: скриптовый релогин стратегией %s удался", strategy)
+            return True
+        if outcome.status == "code_required":
+            # Кода спросить некому — освобождаем припаркованный флоу.
+            await self._backend.close_attempt(outcome.attempt)
+        logger.warning(
+            "kotbot: релогин стратегией %s невозможен неинтерактивно (%s)",
+            strategy,
+            outcome.error_code or outcome.status,
+        )
+        if outcome.error_code == "browser_busy":
+            raise FlowError("browser_busy")
+        if (strategy, outcome.error_code) != _NETWORK_FAILURE:
             self.mark_reauth_needed(strategy)
-        return None
+        return False
 
     def health(self) -> dict[str, object]:
         """Состояние стратегий (spec §4.1): дёшево — файлы + кеш-флаги, без браузера."""
@@ -213,10 +197,17 @@ class KotbotAutomation:
                 "has_state": self._states.has(strategy),
                 "needs_reauth": self._needs_reauth.get(strategy, False),
             }
-        healthy = any(
-            flags["has_state"] and not flags["needs_reauth"] for flags in strategies.values()
-        )
-        return {"healthy": healthy, "strategies": strategies}
+        alive = {
+            name: flags["has_state"] and not flags["needs_reauth"]
+            for name, flags in strategies.items()
+        }
+        # По `healthy` ядро выбирает канал кампаний, а они живут в ads.vk.ru, куда
+        # пускает только вход VK. Почта открывает kotbot.ru, это отдельный признак.
+        return {
+            "healthy": alive["vk"],
+            "site_authorized": alive["email"],
+            "strategies": strategies,
+        }
 
     async def shutdown(self) -> None:
         """Освободить ресурсы бэкенда на остановке сервиса (закрыть браузер).
@@ -244,7 +235,7 @@ class KotbotAutomation:
             self._states.save_raw(strategy, outcome.storage_state)
         self._needs_reauth[strategy] = False
 
-    async def _prune_expired(self) -> None:
+    async def prune_expired(self) -> None:
         """Вычистить просроченные попытки и освободить их браузерные флоу."""
         now = self._clock()
         expired = [key for key, pending in self._pending.items() if pending.deadline <= now]
