@@ -49,16 +49,23 @@ def _hash(code: str) -> str:
     return hashlib.sha256(code.encode()).hexdigest()
 
 
+async def _lock_still_allowed(session: AsyncSession, client: Client) -> None:
+    """Заблокировать клиента и убедиться, что доступ не отозвали, пока шёл запрос.
+
+    Иначе новый код или новая cookie вернули бы отозванный доступ.
+    """
+    boundary = client.sessions_valid_from
+    locked = await lock_client(session, client.account_id, client.id)
+    if locked is None or locked.sessions_valid_from != boundary or not can_log_in(locked):
+        raise TelegramLinkError("access_revoked")
+
+
 async def create_link(session: AsyncSession, client: Client) -> str:
     """Выдать ссылку на бота. Прежний код клиента перестаёт действовать."""
     username = get_settings().bot_username
     if not username:
         raise TelegramLinkError("bot_not_configured")
-    # Доступ могли отозвать, пока шёл этот запрос: код после отзыва вернул бы его.
-    boundary = client.sessions_valid_from
-    locked = await lock_client(session, client.account_id, client.id)
-    if locked is None or locked.sessions_valid_from != boundary or not can_log_in(locked):
-        raise TelegramLinkError("access_revoked")
+    await _lock_still_allowed(session, client)
     # 32 символа из [A-Za-z0-9_-]; вместе с приставкой укладывается в 64 символа /start.
     code = secrets.token_urlsafe(24)
     client.telegram_link_hash = _hash(code)
@@ -74,8 +81,7 @@ async def disconnect_telegram(session: AsyncSession, client: Client) -> datetime
     в секундах, иначе уцелела бы сессия, открытая в ту же секунду. Cookie этого
     устройства выпускайте с этим же временем, и она заработает сразу.
     """
-    # Telegram могли подключить после чтения строки.
-    await lock_client(session, client.account_id, client.id)
+    await _lock_still_allowed(session, client)
     boundary = datetime.now(UTC).replace(microsecond=0) + timedelta(seconds=1)
     client.sessions_valid_from = boundary
     client.telegram_user_id = None

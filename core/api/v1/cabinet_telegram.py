@@ -102,7 +102,10 @@ async def telegram_disconnect(
     client: CurrentClient, session: Session, response: Response
 ) -> OkResponse:
     """Отключить Telegram. Остальные сессии гаснут, на этом устройстве вход остаётся."""
-    boundary = await disconnect_telegram(session, client)
+    try:
+        boundary = await disconnect_telegram(session, client)
+    except TelegramLinkError as exc:
+        _raise(exc)
     await session.commit()
     _set_session_cookie(response, client.id, issued_at=boundary)
     return OkResponse()

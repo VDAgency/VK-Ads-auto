@@ -9,6 +9,7 @@ import json
 import re
 import time
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from urllib.parse import urlencode
 
 import pytest
@@ -280,8 +281,9 @@ def test_disconnect_wins_over_a_connection_made_meanwhile() -> None:
     asyncio.run(scenario())
 
 
-def test_code_is_not_issued_when_access_was_revoked_meanwhile() -> None:
-    """Запрос похитителя, начатый до отзыва, не должен записать код после него."""
+@pytest.mark.parametrize("action", [telegram_link.create_link, telegram_link.disconnect_telegram])
+def test_request_started_before_revocation_is_refused(action: Any) -> None:
+    """Иначе похититель получил бы после отзыва новый код или новую cookie."""
 
     async def scenario() -> None:
         async with database() as maker:
@@ -291,7 +293,7 @@ def test_code_is_not_issued_when_access_was_revoked_meanwhile() -> None:
                 assert stale is not None
                 await _set(maker, client_id, sessions_valid_from=datetime.now(UTC))
                 with pytest.raises(TelegramLinkError, match="access_revoked"):
-                    await telegram_link.create_link(session, stale)
+                    await action(session, stale)
             assert (await _get(maker, client_id)).telegram_link_hash is None
 
     asyncio.run(scenario())
