@@ -1,9 +1,10 @@
 import { LinkCard } from "@/components/site/LinkCard";
 import { PageHead, SitePage } from "@/components/site/SitePage";
+import { SpecialistPhoto } from "@/components/site/SpecialistPhoto";
 import { StartBlock } from "@/components/site/StartBlock";
 import { casesPublished } from "@/lib/cases";
 import { legalEntity } from "@/lib/legal";
-import { publicPage } from "@/lib/site";
+import { publicPage, SPECIALIST_EXPERIENCE, SPECIALIST_NAME } from "@/lib/site";
 
 export const metadata = publicPage(
   "/ob-agentstve",
@@ -42,14 +43,15 @@ export default function About() {
       </PageHead>
 
       <section className="lp-section st-tight">
-        <div className="lp-container lp-person">
+        <div className="lp-container lp-person lp-person--photo">
+          <SpecialistPhoto />
           <div className="lp-person__copy">
             <h2>
-              Анастасия Жук
+              {SPECIALIST_NAME}
               <span className="lp-person__role">Таргетолог, проверяет и запускает рекламу</span>
             </h2>
             <p>
-              Ведёт рекламу ВКонтакте и обучает этому других таргетологов.
+              {SPECIALIST_EXPERIENCE}. Ведёт рекламу ВКонтакте и обучает этому других таргетологов.
               {casesPublished()
                 ? " Работала с салоном красоты, школой танцев, модельным агентством, онлайн-курсами и брендом одежды: что получилось, описано в кейсах с цифрами и оговорками."
                 : null}

@@ -3,7 +3,7 @@ import Link from "next/link";
 import { PageHead, SitePage } from "@/components/site/SitePage";
 import { StartBlock } from "@/components/site/StartBlock";
 import { legalPublished } from "@/lib/legal";
-import { publicPage } from "@/lib/site";
+import { PRICE_FROM, publicPage } from "@/lib/site";
 
 export const metadata = publicPage(
   "/kak-rabotaem",
@@ -68,10 +68,10 @@ export default function HowWeWork() {
           </div>
           <div className="st-split">
             <div>
-              <h3>Работа специалиста</h3>
+              <h3>Работа специалиста: {PRICE_FROM}</h3>
               <p>
-                Настройка, проверка и запуск рекламы. Сумма зависит от того, какую услугу вы выбрали
-                и сколько в ней работы. Специалист называет её до начала, после анкеты.
+                Настройка, проверка и запуск рекламы. Точная сумма зависит от того, какую услугу вы
+                выбрали и сколько в ней работы. Специалист называет её до начала, после анкеты.
               </p>
             </div>
             <div>

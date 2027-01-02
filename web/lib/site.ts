@@ -3,6 +3,11 @@ import type { Metadata } from "next";
 export const SITE_URL = "https://vk-ads-auto.ru";
 export const SITE_NAME = "VK Ads Auto";
 
+/** Имя, опыт и цену назвала сама специалист: менять только с её слов. */
+export const SPECIALIST_NAME = "Анастасия Жук";
+export const SPECIALIST_EXPERIENCE = "Более 8 лет в таргете и маркетинге";
+export const PRICE_FROM = "от 40\u00a0000\u00a0₽";
+
 export const REVIEWS_CHANNEL = "https://t.me/zhuk_nastya_otzyvy";
 
 /** Разделы сайта: шапка, подвал и карта сайта берут их отсюда. */
