@@ -454,12 +454,12 @@ def test_cases_show_source_and_limits() -> None:
 
 
 def test_payment_is_described_without_online_payment() -> None:
-    """AC35: оплата по счёту, цифр нет, платить на сайте нельзя."""
+    """AC35: оплата по счёту, из цифр только цена со слов специалиста, платить на сайте нельзя."""
     client = TestClient(create_app())
     text = visible_text(client.get("/kak-rabotaem").text)
     assert "По счёту" in text
     assert "Оплаты на самом сайте нет" in text
-    assert not re.search(r"\d[\d ]*(₽|руб)", text)
+    assert re.findall(r"\d[\d\s]*(?:₽|руб)", text) == ["40 000 ₽"]
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="нужен Node")
@@ -1010,3 +1010,15 @@ def test_tour_hints_point_to_existing_elements() -> None:
     client = (web / "components/client/CabinetApp.tsx").read_text(encoding="utf-8")
     known |= {f"client-nav-{name}" for name in re.findall(r'\{ id: "(\w+)"', client)}
     assert targets <= known, targets - known
+
+
+def test_price_and_specialist_are_on_the_site() -> None:
+    """Цена и опыт одинаковы на всех страницах, портрет отдаётся."""
+    client = TestClient(create_app())
+    for page in ("/", "/uslugi", "/kak-rabotaem"):
+        assert "от 40\u00a0000\u00a0₽" in client.get(page).text, page
+    for page in ("/", "/ob-agentstve"):
+        text = client.get(page).text
+        assert "Более 8 лет в таргете" in text, page
+        assert 'src="/anastasia-zhuk.webp"' in text, page
+    assert client.get("/anastasia-zhuk.webp").status_code == 200

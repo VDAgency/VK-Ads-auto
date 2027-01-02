@@ -330,12 +330,34 @@
   text-wrap: pretty;
 }
 
-/* --- Специалист: имя и ссылки на живые материалы, без заглушки-аватара -- */
+/* --- Специалист: портрет, имя и ссылки на живые материалы --------------- */
 .lp-person {
   display: grid;
   grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
   gap: var(--space-12);
   align-items: center;
+}
+/* Портрет слева на всю высоту, справа текст и под ним ссылки. */
+.lp-person--photo {
+  grid-template-columns: minmax(0, 22rem) minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  gap: var(--space-8) var(--space-12);
+  align-content: center;
+}
+.lp-person__photo {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: var(--radius-xl);
+}
+.lp-person--photo .lp-person__photo {
+  grid-row: 1 / -1;
+}
+.lp-person--photo .lp-person__copy {
+  align-self: end;
+}
+.lp-person--photo .lp-person__links {
+  align-self: start;
 }
 .lp-person__copy h2 {
   margin: 0 0 var(--space-4);
@@ -875,6 +897,9 @@
     grid-template-columns: 1fr;
     gap: var(--space-8);
   }
+  .lp-person--photo {
+    grid-template-columns: minmax(0, 15rem) minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 40rem) {
@@ -903,6 +928,12 @@
   }
   .lp-person {
     gap: var(--space-6);
+  }
+  .lp-person--photo {
+    grid-template-columns: 1fr;
+  }
+  .lp-person__photo {
+    max-width: 18rem;
   }
   .lp-modal {
     padding: var(--space-3);

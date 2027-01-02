@@ -1,7 +1,9 @@
+import Link from "next/link";
+
 import { PageHead, SitePage } from "@/components/site/SitePage";
 import { StartBlock } from "@/components/site/StartBlock";
 import { ALWAYS_INCLUDED, SERVICES } from "@/lib/services";
-import { publicPage } from "@/lib/site";
+import { PRICE_FROM, publicPage } from "@/lib/site";
 
 export const metadata = publicPage(
   "/uslugi",
@@ -14,7 +16,9 @@ export default function Services() {
     <SitePage current="/uslugi">
       <PageHead title="Что мы делаем">
         Настраиваем и запускаем рекламу ВКонтакте. Выберите, какой результат вам нужен: для каждой
-        услуги написано, кому она подойдёт, что делаем мы и что понадобится от вас.
+        услуги написано, кому она подойдёт, что делаем мы и что понадобится от вас. Работа
+        специалиста стоит {PRICE_FROM}, рекламный бюджет оплачивается отдельно:{" "}
+        <Link href="/kak-rabotaem#cena">из чего складывается цена</Link>.
       </PageHead>
 
       <nav className="lp-container st-index" aria-label="Список услуг">

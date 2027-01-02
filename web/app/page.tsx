@@ -3,10 +3,17 @@ import Link from "next/link";
 import { ScrollReveal } from "@/components/ScrollReveal";
 import { LinkCard } from "@/components/site/LinkCard";
 import { SitePage } from "@/components/site/SitePage";
+import { SpecialistPhoto } from "@/components/site/SpecialistPhoto";
 import { StartBlock } from "@/components/site/StartBlock";
 import { CASES_ARTICLE, casesPublished } from "@/lib/cases";
 import { SERVICES } from "@/lib/services";
-import { publicPage, REVIEWS_CHANNEL } from "@/lib/site";
+import {
+  PRICE_FROM,
+  publicPage,
+  REVIEWS_CHANNEL,
+  SPECIALIST_EXPERIENCE,
+  SPECIALIST_NAME,
+} from "@/lib/site";
 
 export const metadata = publicPage(
   "/",
@@ -17,12 +24,11 @@ export const metadata = publicPage(
 /**
  * Специалист, который проверяет и запускает рекламу. Ссылки — только на
  * материалы, которые прислала сама Анастасия: выдумывать цифры и отзывы нельзя
- * (PRODUCT.md → Evidence on Hand). Фото пока нет — блок держится на имени и
- * ссылках, без заглушки-аватара. Канал ведут об учениках курса, а не о клиентах
- * сервиса, поэтому подпись говорит об этом прямо.
+ * (PRODUCT.md → Evidence on Hand). Канал ведут об учениках курса, а не о
+ * клиентах сервиса, поэтому подпись говорит об этом прямо.
  */
 const SPECIALIST = {
-  name: "Анастасия Жук",
+  name: SPECIALIST_NAME,
   role: "Таргетолог",
   links: [
     casesPublished()
@@ -161,7 +167,7 @@ const FAQ = [
   },
   {
     q: "Сколько это стоит?",
-    a: "Отдельно оплачивается работа специалиста, отдельно рекламный бюджет, который вы выбираете сами. Сумму за работу специалист называет до начала. Подробнее на странице «Как работаем».",
+    a: `Работа специалиста стоит ${PRICE_FROM}. Точную сумму он называет до начала. Рекламный бюджет оплачивается отдельно, его вы выбираете сами. Подробнее на странице «Как работаем».`,
   },
   {
     q: "Кто следит за рекламой?",
@@ -284,7 +290,8 @@ export default function Landing() {
         </section>
 
         <section className="lp-section lp-section--sunk" id="specialist">
-          <div className="lp-container lp-person reveal">
+          <div className="lp-container lp-person lp-person--photo reveal">
+            <SpecialistPhoto />
             <div className="lp-person__copy">
               <span className="lp-kicker">Кто проверяет рекламу</span>
               <h2>
@@ -292,8 +299,9 @@ export default function Landing() {
                 <span className="lp-person__role">{SPECIALIST.role}</span>
               </h2>
               <p>
-                Каждую рекламу перед запуском смотрит живой специалист: проверяет, что всё настроено
-                правильно, при необходимости поправляет и только потом запускает.
+                {SPECIALIST_EXPERIENCE}. Каждую рекламу перед запуском смотрит живой специалист:
+                проверяет, что всё настроено правильно, при необходимости поправляет и только потом
+                запускает.
               </p>
             </div>
 
