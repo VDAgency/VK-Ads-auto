@@ -16,7 +16,7 @@ from db.session import get_session
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from services.daily_digest import collect_digest, render_digest
-from services.notifier import notify_operator
+from services.notifier import NotifyButton, notify_operator
 from services.stats_sync import sync_campaign_stats
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -73,5 +73,5 @@ async def digest(
     text = render_digest(report)
     if dry_run:
         return StatsDigestOut(sent=False, campaigns=len(report.rows), text=text)
-    await notify_operator(text)
+    await notify_operator(text, [NotifyButton("📊 Открыть аналитику", "stats")])
     return StatsDigestOut(sent=True, campaigns=len(report.rows), text=None)

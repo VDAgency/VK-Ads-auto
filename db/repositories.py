@@ -120,11 +120,33 @@ async def lock_brief_for_launch(
     вторая ждёт и увидит уже созданную кампанию, а не проскочит ту же проверку
     параллельно. На SQLite (тесты) `FOR UPDATE` — no-op: там нет конкурентных
     писателей, блокировка не нужна и не поддерживается драйвером.
+
+    Раньше брифа берём слабую блокировку клиента: кампания потом сошлётся на него. Иначе
+    объединение клиентов, начатое во время ответа VK, ждало бы бриф, запуск ждал бы
+    клиента, и база оборвала бы запуск уже после создания кампании в VK.
     """
-    stmt = (
-        select(Brief).where(Brief.account_id == account_id, Brief.id == brief_id).with_for_update()
+    owner_stmt = select(Brief.client_id).where(Brief.account_id == account_id, Brief.id == brief_id)
+    brief_stmt = (
+        select(Brief)
+        .where(Brief.account_id == account_id, Brief.id == brief_id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
-    return (await session.execute(stmt)).scalar_one_or_none()
+    while True:
+        attempt = await session.begin_nested()
+        owner_id = (await session.execute(owner_stmt)).scalar_one_or_none()
+        if owner_id is not None:
+            await session.execute(
+                select(Client.id)
+                .where(Client.id == owner_id)
+                .with_for_update(read=True, key_share=True)
+            )
+        brief = (await session.execute(brief_stmt)).scalar_one_or_none()
+        if brief is None or brief.client_id == owner_id:
+            await attempt.commit()
+            return brief
+        # Пока ждали, клиента объединили с другим: начинаем заново, отпустив блокировки.
+        await attempt.rollback()
 
 
 async def save_brief_object_resolution(

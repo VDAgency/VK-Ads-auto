@@ -23,9 +23,11 @@ from core.api.rate_limit import (
     _brief_limiter,
     _cabinet_auth_limiter,
     _client_keys_limiter,
+    _materials_limiter,
     _miniapp_limiter,
     _password_recovery_limiter,
 )
+from pydantic import SecretStr
 
 # Telegram ID, которым во множестве тестов подделывают admin-сессию/логин
 # (`generate_admin_session(555, ...)`) — сложившаяся конвенция тестов, не
@@ -41,6 +43,7 @@ def _reset_rate_limiters() -> Iterator[None]:
     _client_keys_limiter.reset()
     _password_recovery_limiter.reset()
     _miniapp_limiter.reset()
+    _materials_limiter.reset()
     yield
 
 
@@ -64,6 +67,15 @@ def _allow_fake_admin_operator(monkeypatch: pytest.MonkeyPatch) -> None:
         "operator_telegram_ids",
         settings.operator_telegram_ids | {_FAKE_ADMIN_TELEGRAM_ID},
     )
+
+
+@pytest.fixture(autouse=True)
+def _no_real_notifications(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Уведомления клиенту уходят из любого теста с анкетой или запуском: на машине с
+    настоящим `.env` это были бы настоящие письма и сообщения."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "smtp_host", "")
+    monkeypatch.setattr(settings, "bot_token", SecretStr(""))
 
 
 @pytest.fixture(autouse=True)

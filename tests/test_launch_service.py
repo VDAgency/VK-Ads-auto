@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from typing import TypeVar
+from typing import Any, TypeVar
 
 import httpx
 import pytest
@@ -418,7 +418,7 @@ def test_moderation_status_is_refined_from_platform() -> None:
 def test_fallback_to_stub_warns_operator() -> None:
     sent: list[str] = []
 
-    async def sender(text: str) -> None:
+    async def sender(text: str, buttons: Any = ()) -> None:
         sent.append(text)
 
     notifier.register_operator_notifier(sender)
@@ -484,7 +484,7 @@ def _collect_notifications() -> list[str]:
     """Подписаться на уведомления оператора и вернуть накопитель."""
     sent: list[str] = []
 
-    async def sender(text: str) -> None:
+    async def sender(text: str, buttons: Any = ()) -> None:
         sent.append(text)
 
     notifier.register_operator_notifier(sender)

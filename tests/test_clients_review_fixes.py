@@ -33,7 +33,7 @@ from services.session_token import generate_session
 from services.vk_identity import VkIdentity
 from sqlalchemy import select
 
-from tests._clients_db import Maker, database, with_api
+from tests._clients_db import Maker, database, letter_token, with_api
 from tests.test_brief_client_binding import _OWNER, _add, _get, _send
 
 _SECRET = get_settings().secret_key.get_secret_value()
@@ -48,7 +48,12 @@ def letters(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         tokens.append(parse_qs(urlparse(link).query)["token"][0])
         return True
 
+    async def fake_letter(_email: str, _subject: str, body: str) -> bool:
+        tokens.append(letter_token(body))
+        return True
+
     monkeypatch.setattr("services.client_access.send_login_link", fake_send)
+    monkeypatch.setattr("services.client_notify.send_letter", fake_letter)
     return tokens
 
 

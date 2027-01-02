@@ -12,7 +12,7 @@ from datetime import date
 from typing import Annotated, Literal
 
 from db.session import get_session
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, ConfigDict
 from services.launch_service import (
     CampaignStartError,
@@ -23,6 +23,14 @@ from services.launch_service import (
     stop_outcome,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from core.api.v1.admin_data import (
+    CAMPAIGNS_PER_PAGE,
+    CampaignsOut,
+    CampaignStatus,
+    campaigns_response,
+)
+from core.api.v1.briefs import Id
 
 router = APIRouter(prefix="/campaigns", tags=["campaigns"])
 
@@ -122,6 +130,18 @@ async def stop_campaign_response(session: AsyncSession, campaign_id: int) -> Cam
         outcome=outcome,
         message=message,
     )
+
+
+@router.get("")
+async def campaigns(
+    session: Annotated[AsyncSession, Depends(get_session)],
+    client_id: Id | None = None,
+    status: Annotated[list[CampaignStatus] | None, Query()] = None,
+    page: Annotated[int, Query(ge=1, le=100_000)] = 1,
+    per_page: Annotated[int, Query(ge=1, le=100)] = CAMPAIGNS_PER_PAGE,
+) -> CampaignsOut:
+    """Страница кампаний для бота, свежие первыми."""
+    return await campaigns_response(session, client_id, status, page, per_page)
 
 
 @router.post("/{campaign_id}/stop")

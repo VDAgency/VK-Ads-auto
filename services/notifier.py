@@ -11,13 +11,38 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
 
-# Колбэк отправки сообщения оператору. Тип: (text) -> awaitable. Регистрируется
-# каналом (bot/notifier.py) при старте, чтобы ядро не импортировало aiogram.
-OperatorSender = Callable[[str], Awaitable[None]]
+# Колбэк отправки сообщения оператору: (text) либо (text, buttons) -> awaitable.
+# Регистрируется при старте ядра, чтобы сам модуль не знал про Telegram.
+OperatorSender = Callable[..., Awaitable[None]]
+
+_CALLBACK_LIMIT = 64  # байт, ограничение Telegram
+
+
+@dataclass(frozen=True, slots=True)
+class NotifyButton:
+    """Кнопка под уведомлением. Только открывает экран бота, ничего не выполняет.
+
+    С `id` — экран одной записи (`go:<action>:<id>`, действия перечислены в
+    `bot/handlers/notify_go.py`), без него — раздел бота (`go:<action>`).
+    """
+
+    label: str
+    action: str
+    id: int | None = None
+
+    def __post_init__(self) -> None:
+        if len(self.callback_data.encode()) > _CALLBACK_LIMIT:
+            raise ValueError(f"callback_data is too long: {self.action}")
+
+    @property
+    def callback_data(self) -> str:
+        return f"go:{self.action}" if self.id is None else f"go:{self.action}:{self.id}"
+
 
 _sender: OperatorSender | None = None
 
@@ -34,13 +59,13 @@ def reset_operator_notifier() -> None:
     _sender = None
 
 
-async def notify_operator(text: str) -> None:
+async def notify_operator(text: str, buttons: Sequence[NotifyButton] = ()) -> None:
     """Отправить оператору произвольное сообщение (напр. о реферале). No-op без колбэка."""
     if _sender is None:
         logger.info("operator notifier not registered; skip notice")
         return
     try:
-        await _sender(text)
+        await (_sender(text, buttons) if buttons else _sender(text))
     except Exception:  # noqa: BLE001 — уведомление не должно ронять вызывающую операцию
         logger.exception("failed to send operator notice")
 
@@ -65,6 +90,7 @@ async def notify_operator_brief_received(
     client_name: str,
     variant: str,
     contact_value: str | None = None,
+    brief_id: int | None = None,
 ) -> None:
     """Сообщить оператору, что клиент прислал бриф.
 
@@ -72,7 +98,8 @@ async def notify_operator_brief_received(
     имя клиента показываем (это его рабочая информация), но в лог пишем маску.
     """
     variant_label = "физлицо" if variant == "individual" else "сообщество"
-    text = f"📥 Клиент «{client_name}» прислал бриф ({variant_label}). Можно раскладывать кампанию."
+    text = f"📥 Клиент «{client_name}» прислал анкету ({variant_label})."
+    buttons = [NotifyButton("📄 Открыть анкету", "brief", brief_id)] if brief_id else []
 
     if _sender is None:
         logger.info(
@@ -82,7 +109,7 @@ async def notify_operator_brief_received(
         return
 
     try:
-        await _sender(text)
+        await (_sender(text, buttons) if buttons else _sender(text))
     except Exception:  # noqa: BLE001 — уведомление не должно ронять приём брифа
         logger.exception(
             "failed to notify operator about brief from %s",

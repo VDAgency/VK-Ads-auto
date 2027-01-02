@@ -18,6 +18,7 @@ from db.clients import (
     find_client_by_phone_or_telegram,
     has_running_campaign,
     list_ad_objects,
+    list_marked_duplicates,
     list_own_ad_accounts,
     lock_client,
     move_client_rows,
@@ -26,7 +27,7 @@ from db.clients import (
 from db.community_tokens import list_community_token_rows
 from db.contacts import normalize_email
 from db.key_requests import cancel_client_requests
-from db.models import Brief, Client, ClientBankDetails
+from db.models import Brief, Client, ClientBankDetails, ClientNotification
 from db.repositories import (
     archive_ad_account,
     count_briefs_by_client,
@@ -39,9 +40,10 @@ from db.repositories import (
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from services.account_settings import ensure_method_available
+from services.account_settings import CLIENT_KEYS, ensure_method_available
 from services.client_access import change_email, revoke_access
 from services.client_errors import ClientError
+from services.client_notify import last_notification, record_keys_needed
 from services.connections import ConnectionView, get_connection, get_connections
 from services.contact import Contact, ContactParseError, ContactType, detect_contact
 from services.launch_service import _community_reference
@@ -78,6 +80,7 @@ class ClientCard:
     bank_details: ClientBankDetails | None
     connection: ConnectionView
     possible_duplicate_of: Client | None
+    last_notification: ClientNotification | None
 
 
 def display_name(client: Client) -> str:
@@ -131,6 +134,23 @@ async def _locked(session: AsyncSession, account_id: int, client_id: int) -> Cli
     if client is None:
         raise ClientError("client_not_found")
     return client
+
+
+async def _lock_leaving(session: AsyncSession, account_id: int, *client_ids: int) -> list[Client]:
+    """Клиенты с блокировкой, последний из них исчезнет.
+
+    Вместе с ним меняются карточки, помеченные его дублями. Блокируем всех по возрастанию
+    id, как и приём анкеты, иначе встречные действия ждали бы друг друга.
+    """
+    marked = await list_marked_duplicates(session, account_id, client_ids[-1])
+    locked = {
+        client_id: await lock_client(session, account_id, client_id)
+        for client_id in sorted({*client_ids, *marked})
+    }
+    found = [client for client_id in client_ids if (client := locked[client_id]) is not None]
+    if len(found) < len(client_ids):
+        raise ClientError("client_not_found")
+    return found
 
 
 async def _ensure_email_free(
@@ -194,6 +214,7 @@ async def get_card(session: AsyncSession, account_id: int, client_id: int) -> Cl
         possible_duplicate_of=(
             await get_client(session, account_id, original_id) if original_id is not None else None
         ),
+        last_notification=await last_notification(session, client),
     )
 
 
@@ -235,6 +256,8 @@ async def create_by_operator(
     client.connection_attempt = int(connection_method is not None)
     client.possible_duplicate_of_id = same.id if same is not None else None
     await session.flush()
+    if connection_method == CLIENT_KEYS:
+        await record_keys_needed(session, client)
     return client
 
 
@@ -335,12 +358,7 @@ async def merge_clients(
     """
     if target_id == source_id:
         raise ClientError("same_client")
-    # Блокируем в одном порядке, иначе два встречных объединения ждали бы друг друга.
-    locked = {
-        client_id: await _locked(session, account_id, client_id)
-        for client_id in sorted((target_id, source_id))
-    }
-    target, source = locked[target_id], locked[source_id]
+    target, source = await _lock_leaving(session, account_id, target_id, source_id)
     if target.archived_at is not None:
         raise ClientError("client_archived")
 
@@ -377,7 +395,7 @@ async def delete_client(
     `confirm_name` — имя, введённое в панели управления; `None` — подтверждение уже
     получено другим способом (второй экран бота).
     """
-    client = await _locked(session, account_id, client_id)
+    (client,) = await _lock_leaving(session, account_id, client_id)
     if client.archived_at is None:
         raise ClientError("client_not_archived")
     if confirm_name is not None and (

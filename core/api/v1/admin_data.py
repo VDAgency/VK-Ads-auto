@@ -7,15 +7,16 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Annotated, Literal
 
 from config.settings import get_settings
+from db.clients import search_campaigns
 from db.repositories import (
     count_campaigns,
     count_clients,
     list_ad_accounts,
-    list_campaigns,
     list_clients,
     revoke_client_sessions,
 )
@@ -58,6 +59,7 @@ from core.api.v1.briefs import (
     BriefEditOut,
     CreativeIn,
     CreativeLaunchOut,
+    Id,
     creative_http_error,
     hashtag_http_error,
     to_card_out,
@@ -124,7 +126,16 @@ class CampaignRow(BaseModel):
 
 
 class CampaignsOut(BaseModel):
+    """Страница кампаний. Без `page` отдаются все: страница одна."""
+
     items: list[CampaignRow]
+    total: int
+    page: int
+    pages: int
+
+
+CampaignStatus = Literal["prepared", "launched", "moderation", "stopped", "failed"]
+CAMPAIGNS_PER_PAGE = 8
 
 
 class AdminInviteIn(BaseModel):
@@ -246,7 +257,7 @@ async def edit_brief(
 
 @router.post("/briefs/{brief_id}/creative", status_code=201)
 async def upload_creative(
-    brief_id: int,
+    brief_id: Id,
     data: CreativeIn,
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> CreativeLaunchOut:
@@ -260,6 +271,7 @@ async def upload_creative(
             media_type=data.media_type,
             width=data.width,
             height=data.height,
+            material_id=data.material_id,
             title=data.title,
             body=data.body,
             hashtags=data.hashtags,
@@ -342,9 +354,33 @@ async def send_invite(
 
 
 @router.get("/campaigns")
-async def campaigns(session: Annotated[AsyncSession, Depends(get_session)]) -> CampaignsOut:
-    """Список кампаний (клиент, кабинет-плательщик, статус, цель, дата)."""
-    rows = await list_campaigns(session, DEFAULT_ACCOUNT_ID)
+async def campaigns(
+    session: Annotated[AsyncSession, Depends(get_session)],
+    client_id: Id | None = None,
+    status: Annotated[list[CampaignStatus] | None, Query()] = None,
+    page: Annotated[int | None, Query(ge=1, le=100_000)] = None,
+    per_page: Annotated[int, Query(ge=1, le=100)] = CAMPAIGNS_PER_PAGE,
+) -> CampaignsOut:
+    """Кампании, свежие первыми. Без `page` — все: так список уже читают панель и бот."""
+    return await campaigns_response(session, client_id, status, page, per_page)
+
+
+async def campaigns_response(
+    session: AsyncSession,
+    client_id: int | None,
+    statuses: Sequence[str] | None,
+    page: int | None,
+    per_page: int,
+) -> CampaignsOut:
+    """Список кампаний (клиент, кабинет-плательщик, статус, цель, дата) для панели и бота."""
+    rows, total = await search_campaigns(
+        session,
+        DEFAULT_ACCOUNT_ID,
+        client_id=client_id,
+        statuses=statuses,
+        limit=per_page if page is not None else None,
+        offset=(page - 1) * per_page if page is not None else 0,
+    )
     names = {c.id: c.full_name for c in await list_clients(session, DEFAULT_ACCOUNT_ID)}
     # `include_archived=True`: кабинет могли удалить уже после запуска кампании —
     # история не должна из-за этого терять кабинет-плательщика.
@@ -371,5 +407,8 @@ async def campaigns(session: Annotated[AsyncSession, Depends(get_session)]) -> C
                 created_at=c.created_at,
             )
             for c in rows
-        ]
+        ],
+        total=total,
+        page=page or 1,
+        pages=max(1, -(-total // per_page)) if page is not None else 1,
     )

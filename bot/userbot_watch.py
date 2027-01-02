@@ -29,6 +29,7 @@ from config.settings import get_settings
 
 from bot import api_client
 from bot.api_client import UserbotHealth, UserbotUnavailable
+from bot.keyboards import buttons
 
 logger = logging.getLogger(__name__)
 
@@ -126,7 +127,11 @@ def banner_for(sender_id: int) -> str | None:
 async def _notify(bot: Bot, chat_id: int, text: str) -> None:
     """Отправить уведомление; недоставка одному не должна валить поллер."""
     try:
-        await bot.send_message(chat_id, text)
+        await bot.send_message(
+            chat_id,
+            text,
+            reply_markup=buttons(("🩺 Состояние Telegram-аккаунта", "go:userbot_status")),
+        )
     except Exception:  # noqa: BLE001 — недоставка не блокер
         logger.warning("userbot_watch: не удалось уведомить %s", chat_id)
 

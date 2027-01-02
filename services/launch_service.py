@@ -95,7 +95,7 @@ from services.mapping import (
     build_campaign_spec,
     campaign_dates,
 )
-from services.notifier import notify_operator
+from services.notifier import NotifyButton, notify_operator
 from services.secret_box import NotConfiguredError
 from services.senler import detect_senler
 from services.stats import fetch_campaign_stats, store_snapshot
@@ -507,12 +507,8 @@ async def _check_no_active_campaign(
 
 
 async def _resolve_brief_object(
-    session: AsyncSession,
-    account_id: int,
-    brief: Brief,
-    parsed: ParsedBrief,
-    resolve_object: ObjectResolver,
-) -> ParsedBrief:
+    brief: Brief, parsed: ParsedBrief, resolve_object: ObjectResolver
+) -> tuple[ParsedBrief, ResolvedVkObject | None]:
     """Подставить числовой адрес объекта вместо короткого, если он уже сохранён
     в брифе или его удаётся узнать у ВК прямо сейчас (spec §D).
 
@@ -523,25 +519,25 @@ async def _resolve_brief_object(
     `object_resolved_kind`, заполненные предыдущим успешным запуском. Неудача
     резолва (сеть, таймаут, нет маркера) не кэшируется и не меняет `parsed` —
     запуск идёт со старой подсказкой брифа, как раньше.
+
+    Второе значение — что сохранить в брифе (`None` — нечего). Сохраняет вызывающий,
+    уже под `lock_brief_for_launch`: запись здесь заняла бы бриф раньше клиента, и
+    запуск с объединением клиентов ждали бы друг друга.
     """
     if brief.object_numeric_id is not None and brief.object_resolved_kind is not None:
         cached = ResolvedVkObject(
             numeric_id=brief.object_numeric_id,
             kind=brief.object_resolved_kind,  # type: ignore[arg-type]
         )
-        return replace(parsed, object_url=cached.canonical_url)
+        return replace(parsed, object_url=cached.canonical_url), None
 
     if parsed.target_type not in _OBJECT_RESOLVABLE_TARGET_TYPES:
-        return parsed
+        return parsed, None
 
     resolved = await resolve_object(parsed.object_url)
     if resolved is None:
-        return parsed
-
-    await save_brief_object_resolution(
-        session, account_id, brief.id, resolved.numeric_id, resolved.kind, datetime.now(UTC)
-    )
-    return replace(parsed, object_url=resolved.canonical_url)
+        return parsed, None
+    return replace(parsed, object_url=resolved.canonical_url), resolved
 
 
 def _check_daily_budget_meets_minimum(spec: CampaignSpec) -> None:
@@ -987,6 +983,7 @@ async def launch_from_creative(
     goal: str | None = None,
     allow_relaunch: bool = False,
     resolve_object: ObjectResolver = resolve_vk_object,
+    material_id: int | None = None,
 ) -> LaunchOutcome:
     """Сохранить креатив, разложить бриф и создать кампанию. Коммит — на вызывающем.
 
@@ -1011,6 +1008,9 @@ async def launch_from_creative(
     которого уже есть незавершённая кампания на боевом канале (spec §F). Без
     него второй такой запуск отклоняется `CampaignAlreadyExistsError` —
     см. `_check_no_active_campaign`.
+
+    `material_id` — материал клиента, из которого взят креатив: записывается в
+    `Creative`, и клиент такой материал уже не удалит.
 
     `resolve_object` — резолвер числового id объекта по короткому адресу (spec
     §D), инжектируемый, чтобы тесты не ходили в сеть; по умолчанию
@@ -1065,14 +1065,18 @@ async def launch_from_creative(
     # заблокированной (`FOR UPDATE`) значит блокировать конкурентный запуск по этому
     # брифу на всё время сетевого похода. Блокировка нужна только проверке активной
     # кампании и созданию новой — резолв на них не влияет.
-    parsed = await _resolve_brief_object(session, account_id, brief, parsed, resolve_object)
+    parsed, resolved = await _resolve_brief_object(brief, parsed, resolve_object)
 
     # Блокировка строки брифа (no-op на SQLite) держит проверку и создание кампании
     # в одной транзакции: два одновременных запуска по одному брифу не должны оба
-    # проскочить проверку параллельно (spec §F, гонка двух запросов). Возвращаемая
-    # строка намеренно не используется — сам факт блокировки и есть эффект, `brief`
-    # выше уже разобран для запуска.
-    await lock_brief_for_launch(session, account_id, brief_id)
+    # проскочить проверку параллельно (spec §F, гонка двух запросов). `None` —
+    # бриф удалили вместе с клиентом, пока шла подготовка.
+    if await lock_brief_for_launch(session, account_id, brief_id) is None:
+        raise BriefNotFoundError(str(brief_id))
+    if resolved is not None:
+        await save_brief_object_resolution(
+            session, account_id, brief_id, resolved.numeric_id, resolved.kind, datetime.now(UTC)
+        )
     await _check_no_active_campaign(session, account_id, brief_id, allow_relaunch=allow_relaunch)
 
     try:
@@ -1107,6 +1111,7 @@ async def launch_from_creative(
                 file_path=file_path,
                 title=title,
                 body=body,
+                material_id=material_id,
             )
         )
 
@@ -1195,7 +1200,8 @@ async def launch_from_creative(
     )
     session.add(campaign)
     await session.flush()
-    await campaign_status.transition(session, campaign, status)
+    # С `issue` показы только возможны: о запуске клиенту не сообщаем.
+    await campaign_status.transition(session, campaign, status, notify_client=not result.issue)
 
     message = _outcome_message(
         status,
@@ -1208,7 +1214,12 @@ async def launch_from_creative(
         message = f"{message}\n{senler_note}"
     if fallback or result.issue:
         # Честная обратная связь: успех не имитируем (CLAUDE.md §7).
-        await notify_operator(message)
+        button = (
+            NotifyButton("🚀 Открыть кампании", "campaign", campaign.id)
+            if result.issue
+            else NotifyButton("📄 Открыть анкету", "brief", brief_id)
+        )
+        await notify_operator(message, [button])
     return LaunchOutcome(campaign_status=status, campaign_id=campaign.id, message=message)
 
 
@@ -1408,6 +1419,7 @@ async def stop_campaign(
     await session.refresh(campaign, with_for_update=True)
 
     external_id = campaign.external_id
+    final_stats_from: PlatformAdapter | None = None
     if external_id:
         try:
             access = (
@@ -1444,8 +1456,11 @@ async def stop_campaign(
                     "Повторите через 10 минут или проверьте рекламный кабинет VK."
                 )
         elif not _is_stub_campaign(campaign):
-            await _save_final_stats(session, account_id, campaign, platform)
+            final_stats_from = platform
     await campaign_status.transition(session, campaign, campaign_status.STOPPED)
+    if final_stats_from is not None:
+        # После статуса: номер найденной кампании и статус должны уйти одним UPDATE.
+        await _save_final_stats(session, account_id, campaign, final_stats_from)
     return campaign
 
 
@@ -1575,13 +1590,17 @@ async def _undo_failed_start(
         )
     except Exception as exc:  # noqa: BLE001
         logger.exception("campaign %s may be running after a failed start", campaign.id)
-        await campaign_status.transition(session, campaign, campaign_status.LAUNCHED)
+        await campaign_status.transition(
+            session, campaign, campaign_status.LAUNCHED, notify_client=False
+        )
         message = (
             f"🚨 Кампания №{campaign.id}: включение показов оборвалось, остановить её не "
             "удалось. Показы могут идти и тратить деньги. Проверьте её в рекламном "
             f"кабинете VK. Номер кампании в VK: {campaign.external_id}"
         )
-        await notify_operator(message)
+        await notify_operator(
+            message, [NotifyButton("🚀 Открыть кампании", "campaign", campaign.id)]
+        )
         raise CampaignStartError("start_uncertain", message) from exc
 
 

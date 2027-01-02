@@ -100,6 +100,19 @@ def password_recovery_rate_limit(request: Request) -> None:
         raise HTTPException(status_code=429, detail="Слишком много попыток, попробуйте позже.")
 
 
+# 60 файлов за 10 минут на IP — загрузка материалов.
+_materials_limiter = SlidingWindowLimiter(max_requests=60, window_seconds=600.0)
+
+
+def materials_rate_limit(request: Request) -> None:
+    """FastAPI-зависимость: 429, если с одного IP загружают слишком много файлов."""
+    client = request.client
+    if client is None:
+        return
+    if not _materials_limiter.check(client.host):
+        raise HTTPException(status_code=429, detail="Слишком много файлов, попробуйте позже.")
+
+
 # 10 запросов в минуту на IP — вход/установка пароля кабинета (защита от перебора).
 _cabinet_auth_limiter = SlidingWindowLimiter(max_requests=10, window_seconds=60.0)
 

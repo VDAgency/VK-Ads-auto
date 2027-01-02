@@ -51,7 +51,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from services.client_errors import ClientError
-from services.notifier import notify_operator
+from services.notifier import NotifyButton, notify_operator
 from services.secret_box import NotConfiguredError, SecretBox, token_tail
 from services.vk_identity import (
     InvalidTokenError,
@@ -904,7 +904,8 @@ async def mark_unauthorized(
         await notify_operator(
             f"⚠️ Рекламный кабинет «{row.title}» (№{row.external_id}): доступ перестал "
             "работать, продлить ключи не удалось. Обновите ключи, иначе кампании этого "
-            "кабинета не запустить и не остановить отсюда."
+            "кабинета не запустить и не остановить отсюда.",
+            [NotifyButton("💼 Открыть рекламные кабинеты", "adacc", row.id)],
         )
 
 

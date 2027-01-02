@@ -17,7 +17,7 @@ from aiogram.fsm.storage.redis import RedisStorage
 from config.settings import get_settings
 from redis.exceptions import RedisError
 
-from bot import api_client, kotbot_watch, screen, userbot_watch
+from bot import api_client, key_requests_poll, kotbot_watch, screen, userbot_watch
 from bot.dialog import ArrivalIsolation, CallbackGuard, MessageGuard
 from bot.handlers import (
     ad_accounts,
@@ -29,6 +29,7 @@ from bot.handlers import (
     link_kotbot,
     link_userbot,
     menu,
+    notify_go,
     pending,
     send_brief,
     senler,
@@ -77,6 +78,8 @@ def routers() -> list[Router]:
         surfaces.router,
         userbot_status.router,
         key_requests.router,
+        # `go:<действие>:<id>` с уведомлений; разделы `go:<раздел>` разобраны выше.
+        notify_go.router,
         # Непонятный текст и неизвестные кнопки — после всех операторских роутеров.
         fallback.router,
         # Визитка для чужих — последней: ловит только не-операторские апдейты.
@@ -139,6 +142,8 @@ async def run() -> None:
         pollers.append(asyncio.create_task(userbot_watch.poll_forever(bot)))
     if api_client.kotbot_configured():
         pollers.append(asyncio.create_task(kotbot_watch.poll_forever(bot)))
+    if get_settings().kotbot_auto_enabled:
+        pollers.append(asyncio.create_task(key_requests_poll.poll_forever()))
     try:
         await dispatcher.start_polling(bot)
     finally:

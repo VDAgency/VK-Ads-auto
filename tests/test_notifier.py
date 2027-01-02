@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 from services import notifier
 
@@ -28,7 +29,7 @@ def test_mask_pii_phone() -> None:
 def test_notify_calls_registered_sender() -> None:
     received: list[str] = []
 
-    async def sender(text: str) -> None:
+    async def sender(text: str, buttons: Any = ()) -> None:
         received.append(text)
 
     notifier.register_operator_notifier(sender)
@@ -49,7 +50,7 @@ def test_notify_no_sender_is_safe() -> None:
 
 
 def test_notify_swallows_sender_error() -> None:
-    async def bad_sender(text: str) -> None:
+    async def bad_sender(text: str, buttons: Any = ()) -> None:
         raise RuntimeError("telegram down")
 
     notifier.register_operator_notifier(bad_sender)

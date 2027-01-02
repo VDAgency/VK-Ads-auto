@@ -33,7 +33,7 @@ class _FakeBot:
     def __init__(self) -> None:
         self.sent: list[tuple[int, str]] = []
 
-    async def send_message(self, chat_id: int, text: str) -> None:
+    async def send_message(self, chat_id: int, text: str, **_: Any) -> None:
         self.sent.append((chat_id, text))
 
 
@@ -272,7 +272,7 @@ def test_failed_notification_does_not_break_the_poller(
     _set(monkeypatch, _health(**{"111": _ready()}))
 
     class _PartlyBrokenBot(_FakeBot):
-        async def send_message(self, chat_id: int, text: str) -> None:
+        async def send_message(self, chat_id: int, text: str, **_: Any) -> None:
             if chat_id == 111:
                 raise RuntimeError("bot blocked")
             await super().send_message(chat_id, text)
