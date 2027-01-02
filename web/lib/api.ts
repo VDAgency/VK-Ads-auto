@@ -80,10 +80,11 @@ export type BankDetailsFieldErrors = Record<string, string>;
 
 /** Токен добавляется в путь, только если он есть: клиент, пришедший по
  * ссылке входа без cookie-сессии (`request-link`, password уже установлен —
- * `CabinetPage` тогда не выдаёт cookie), иначе останется без доступа к своему
+ * ядро тогда не выдаёт cookie), иначе останется без доступа к своему
  * же кабинету на этой странице (та же граница, что `GET /cabinet?token=`). */
-function withToken(path: string, token?: string | null): string {
-  return token ? `${path}?token=${encodeURIComponent(token)}` : path;
+export function withToken(path: string, token?: string | null): string {
+  if (!token) return path;
+  return `${path}${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
 }
 
 export function getBankDetails(token?: string | null): Promise<BankDetailsView> {
@@ -115,3 +116,149 @@ export function bankDetailsFieldErrors(error: unknown): BankDetailsFieldErrors |
   }
   return null;
 }
+
+// --- загрузка файлов -------------------------------------------------------
+
+export type UploadOptions = {
+  onProgress: (share: number) => void;
+  signal: AbortSignal;
+  headers?: Record<string, string>;
+};
+
+/**
+ * Отправить файл телом запроса (`/api/v1<path>`). XMLHttpRequest, а не `apiFetch`: только
+ * он сообщает, сколько уже отправлено. Отказ ядра — `ApiError`, обрыв связи — `TypeError`
+ * (как у fetch), отмена — `AbortError`.
+ */
+export function uploadFile<T>(path: string, file: File, options: UploadOptions): Promise<T> {
+  return new Promise((resolve, reject) => {
+    if (options.signal.aborted) {
+      reject(new DOMException("aborted", "AbortError"));
+      return;
+    }
+    const request = new XMLHttpRequest();
+    request.open("POST", `/api/v1${path}`);
+    for (const [name, value] of Object.entries(options.headers ?? {})) {
+      request.setRequestHeader(name, value);
+    }
+    request.upload.onprogress = (event) => {
+      if (event.lengthComputable) options.onProgress(event.loaded / event.total);
+    };
+    request.onload = () => {
+      let body: unknown;
+      try {
+        body = JSON.parse(request.responseText);
+      } catch {
+        body = undefined;
+      }
+      if (request.status >= 200 && request.status < 300) resolve(body as T);
+      else reject(new ApiError(request.status, (body as { detail?: unknown } | undefined)?.detail));
+    };
+    request.onerror = () => reject(new TypeError("network"));
+    request.onabort = () => reject(new DOMException("aborted", "AbortError"));
+    options.signal.addEventListener("abort", () => request.abort(), { once: true });
+    request.send(file);
+  });
+}
+
+// --- личный кабинет клиента (зеркало `core/api/v1/cabinet*.py`, `materials.py`) --
+
+export type CabinetView = {
+  client_id: number;
+  full_name: string | null;
+  email: string | null;
+  phone: string | null;
+  telegram: string | null;
+  password_set: boolean;
+  referral_url: string | null;
+  email_confirmed: boolean;
+  tours_seen: string[];
+};
+
+export type ClientProgress = {
+  stage: "received" | "connecting" | "preparing" | "running" | "stopped";
+  stage_title: string;
+  next_step: string;
+  steps: { key: string; title: string; status: "done" | "current" | "pending" }[];
+};
+
+export type ClientBrief = {
+  id: number;
+  variant: string;
+  status: string;
+  created_at: string;
+  answers: { label: string; value: string }[];
+};
+
+export type MetricKey = "spent" | "shows" | "clicks" | "results";
+
+export type ClientMetrics = Record<MetricKey, number> & {
+  ctr: number | null;
+  cost_per_result: number | null;
+};
+
+type Measured = { has_data: boolean; incomplete: boolean; metrics: ClientMetrics | null };
+
+export type ClientAnalytics = Measured & {
+  date_from: string | null;
+  date_to: string;
+  points: ({ date: string } & Record<MetricKey, number | null>)[];
+  comparison: {
+    date_from: string;
+    date_to: string;
+    change_percent: Record<keyof ClientMetrics, number | null>;
+  } | null;
+  campaigns: (Measured & {
+    campaign_id: number;
+    title: string;
+    status: string;
+    status_title: string;
+  })[];
+  ad_accounts: {
+    ad_account_id: number;
+    external_id: string;
+    balance_rub: string | null;
+    checked_at: string | null;
+  }[];
+};
+
+export type ClientDiscount = {
+  id: number;
+  percent: number;
+  month: string;
+  status: string;
+  status_title: string;
+};
+
+export type ClientMaterial = {
+  id: number;
+  media_type: "photo" | "video";
+  name: string;
+  size_bytes: number;
+  created_at: string;
+  used: boolean;
+};
+
+export type ClientMaterials = {
+  items: ClientMaterial[];
+  used_bytes: number;
+  limit_bytes: number;
+};
+
+export type ClientConnection = {
+  state: string;
+  title: string;
+  hint: string;
+  method: "client_keys" | "oauth" | "specialist";
+  keys_expected: boolean;
+  consent_expected: boolean;
+  cabinet_title: string | null;
+  cabinet_number: string | null;
+};
+
+/** Ответ на анкету. `upload_token` — пропуск для файлов, `null`: файлы через личный кабинет. */
+export type BriefAccepted = {
+  brief_id: number;
+  cabinet_url: string | null;
+  upload_token: string | null;
+};

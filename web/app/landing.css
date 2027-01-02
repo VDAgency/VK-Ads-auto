@@ -704,34 +704,6 @@
   font-weight: 700;
   margin-bottom: var(--space-4);
 }
-.lp-modal__kicker {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-  font-family: var(--font-mono);
-  font-size: var(--fs-2xs);
-  font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--accent);
-}
-.lp-modal__live {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 4px var(--accent-soft);
-  animation: lp-blink 2.4s ease-in-out infinite;
-}
-@keyframes lp-blink {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.45;
-  }
-}
 .lp-modal__title {
   margin: var(--space-2) 0 var(--space-2);
   font-size: var(--fs-xl);
@@ -752,6 +724,9 @@
 
 .lp-modal__pane[hidden] {
   display: none;
+}
+.seg + .lp-modal__pane {
+  margin-top: var(--space-5);
 }
 .lp-modal__hint {
   margin: 0 0 var(--space-4);
@@ -846,6 +821,21 @@
   color: var(--accent-strong);
 }
 
+.lp-modal__link {
+  min-height: 2.75rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+.lp-modal__foot p {
+  margin: 0;
+}
 .lp-modal__foot {
   margin: var(--space-5) 0 0;
   padding-top: var(--space-4);
@@ -865,8 +855,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .lp-modal__card,
-  .lp-modal__backdrop,
-  .lp-modal__live {
+  .lp-modal__backdrop {
     animation: none;
   }
 }

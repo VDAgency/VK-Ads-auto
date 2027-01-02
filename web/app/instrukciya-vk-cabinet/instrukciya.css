@@ -42,7 +42,11 @@
   font-size: var(--fs-sm);
   font-weight: 600;
 }
-.step h2 {
+.instr-title {
+  margin-top: var(--space-16);
+}
+.step h2,
+.step h3 {
   margin: 0 0 var(--space-2);
   font-size: var(--fs-lg);
 }
@@ -67,6 +71,9 @@
   color: var(--ink);
 }
 
+#klyuchi + .callout {
+  margin-top: var(--space-8);
+}
 .callout {
   padding: var(--space-5);
   background: var(--accent-soft);
@@ -158,4 +165,9 @@
     position: static;
     margin-bottom: var(--space-3);
   }
+}
+
+/* Шапка закреплена: без отступа она закрывает заголовок при переходе по ссылке. */
+#klyuchi {
+  scroll-margin-top: 5rem;
 }

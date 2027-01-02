@@ -533,6 +533,37 @@
   color: var(--danger);
 }
 
+.bf-switch {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2.75rem;
+  margin-top: var(--space-3);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+/* Экран после отправки. */
+.bf-done h2 {
+  outline: none;
+}
+.bf-done h3 {
+  margin-top: var(--space-6);
+  font-size: var(--fs-lg);
+}
+.bf-done ol {
+  display: grid;
+  gap: var(--space-2);
+  max-width: 62ch;
+  margin: 0;
+  padding-left: var(--space-5);
+}
+.bf-done__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin-top: var(--space-6);
+}
+
 /* --------------------------------------------------------------------------
    Мобильные
    -------------------------------------------------------------------------- */
@@ -563,4 +594,9 @@
   .bf-btn:active {
     transform: none;
   }
+}
+
+/* После отправки вступление и ссылка на другую анкету уже не нужны. */
+.bf:has(.bf-done) :is(.bf-hero__sub, .bf-switch) {
+  display: none;
 }

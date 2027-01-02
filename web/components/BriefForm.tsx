@@ -1,10 +1,26 @@
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
-import { ApiError, apiFetch } from "@/lib/api";
+import { FilePicker } from "@/components/client/FilePicker";
+import { UploadList } from "@/components/client/UploadList";
+import "@/components/client/uploads.css";
+import {
+  ApiError,
+  apiFetch,
+  uploadFile,
+  withToken,
+  type BriefAccepted,
+  type CabinetView,
+  type UploadOptions,
+} from "@/lib/api";
 import { draftKey, readDraft } from "@/lib/briefDraft";
+import { goToLogin } from "@/lib/login";
+import { MAX_BRIEF_FILES } from "@/lib/materialFiles";
 import { currentRefCode, forgetRefCode } from "@/lib/referral";
+import { useUploads, type Uploads } from "@/lib/useUploads";
+
+import { BriefFormDone, type BriefOutcome } from "./BriefFormDone";
 
 import { BriefGoalSurface } from "./BriefGoalSurface";
 
@@ -62,16 +78,46 @@ export type BriefRow =
   // (`services/brief_fields.py`); у физлица его в канонической карте нет,
   // добавлять новое поле нельзя — сдвинет нумерацию правок `номер.значение`.
   | { kind: "goal-surface"; includeGoalField: boolean }
+  // Фото и видео. Выбираются вместе с ответами, отправляются после приёма анкеты.
+  | { kind: "files" }
   | BriefField;
 
 type BriefFormProps = {
   variant: BriefVariant;
   rows: BriefRow[];
+  /** Чат специалиста; `null` — контакт не задан при сборке. */
+  contactUrl: string | null;
   /** Подпись под кнопкой отправки. */
   footer?: ReactNode;
 };
 
 type ResultKind = "ok" | "err";
+
+/** Строки без полей: в ответах анкеты их нет. */
+function isDecor(
+  row: BriefRow,
+): row is Extract<BriefRow, { kind: "section" | "instruction" | "notice" | "files" }> {
+  return ["section", "instruction", "notice", "files"].includes(row.kind);
+}
+
+/** Сколько цифр бывает в ИНН, ОГРН и ОГРНИП (`services/clients.py`). */
+const TAX_ID_LENGTHS = [10, 12, 13, 15];
+
+/** Поля, которые заполнены, но так не подойдут: имя поля → что исправить. */
+function wrongFormat(payload: Record<string, string>): Record<string, string> {
+  const errors: Record<string, string> = {};
+  if (payload.email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payload.email)) {
+    errors.email = "Проверьте адрес: он должен быть вида name@mail.ru";
+  }
+  const taxId = payload.tax_id?.replace(/\s/g, "") ?? "";
+  if (taxId && !(/^[0-9]+$/.test(taxId) && TAX_ID_LENGTHS.includes(taxId.length))) {
+    errors.tax_id = "Проверьте номер: в ИНН 10 или 12 цифр, в ОГРН 13, в ОГРНИП 15";
+  }
+  return errors;
+}
+
+/** Контакты, которые в повторной анкете уже известны из личного кабинета. */
+const KNOWN_CONTACTS = ["full_name", "email", "phone", "telegram"] as const;
 
 /** Поля payload, которыми владеет блок «цель + площадка» (см. `BriefRow.goal-surface`). */
 function goalSurfaceFieldNames(row: { includeGoalField: boolean }): string[] {
@@ -80,7 +126,7 @@ function goalSurfaceFieldNames(row: { includeGoalField: boolean }): string[] {
 
 /** Ключи payload, которые создаёт строка формы. */
 function fieldNames(row: BriefRow): string[] {
-  if (row.kind === "section" || row.kind === "instruction" || row.kind === "notice") return [];
+  if (isDecor(row)) return [];
   if (row.kind === "pair") return row.items.flatMap(fieldNames);
   if (row.kind === "age") return ["age_from", "age_to"];
   if (row.kind === "goal-surface") return goalSurfaceFieldNames(row);
@@ -89,7 +135,7 @@ function fieldNames(row: BriefRow): string[] {
 
 /** Обязательные поля строки, оставшиеся пустыми. */
 function missingNames(row: BriefRow, payload: Record<string, string>): string[] {
-  if (row.kind === "section" || row.kind === "instruction" || row.kind === "notice") return [];
+  if (isDecor(row)) return [];
   if (row.kind === "pair") return row.items.flatMap((item) => missingNames(item, payload));
   if (row.kind === "age") return [];
   if (row.kind === "goal-surface") {
@@ -112,22 +158,24 @@ function collectMissing(rows: BriefRow[], payload: Record<string, string>): stri
 }
 
 /**
- * Форма брифа.
+ * Форма анкеты. Две работы:
+ * - публичная: `?t=` (приглашение) и `?ref=` (рефералка), файлы по `upload_token`;
+ * - из личного кабинета (`?from=cabinet`): ещё одна анкета вошедшего клиента.
  *
- * Разметка следует макетам заказчика (docs/references/*.html): нумерованные
- * секции, подсказка под лейблом, карточки выбора. Логика отправки перенесена из
- * прежнего `web/static/app.js`: проброс `?t=` (токен инвайта) и `?ref=`
- * (рефералка), подсветка полей по ответу 422, редирект в кабинет по
- * `cabinet_url` из ответа 201 (только для нового клиента).
+ * Файлы уходят только после приёма анкеты: до этого им не к чему прикрепиться.
  */
-export function BriefForm({ variant, rows, footer }: BriefFormProps) {
-  const [invalid, setInvalid] = useState<ReadonlySet<string>>(new Set());
-  const [result, setResult] = useState<{ kind: ResultKind; message: string } | null>(null);
+export function BriefForm({ variant, rows, contactUrl, footer }: BriefFormProps) {
+  // Имя поля → своя причина; пустая строка — обычный текст поля («Укажите …»).
+  const [errors, setErrors] = useState<Readonly<Record<string, string>>>({});
+  const [result, setResult] = useState<{ kind: ResultKind; message: ReactNode } | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [outcome, setOutcome] = useState<BriefOutcome | null>(null);
   const resultRef = useRef<HTMLDivElement>(null);
   const formRef = useRef<HTMLFormElement>(null);
+  const uploads = useUploads();
+  const sendFile = useRef<((file: File, options: UploadOptions) => Promise<unknown>) | null>(null);
 
-  function showResult(kind: ResultKind, message: string, scroll = true) {
+  function showResult(kind: ResultKind, message: ReactNode, scroll = true) {
     setResult({ kind, message });
     if (!scroll) return;
     requestAnimationFrame(() => {
@@ -213,8 +261,34 @@ export function BriefForm({ variant, rows, footer }: BriefFormProps) {
     showResult("ok", "Мы восстановили то, что вы заполняли раньше.", false);
   }, [variant, rows]);
 
+  // Ещё одна анкета из личного кабинета: контакты клиента уже известны.
+  const fillContacts = useCallback(async () => {
+    const params = new URLSearchParams(location.search);
+    if (params.get("from") !== "cabinet") return;
+    try {
+      const view = await apiFetch<CabinetView>(withToken("/cabinet", params.get("token")));
+      for (const name of KNOWN_CONTACTS) {
+        const input = formRef.current?.elements.namedItem(name);
+        if (input instanceof HTMLInputElement && !input.value) input.value = view[name] ?? "";
+      }
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) goToLogin();
+      // Остальное не мешает: контакты можно вписать самому.
+    }
+  }, []);
+  useEffect(() => {
+    void fillContacts();
+  }, [fillContacts]);
+
+  function showErrors(next: Record<string, string>) {
+    setErrors(next);
+    const first = rows.flatMap(fieldNames).find((name) => name in next);
+    if (first) focusFirstInvalid(first);
+  }
+
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (submitting) return;
     const form = event.currentTarget;
 
     // Payload собирается через FormData, а не обходом всех `[name]`: только так
@@ -232,69 +306,147 @@ export function BriefForm({ variant, rows, footer }: BriefFormProps) {
     // Проверяем на клиенте, а не ждём ответа 422: незаполненное поле должно
     // находиться до сетевого запроса, а не после него.
     const missing = collectMissing(rows, payload);
-    if (missing.length > 0) {
-      setInvalid(new Set(missing));
-      focusFirstInvalid(missing[0]);
+    const problems = {
+      ...Object.fromEntries(missing.map((name) => [name, ""])),
+      ...wrongFormat(payload),
+    };
+    const count = Object.keys(problems).length;
+    if (count > 0) {
+      showErrors(problems);
       showResult(
         "err",
-        missing.length === 1
-          ? "Одно обязательное поле не заполнено — мы к нему перешли."
-          : `Не заполнено обязательных полей: ${missing.length}. Мы перешли к первому.`,
+        count === 1
+          ? "Одно поле нужно исправить, мы к нему перешли."
+          : `Нужно исправить полей: ${count}. Мы перешли к первому.`,
         false,
       );
       return;
     }
 
-    setInvalid(new Set());
+    setErrors({});
     setSubmitting(true);
+    saveDraft();
 
     const params = new URLSearchParams(location.search);
+    const fromCabinet = params.get("from") === "cabinet";
+    const token = params.get("token");
 
     try {
-      const data = await apiFetch<{ cabinet_url: string | null }>("/briefs", {
-        method: "POST",
-        body: JSON.stringify({
-          variant,
-          payload,
-          ref_code: currentRefCode(),
-          token: params.get("t"),
-        }),
-      });
+      const data = fromCabinet
+        ? await apiFetch<BriefAccepted>(withToken("/cabinet/briefs", token), {
+            method: "POST",
+            body: JSON.stringify({ variant, payload }),
+          })
+        : await apiFetch<BriefAccepted>("/briefs", {
+            method: "POST",
+            body: JSON.stringify({
+              variant,
+              payload,
+              ref_code: currentRefCode(),
+              token: params.get("t"),
+            }),
+          });
 
-      form.reset();
       clearDraft();
-      forgetRefCode();
+      if (!fromCabinet) forgetRefCode();
 
-      // Новый клиент сразу попадает в личный кабинет. Если контакт уже есть в базе,
-      // ссылки в ответе нет: сервер отправил её на почту из карточки клиента.
-      if (data.cabinet_url) {
-        showResult("ok", "Анкета отправлена. Открываем ваш личный кабинет…");
-        location.href = data.cabinet_url;
-      } else {
-        showResult(
-          "ok",
-          "Анкета отправлена. Вы уже заполняли анкету раньше, поэтому ссылка для входа в личный кабинет придёт на почту, указанную тогда.",
-        );
+      const pass = data.upload_token;
+      if (fromCabinet) {
+        sendFile.current = (file, options) =>
+          uploadFile(
+            withToken(
+              `/cabinet/materials?name=${encodeURIComponent(file.name)}&brief_id=${data.brief_id}`,
+              token,
+            ),
+            file,
+            options,
+          );
+      } else if (pass) {
+        sendFile.current = (file, options) =>
+          uploadFile(`/briefs/materials?name=${encodeURIComponent(file.name)}`, file, {
+            ...options,
+            headers: { "X-Upload-Token": pass },
+          });
       }
+      setOutcome({
+        kind: "accepted",
+        cabinetUrl: fromCabinet && token ? withToken("/cabinet.html", token) : data.cabinet_url,
+        filesAccepted: sendFile.current !== null,
+        fromCabinet,
+      });
+      if (sendFile.current) void uploads.start(sendFile.current);
     } catch (error) {
-      if (error instanceof ApiError && error.status === 422) {
-        const detail = error.detail as { missing?: string[] } | undefined;
-        const serverMissing = detail?.missing ?? [];
-        setInvalid(new Set(serverMissing));
-        if (serverMissing.length > 0) {
-          focusFirstInvalid(serverMissing[0]);
-          showResult("err", "Заполните обязательные поля, отмеченные красным.", false);
-        } else {
-          showResult("err", "Заполните обязательные поля, отмеченные красным.");
-        }
-      } else if (error instanceof ApiError) {
-        showResult("err", "Не удалось отправить. Попробуйте позже.");
-      } else {
-        showResult("err", "Нет связи с сервером. Проверьте интернет и попробуйте снова.");
-      }
+      showRefusal(error);
     } finally {
       setSubmitting(false);
     }
+  }
+
+  /** Анкету не приняли. Ответы остаются в форме и в черновике при любом отказе. */
+  function showRefusal(error: unknown) {
+    if (!(error instanceof ApiError)) {
+      showResult(
+        "err",
+        "Нет связи с сервером. Ответы сохранены, проверьте интернет и отправьте ещё раз.",
+      );
+      return;
+    }
+    if (error.status === 422) {
+      const detail = error.detail as { missing?: string[]; too_long?: string[] } | undefined;
+      const tooLong = new Set(detail?.too_long);
+      const next = Object.fromEntries(
+        (detail?.missing ?? []).map((name) => [
+          name,
+          tooLong.has(name) ? "Слишком длинно, сократите" : "",
+        ]),
+      );
+      const found = Object.keys(next).length > 0;
+      if (found) showErrors(next);
+      showResult(
+        "err",
+        found ? "Исправьте поля, отмеченные красным." : "Проверьте ответы и отправьте ещё раз.",
+        !found,
+      );
+    } else if (error.detail === "invite_inactive") {
+      setOutcome({ kind: "already" });
+    } else if (error.detail === "invite_not_found") {
+      showResult(
+        "err",
+        <>
+          Приглашение не подошло: возможно, ссылка скопирована не целиком.{" "}
+          <a href={location.pathname}>Открыть анкету без приглашения</a>, ответы сохранятся.
+        </>,
+      );
+    } else if (error.status === 401) {
+      showResult(
+        "err",
+        <>
+          Вход больше не действует. Ответы сохранены: <a href="/cabinet.html">войдите</a> и откройте
+          анкету ещё раз.
+        </>,
+      );
+    } else if (error.status === 403 || error.detail === "client_archived") {
+      showResult("err", "Личный кабинет закрыт, напишите специалисту.");
+    } else if (error.status === 429) {
+      showResult("err", "Слишком много попыток. Ответы сохранены, отправьте ещё раз через минуту.");
+    } else {
+      showResult("err", "Не удалось отправить. Ответы сохранены, попробуйте ещё раз чуть позже.");
+    }
+  }
+
+  if (outcome) {
+    return (
+      <BriefFormDone
+        outcome={outcome}
+        contactUrl={contactUrl}
+        files={uploads.items}
+        busy={uploads.busy}
+        onRemove={uploads.remove}
+        onRetry={(id) => {
+          if (sendFile.current) uploads.retry(id, sendFile.current);
+        }}
+      />
+    );
   }
 
   return (
@@ -308,7 +460,13 @@ export function BriefForm({ variant, rows, footer }: BriefFormProps) {
         onChange={saveDraft}
       >
         {rows.map((row, index) => (
-          <Row key={rowKey(row, index)} row={row} invalid={invalid} variant={variant} />
+          <Row
+            key={rowKey(row, index)}
+            row={row}
+            errors={errors}
+            variant={variant}
+            uploads={uploads}
+          />
         ))}
 
         <div className="bf-submit">
@@ -333,9 +491,7 @@ export function BriefForm({ variant, rows, footer }: BriefFormProps) {
 
 function rowKey(row: BriefRow, index: number): string {
   if (row.kind === "section") return `section-${row.num}`;
-  if (row.kind === "instruction" || row.kind === "notice" || row.kind === "pair") {
-    return `${row.kind}-${index}`;
-  }
+  if (isDecor(row) || row.kind === "pair") return `${row.kind}-${index}`;
   if (row.kind === "age") return "age";
   if (row.kind === "goal-surface") return "goal-surface";
   return row.name;
@@ -343,20 +499,40 @@ function rowKey(row: BriefRow, index: number): string {
 
 function Row({
   row,
-  invalid,
+  errors,
   variant,
+  uploads,
 }: {
   row: BriefRow;
-  invalid: ReadonlySet<string>;
+  errors: Readonly<Record<string, string>>;
   variant: BriefVariant;
+  uploads: Uploads;
 }) {
   if (row.kind === "goal-surface") {
     return (
       <BriefGoalSurface
         variant={variant}
         includeGoalField={row.includeGoalField}
-        invalid={invalid}
+        invalid={new Set(Object.keys(errors))}
       />
+    );
+  }
+
+  if (row.kind === "files") {
+    return (
+      <div className="bf-field">
+        <span className="bf-field__label">Фото и видео для рекламы</span>
+        <span className="bf-hint">
+          Можно выбрать сразу несколько, не больше {MAX_BRIEF_FILES}. Они загрузятся после отправки
+          анкеты. Если файлов под рукой нет, добавите позже в личном кабинете.
+        </span>
+        <FilePicker
+          id="brief-files"
+          label="Выбрать файлы"
+          onPick={(files) => void uploads.add(files, MAX_BRIEF_FILES)}
+        />
+        <UploadList items={uploads.items} onRemove={uploads.remove} onRetry={() => {}} />
+      </div>
     );
   }
 
@@ -397,16 +573,16 @@ function Row({
     return (
       <div className="bf-two">
         {row.items.map((item) => (
-          <Field key={fieldNames(item).join("-")} field={item} invalid={invalid} />
+          <Field key={fieldNames(item).join("-")} field={item} errors={errors} />
         ))}
       </div>
     );
   }
 
-  return <Field field={row} invalid={invalid} />;
+  return <Field field={row} errors={errors} />;
 }
 
-function Field({ field, invalid }: { field: BriefField; invalid: ReadonlySet<string> }) {
+function Field({ field, errors }: { field: BriefField; errors: Readonly<Record<string, string>> }) {
   if (field.kind === "age") {
     return (
       <div className="bf-field">
@@ -436,7 +612,8 @@ function Field({ field, invalid }: { field: BriefField; invalid: ReadonlySet<str
     );
   }
 
-  const isInvalid = invalid.has(field.name);
+  const isInvalid = field.name in errors;
+  const errorText = errors[field.name] || field.error;
   const errorId = `${field.name}-error`;
   // Карточки выбора — это группа, её подписывает не <label>, а обёртка.
   const isGroup = field.kind === "choices";
@@ -482,7 +659,7 @@ function Field({ field, invalid }: { field: BriefField; invalid: ReadonlySet<str
           maxLength={field.maxLength}
           pattern={field.pattern}
           aria-invalid={isInvalid || undefined}
-          aria-describedby={isInvalid && field.error ? errorId : undefined}
+          aria-describedby={isInvalid && errorText ? errorId : undefined}
         />
       )}
 
@@ -495,7 +672,7 @@ function Field({ field, invalid }: { field: BriefField; invalid: ReadonlySet<str
           required={field.required}
           maxLength={field.maxLength}
           aria-invalid={isInvalid || undefined}
-          aria-describedby={isInvalid && field.error ? errorId : undefined}
+          aria-describedby={isInvalid && errorText ? errorId : undefined}
         />
       )}
 
@@ -506,7 +683,7 @@ function Field({ field, invalid }: { field: BriefField; invalid: ReadonlySet<str
           defaultValue=""
           required={field.required}
           aria-invalid={isInvalid || undefined}
-          aria-describedby={isInvalid && field.error ? errorId : undefined}
+          aria-describedby={isInvalid && errorText ? errorId : undefined}
         >
           <option value="" disabled>
             {field.placeholder ?? "Выберите"}
@@ -549,9 +726,9 @@ function Field({ field, invalid }: { field: BriefField; invalid: ReadonlySet<str
         </a>
       ) : null}
 
-      {isInvalid && field.error ? (
+      {isInvalid && errorText ? (
         <div className="bf-field__error" id={errorId}>
-          {field.error}
+          {errorText}
         </div>
       ) : null}
     </div>

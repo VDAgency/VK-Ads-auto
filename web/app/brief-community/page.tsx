@@ -2,6 +2,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 
 import { BriefForm, type BriefRow } from "@/components/BriefForm";
+import { SwitchForm } from "@/components/SwitchForm";
+import { siteContacts } from "@/lib/site";
 
 import "../brief.css";
 
@@ -132,8 +134,8 @@ const ROWS: BriefRow[] = [
   {
     kind: "input",
     name: "tax_id",
-    maxLength: 12,
-    pattern: "[0-9]{10,12}",
+    maxLength: 15,
+    pattern: "[0-9]{10,15}",
     label: "ИНН / ОГРН / ОГРНИП",
     hint: "Так требует закон о рекламе — нужно точно указать, кто рекламодатель. Без ИНН мы не сможем оформить вашу рекламу",
     placeholder: "Например: 7707083893",
@@ -286,6 +288,7 @@ const ROWS: BriefRow[] = [
     type: "url",
     placeholder: "https://disk.yandex.ru/...",
   },
+  { kind: "files" },
 
   { kind: "section", num: 7, title: "Конкуренты" },
   {
@@ -311,6 +314,7 @@ const ROWS: BriefRow[] = [
 ];
 
 export default function BriefCommunity() {
+  const { telegram } = siteContacts();
   return (
     <div className="bf">
       <a className="bf-skip" href="#bf-main">
@@ -333,21 +337,20 @@ export default function BriefCommunity() {
           <div className="bf-hero__badge">Анкета для бизнеса</div>
           <h1 className="bf-hero__title">Реклама ВКонтакте для вашего бизнеса</h1>
           <p className="bf-hero__sub">
-            Расскажите о продукте и о том, кого хотите привлечь — по этим ответам мы настроим
+            Расскажите о продукте и о том, кого хотите привлечь: по этим ответам мы настроим
             рекламу. Поля со звёздочкой обязательны, остальное можно пропустить.
           </p>
+          <SwitchForm href="/brief-individual.html">
+            Реклама не для бизнеса? Откройте анкету для частных лиц
+          </SwitchForm>
         </div>
 
         <div className="bf-container">
           <BriefForm
             variant="community"
             rows={ROWS}
-            footer={
-              <>
-                После отправки откроется ваш <strong>личный кабинет</strong> — там будет видно, как
-                идёт реклама
-              </>
-            }
+            contactUrl={telegram ? `https://t.me/${telegram}` : null}
+            footer="После отправки покажем, что будет дальше и как войти в личный кабинет."
           />
         </div>
       </main>

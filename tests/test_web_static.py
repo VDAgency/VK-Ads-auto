@@ -68,6 +68,7 @@ _CLIENT_PAGES = [
     "/brief-individual.html",
     "/brief-community.html",
     "/cabinet.html",
+    "/app.html",
     "/instrukciya-vk-cabinet.html",
 ]
 
@@ -362,7 +363,15 @@ def test_site_page_is_described_for_search(page: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "page", ["/admin.html", "/cabinet.html", "/brief-individual.html", "/brief-community.html"]
+    "page",
+    [
+        "/admin.html",
+        "/cabinet.html",
+        "/app",
+        "/app.html",
+        "/brief-individual.html",
+        "/brief-community.html",
+    ],
 )
 def test_personal_pages_are_closed_from_search(page: str) -> None:
     client = TestClient(create_app())
@@ -576,7 +585,7 @@ def test_landing_has_cabinet_login_link() -> None:
     client = TestClient(create_app())
     body = client.get("/").text
     assert 'href="/cabinet.html"' in body
-    assert "Вход в кабинет" in body
+    assert "Вход в личный кабинет" in body
 
 
 # Примечание к двум тестам ниже. Раньше они проверяли адреса эндпоинтов и
@@ -628,7 +637,7 @@ def test_landing_has_login_modal() -> None:
     assert "seg__btn" in body  # сегментный переключатель способов входа
     assert "data-toggle-password" in body  # показать/скрыть пароль
     assert 'id="lm-email"' in body  # поле входа по паролю
-    assert 'id="lm-forgot-email"' in body  # поле входа по ссылке на почту
+    assert "По ссылке на почту" in body  # второй способ входа
     # Вызовы /api/v1/cabinet/{login,request-link} теперь в JS-бандле, а не в
     # разметке: проверяются прогоном поведения по чек-листу спеки §7.
 
@@ -658,13 +667,41 @@ def test_admin_page_served_with_login_screen() -> None:
     assert "панель оператора" in body.lower()  # операторский режим шапки
 
 
-def test_landing_footer_links_to_operator_login() -> None:
-    """Вход оператора — в подвале: в шапке и модалке остаётся только вход клиента."""
+def test_operator_login_lives_in_the_login_window() -> None:
+    """Одна кнопка «Войти» на всех: вход администратора внутри окна, не в подвале."""
     client = TestClient(create_app())
     body = client.get("/").text
     head, footer = body.split("<footer", 1)
-    assert 'href="/admin.html"' in footer
     assert 'href="/admin.html"' not in head
+    footer, modal = footer.split("</footer>", 1)
+    assert "администратор" not in footer.lower()
+    assert "Вход для администратора" in modal
+
+
+def test_instruction_explains_where_to_get_keys() -> None:
+    """Письмо клиенту обещает, что в личном кабинете написано, где взять ключи."""
+    client = TestClient(create_app())
+    keys = client.get("/instrukciya-vk-cabinet.html").text.split('id="klyuchi"', 1)[1]
+    for phrase in ("client_id", "client_secret", "Доступ к API", "10 минут"):
+        assert phrase in keys, phrase
+
+
+def test_upload_errors_all_have_plain_texts() -> None:
+    """У каждого отказа загрузки есть понятный текст, а ограничения в браузере те же."""
+    from services import materials
+
+    web = (_OUT.parent / "lib/materialFiles.ts").read_text(encoding="utf-8")
+    sources = "".join(
+        (_OUT.parent.parent / name).read_text(encoding="utf-8")
+        for name in ("services/materials.py", "core/api/v1/materials.py")
+    )
+    codes = set(re.findall(r'MaterialError\(\s*"(\w+)"', sources))
+    assert len(codes) > 8
+    for code in codes:
+        assert f"{code}:" in web, code
+    assert f"MAX_PHOTO_BYTES = {materials.MAX_PHOTO_BYTES // 2**20} * MB" in web
+    assert f"MAX_VIDEO_BYTES = {materials.MAX_VIDEO_BYTES // 2**20} * MB" in web
+    assert f"MAX_BRIEF_FILES = {materials.MAX_BRIEF_FILES}" in web
 
 
 def test_admin_page_never_ships_a_token_field_value() -> None:
