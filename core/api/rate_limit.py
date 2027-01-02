@@ -55,6 +55,24 @@ def brief_rate_limit(request: Request) -> None:
         raise HTTPException(status_code=429, detail="Слишком много запросов, попробуйте позже.")
 
 
+# Ввод ключей рекламного кабинета: 5 попыток за 15 минут на клиента (У22). У VK не больше
+# пяти живых токенов на пару ключей, лишние попытки их съедают.
+_client_keys_limiter = SlidingWindowLimiter(max_requests=5, window_seconds=15 * 60.0)
+
+
+def check_client_keys_limit(client_id: int, *, by_operator: bool) -> None:
+    """429 на шестую попытку. У клиента и оператора счёт раздельный: ошибки клиента не
+    должны мешать оператору ввести ключи за него."""
+    if not _client_keys_limiter.check(f"{'operator' if by_operator else 'client'}:{client_id}"):
+        raise HTTPException(
+            status_code=429,
+            detail={
+                "code": "too_many_attempts",
+                "message": "Слишком много попыток. Попробуйте снова через 15 минут.",
+            },
+        )
+
+
 # 10 запросов в минуту на IP — вход/установка пароля кабинета (защита от перебора).
 _cabinet_auth_limiter = SlidingWindowLimiter(max_requests=10, window_seconds=60.0)
 

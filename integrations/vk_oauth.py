@@ -40,6 +40,7 @@ import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlencode
 
 import httpx
 from pydantic import SecretStr
@@ -55,6 +56,14 @@ TOKEN_DELETE_URL = f"{VK_OAUTH_BASE}/oauth2/token/delete.json"
 GRANT_AGENCY_CLIENT = "agency_client_credentials"
 GRANT_OWN_ACCOUNT = "client_credentials"
 GRANT_REFRESH_TOKEN = "refresh_token"
+GRANT_AUTHORIZATION_CODE = "authorization_code"
+
+# Согласие пользователя (Authorization Code Grant). Адрес, параметры и права взяты из
+# https://ads.vk.ru/en/doc/api/info/Authorization (прочитано 2027-01-02).
+# VERIFY: вживую не проверено ни согласие, ни обмен кода.
+CONSENT_URL = "https://ads.vk.com/hq/settings/access"
+# Права обычного рекламодателя: статистика, баланс, создание кампаний.
+CONSENT_SCOPES = "read_ads,read_payments,create_ads"
 
 # VK держит 3 rps; это не браузерный флоу, ждать дольше нескольких секунд смысла
 # нет (тот же бюджет, что у health-check в vk_identity.py).
@@ -298,6 +307,43 @@ async def request_own_account_token(
     _raise_for_status(response)
     token = _parse_token(_json_object(response))
     logger.info("VK own account token issued, expires_at=%s", token.expires_at.isoformat())
+    return token
+
+
+def consent_url(client_id: str, redirect_uri: str, state: str) -> str:
+    """Страница VK, где пользователь разрешает доступ к своему кабинету.
+
+    `redirect_uri` обязан совпадать с зарегистрированным у приложения.
+    """
+    query = urlencode(
+        {
+            "action": "oauth2",
+            "response_type": "code",
+            "client_id": client_id,
+            "state": state,
+            "scope": CONSENT_SCOPES,
+            "redirect_uri": redirect_uri,
+        },
+        safe=",",
+    )
+    return f"{CONSENT_URL}?{query}"
+
+
+async def exchange_code(
+    code: str, client_id: str, *, client: httpx.AsyncClient | None = None
+) -> VkOAuthToken:
+    """Обменять код согласия на токен (`grant_type=authorization_code`).
+
+    Код живёт час. Исключения те же, что у `request_own_account_token`.
+    VERIFY: в примере документации нет ни `client_secret`, ни `redirect_uri`. Если VK
+    ответит `invalid_client`, первым делом проверить, не нужен ли секрет.
+    """
+    _require_configured(client_id, code)
+    data = {"grant_type": GRANT_AUTHORIZATION_CODE, "code": code, "client_id": client_id}
+    response = await _post_form(TOKEN_URL, data, client=client)
+    _raise_for_status(response)
+    token = _parse_token(_json_object(response))
+    logger.info("VK token issued by user consent, expires_at=%s", token.expires_at.isoformat())
     return token
 
 
