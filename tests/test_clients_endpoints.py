@@ -103,6 +103,72 @@ def test_admin_delete_requires_exact_name() -> None:
             "DELETE", "/api/v1/admin/clients/1", json={"confirm_name": "Пётр"}
         )
         assert _error(wrong) == (422, "confirmation_mismatch")
+        # Два пробела в имени на экране выглядят как один.
+        async with maker() as session:
+            session.add(Client(id=2, account_id=1, full_name="Иван  Пробел"))
+            await session.commit()
+        await http.post("/api/v1/admin/clients/2/archive")
+        same = await http.request(
+            "DELETE", "/api/v1/admin/clients/2", json={"confirm_name": " иван Пробел "}
+        )
+        assert same.status_code == 200
+
+    asyncio.run(with_api(scenario, admin=True))
+
+
+def test_method_stays_changeable_while_kotbot_is_off() -> None:
+    async def scenario(http: AsyncClient, maker: Maker) -> None:
+        async with maker() as session:
+            session.add(Client(id=1, account_id=1, connection_method="kotbot"))
+            await session.commit()
+        url = "/api/v1/admin/clients/1/connection"
+        view = (await http.get(url)).json()
+        assert (view["method"], view["method_is_default"]) == ("kotbot", False)
+        changed = await http.patch(url, json={"method": "client_keys"})
+        assert changed.json()["method"] == "client_keys"
+        settings = await http.patch(
+            "/api/v1/admin/settings", json={"default_connection_method": "client_keys"}
+        )
+        assert settings.json()["default_connection_method"] == "client_keys"
+
+    asyncio.run(with_api(scenario, admin=True))
+
+
+def test_operator_marks_a_handed_over_request_as_sent() -> None:
+    def request(row_id: int, account_id: int, **extra: Any) -> KeyRequest:
+        return KeyRequest(
+            id=row_id, account_id=account_id, client_id=row_id, message_text="t", random_id=row_id,
+            cabinet_ref=f"a{row_id}@agency_client", channel="manual", **extra,
+        )  # fmt: skip
+
+    async def scenario(http: AsyncClient, maker: Maker) -> None:
+        async with maker() as session:
+            session.add_all([Client(id=1, account_id=1), Client(id=2, account_id=2)])
+            session.add(Client(id=3, account_id=1))
+            await session.flush()
+            session.add(request(1, 1, status="draft", cabinet_title="auto", last_error="сами"))
+            session.add(request(2, 2, status="draft"))
+            session.add(request(3, 1, status="creating", cabinet_title="auto"))
+            await session.commit()
+        card = "/api/v1/admin/clients/1/connection"
+        view = (await http.get(card)).json()
+        assert (view["state"], view["state_title"]) == (
+            "waiting_keys",
+            "Нужно отправить запрос ключей",
+        )
+        sent = await http.post("/api/v1/admin/key-requests/1/sent")
+        assert sent.status_code == 200 and sent.json()["status"] == "sent"
+        view = (await http.get(card)).json()
+        assert view["state_title"] == "Ждём ключи"
+        assert view["request"]["sent_at"] and view["request"]["last_error"] is None
+        first = view["request"]["sent_at"]
+        # Повторное нажатие не сдвигает срок ожидания.
+        assert (await http.post("/api/v1/admin/key-requests/1/sent")).status_code == 200
+        assert (await http.get(card)).json()["request"]["sent_at"] == first
+
+        assert (await http.post("/api/v1/admin/key-requests/2/sent")).status_code == 404
+        # Автомат ещё работает над запросом: отметка вручную сбила бы его.
+        assert (await http.post("/api/v1/admin/key-requests/3/sent")).status_code == 409
 
     asyncio.run(with_api(scenario, admin=True))
 
@@ -115,6 +181,7 @@ def test_admin_routes_require_session() -> None:
             ("PATCH", "/clients/1/connection"),
             ("DELETE", "/clients/1"),
             ("GET", "/settings"),
+            ("POST", "/key-requests/1/sent"),
             ("POST", "/tours/main"),
         ):
             response = await http.request(method, f"/api/v1/admin{path}", json={})
@@ -142,7 +209,14 @@ def test_connection_method_and_settings(base: str, monkeypatch: pytest.MonkeyPat
             )
             await session.commit()
         url = f"{base}/clients/1/connection"
-        assert (await http.get(url)).json()["state"] == "waiting_keys"
+        # Автомат выключен: способ по умолчанию читается, но выбрать его нельзя.
+        view = (await http.get(url)).json()
+        assert (view["state"], view["method"]) == ("waiting_keys", "kotbot")
+        kotbot = next(item for item in view["methods"] if item["method"] == "kotbot")
+        assert not kotbot["available"] and "выключено" in kotbot["reason"]
+        code, detail = _error(await http.patch(url, json={"method": "kotbot"}))
+        assert (code, detail["code"]) == (409, "method_unavailable")
+        monkeypatch.setattr(get_settings(), "kotbot_auto_enabled", True)
 
         # Закрепили способ, который и так действует: запрос жив.
         view = (await http.patch(url, json={"method": "kotbot"})).json()

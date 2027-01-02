@@ -90,6 +90,11 @@ def display_name(client: Client) -> str:
     )
 
 
+def _typed(name: str) -> str:
+    """Имя для сравнения с введённым: лишние пробелы на экране не видны."""
+    return " ".join(name.split()).casefold()
+
+
 # --- проверка полей -----------------------------------------------------------
 
 
@@ -398,9 +403,7 @@ async def delete_client(
     (client,) = await _lock_leaving(session, account_id, client_id)
     if client.archived_at is None:
         raise ClientError("client_not_archived")
-    if confirm_name is not None and (
-        confirm_name.strip().casefold() != display_name(client).strip().casefold()
-    ):
+    if confirm_name is not None and (_typed(confirm_name) != _typed(display_name(client))):
         raise ClientError("confirmation_mismatch")
     if await has_running_campaign(session, account_id, client_id):
         raise ClientError("campaign_running")

@@ -3,6 +3,7 @@
 import { useEffect, useRef } from "react";
 
 import { routeHash, type Screen } from "@/lib/adminRoute";
+import { retryFailed, useStaleData } from "@/lib/useAdminResource";
 
 export const SECTIONS: { screen: Screen; label: string; hash: string }[] = [
   { screen: "overview", label: "Обзор", hash: routeHash.overview() },
@@ -32,6 +33,7 @@ export function AdminShell({
   children: React.ReactNode;
 }) {
   const titleRef = useRef<HTMLHeadingElement>(null);
+  const stale = useStaleData();
   const label = SECTIONS.find((item) => item.screen === active)?.label ?? "";
 
   useEffect(() => {
@@ -105,6 +107,16 @@ export function AdminShell({
               >
                 <QuestionIcon />
               </a>
+            ) : null}
+          </div>
+          <div role="status">
+            {stale ? (
+              <p className="adm-warn adm-stale">
+                Не получилось обновить данные, на экране прежние.{" "}
+                <button className="adm-link" type="button" onClick={retryFailed}>
+                  Обновить
+                </button>
+              </p>
             ) : null}
           </div>
           {children}

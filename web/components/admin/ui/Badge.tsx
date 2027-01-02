@@ -18,7 +18,8 @@ const STATUS_TONE: Record<string, BadgeTone> = {
   active: "accent",
 };
 
-export function StatusBadge({ status }: { status: string }) {
+export function StatusBadge({ status, inVk = true }: { status: string; inVk?: boolean }) {
+  if (status === "prepared" && !inVk) return <Badge>Подготовлена, в VK не создана</Badge>;
   return <Badge tone={STATUS_TONE[status]}>{STATUS_RU[status] ?? "Неизвестно"}</Badge>;
 }
 

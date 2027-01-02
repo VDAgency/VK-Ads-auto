@@ -116,6 +116,31 @@ def test_overview_counts() -> None:
     data = asyncio.run(_with_admin(scenario))
     assert data["clients"] == 1
     assert data["campaigns"] == 1
+    assert data["vk_enabled"] is False
+
+
+def test_campaign_rows_say_whether_it_exists_in_vk() -> None:
+    async def scenario(client: AsyncClient) -> list[bool]:
+        rows = (await client.get("/api/v1/admin/campaigns")).json()["items"]
+        card = (await client.get("/api/v1/admin/briefs/1")).json()
+        latest = max(rows, key=lambda row: int(row["id"]))
+        assert card["campaign_in_vk"] is latest["in_vk"]
+        return [row["in_vk"] for row in sorted(rows, key=lambda row: int(row["id"]))]
+
+    async def more(session: AsyncSession) -> None:
+        for row_id, external_id in ((2, "stub-campaign-1"), (3, "9001")):
+            session.add(
+                Campaign(
+                    id=row_id,
+                    account_id=1,
+                    brief_id=1,
+                    status="prepared",
+                    objective="x",
+                    external_id=external_id,
+                )
+            )
+
+    assert asyncio.run(_with_admin(scenario, extra_setup=more)) == [False, False, True]
 
 
 def test_clients_list_with_brief_count() -> None:

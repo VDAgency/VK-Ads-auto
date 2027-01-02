@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import {
+  RUNNING_STATUSES,
   STATUS_RU,
   type AdAccount,
   type BriefCard,
@@ -54,6 +55,8 @@ export function LaunchWizard({
   const [hashtagsError, setHashtagsError] = useState<string | null>(null);
   const [created, setCreated] = useState<LaunchOutcome | null>(null);
   const [relaunch, setRelaunch] = useState(false);
+  /** Ядро отказало: у анкеты идёт более ранняя кампания, хотя последняя уже остановлена. */
+  const [refused, setRefused] = useState(false);
   const [askRelaunch, setAskRelaunch] = useState(false);
 
   const [materials, reloadMaterials] = useAdminResource<MaterialsOut>(
@@ -79,13 +82,18 @@ export function LaunchWizard({
   if (created) return <Created outcome={created} />;
 
   const existing = card.campaign_status;
-  if (existing && UNFINISHED.has(existing) && !relaunch) {
+  // Подготовленную без VK кампанию создают заново, второй в VK от этого не появится.
+  const draftOnly = existing === "prepared" && card.campaign_in_vk === false;
+  const unfinished = existing && UNFINISHED.has(existing) && !draftOnly;
+  if ((unfinished || refused) && !relaunch) {
     return (
       <>
         <div className="adm-next">
           <p>
-            <strong>По этой анкете уже есть кампания.</strong> Её состояние:{" "}
-            {(STATUS_RU[existing] ?? "неизвестно").toLowerCase()}.
+            <strong>По этой анкете уже есть кампания.</strong>{" "}
+            {unfinished
+              ? `Её состояние: ${(STATUS_RU[existing] ?? "неизвестно").toLowerCase()}.`
+              : "Она ещё не завершена, посмотрите её в списке."}
           </p>
           <div className="adm-actions">
             {card.client.id ? (
@@ -213,9 +221,14 @@ export function LaunchWizard({
             onAlreadyExists={() => {
               // Кампанию успели создать в другом окне или в боте: покажем её.
               setRelaunch(false);
+              setRefused(true);
               onReload();
             }}
-            onCreated={setCreated}
+            onCreated={(outcome) => {
+              setCreated(outcome);
+              // Бейдж в шапке показывал бы состояние прежней кампании.
+              onReload();
+            }}
           />
         ) : null}
       </StepTrack>
@@ -225,6 +238,15 @@ export function LaunchWizard({
 
 function Created({ outcome }: { outcome: LaunchOutcome }) {
   const failed = outcome.campaign_status === "failed";
+  // Автозапуск либо VK не подтвердил остановку: «показы выключены» было бы неправдой.
+  const running = RUNNING_STATUSES.has(outcome.campaign_status);
+  const title = failed
+    ? "Кампания не создалась"
+    : !outcome.in_vk
+      ? "Подготовлена, в VK не создана"
+      : running
+        ? "Показы уже могут идти"
+        : "Кампания создана, показы выключены";
   const ref = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     ref.current?.focus();
@@ -234,13 +256,13 @@ function Created({ outcome }: { outcome: LaunchOutcome }) {
     <div className="adm-next">
       <div>
         <h3 className="adm-subtitle" tabIndex={-1} ref={ref}>
-          {failed ? "Кампания не создалась" : "Кампания создана, показы выключены"}
+          {title}
         </h3>
         <p className="adm-pre">{outcome.message}</p>
       </div>
       <div className="adm-actions">
         <a className="btn btn--primary" href={routeHash.campaign(outcome.campaign_id)}>
-          {failed ? "Открыть кампанию" : "Перейти к включению показов"}
+          {failed || running || !outcome.in_vk ? "Открыть кампанию" : "Перейти к включению показов"}
         </a>
       </div>
     </div>

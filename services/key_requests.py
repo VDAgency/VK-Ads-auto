@@ -427,6 +427,8 @@ async def mark_sent(session: AsyncSession, account_id: int, request_id: int) -> 
     row = await _locked(session, account_id, request_id, DRAFT, SENT)
     if row.status == DRAFT:
         row.channel = CHANNEL_MANUAL
+        # Там была просьба отправить текст самому, она выполнена.
+        row.last_error = None
         _mark_sent(row)
         await session.flush()
     return await _view(session, account_id, row)

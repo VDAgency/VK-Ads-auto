@@ -5,6 +5,8 @@ import { useState } from "react";
 import type { Message } from "@/lib/adminAction";
 import {
   adminSend,
+  errorCode,
+  errorText,
   RUNNING_STATUSES,
   STARTABLE_STATUSES,
   type Analytics,
@@ -12,6 +14,7 @@ import {
   type CampaignStopOut,
   type StartPreview,
 } from "@/lib/adminApi";
+import { ApiError } from "@/lib/api";
 import { formatDay, formatNumber, formatRub, plural } from "@/lib/adminFormat";
 import { routeHash } from "@/lib/adminRoute";
 import { useAdminResource } from "@/lib/useAdminResource";
@@ -24,6 +27,12 @@ import { Facts } from "../ui/Facts";
 import { Notice } from "../ui/Notice";
 import { SkeletonCard } from "../ui/Skeleton";
 
+/** Чем кончилось включение, неизвестно: VK или связь оборвались посередине. */
+function isUncertain(error: unknown): boolean {
+  if (!(error instanceof ApiError)) return true;
+  return error.status >= 500 && errorCode(error) !== "platform_error";
+}
+
 export function CampaignScreen({ id }: { id: number }) {
   const [state, reload] = useAdminResource<StartPreview>(`/campaigns/${id}/start-preview`);
   const [all, reloadAll] = useAdminResource<{ items: CampaignRow[] }>("/campaigns");
@@ -32,6 +41,8 @@ export function CampaignScreen({ id }: { id: number }) {
   );
   const [dialog, setDialog] = useState<"start" | "stop" | null>(null);
   const [message, setMessage] = useState<Message>(null);
+  /** Включение оборвалось: показы могут идти, что бы ни было записано у нас. */
+  const [maybeRunning, setMaybeRunning] = useState(false);
 
   const back = <BackLink label="К кампаниям" href={routeHash.campaigns()} />;
   if (state.status === "loading") {
@@ -54,7 +65,8 @@ export function CampaignScreen({ id }: { id: number }) {
   const campaign = state.data;
   const row = all.status === "ready" ? all.data.items.find((item) => item.id === id) : undefined;
   const running = RUNNING_STATUSES.has(campaign.status);
-  const startable = STARTABLE_STATUSES.has(campaign.status);
+  const draftOnly = campaign.blocker_code === "stub_campaign";
+  const startable = STARTABLE_STATUSES.has(campaign.status) && !draftOnly;
   const conditions: [string, React.ReactNode][] = [
     [
       "Бюджет в день",
@@ -86,7 +98,7 @@ export function CampaignScreen({ id }: { id: number }) {
       <section className="adm-card">
         <div className="adm-card__head">
           <h2 className="adm-client__name">Кампания №{id}</h2>
-          <StatusBadge status={campaign.status} />
+          <StatusBadge status={campaign.status} inVk={!draftOnly} />
         </div>
         <p className="adm-card__note">{campaign.name}</p>
         {row ? (
@@ -106,6 +118,18 @@ export function CampaignScreen({ id }: { id: number }) {
         <Facts items={conditions} />
         <Notice message={message} />
 
+        {maybeRunning ? (
+          <p className="adm-warn" role="alert">
+            <strong>Показы могут идти и тратить деньги.</strong> Чем кончилось включение,
+            неизвестно. Остановите показы здесь или проверьте кампанию в рекламном кабинете VK.
+          </p>
+        ) : null}
+        {draftOnly ? (
+          <p className="adm-warn">
+            <strong>Включать пока нечего.</strong> {campaign.blocker_message}{" "}
+            {row ? <a href={routeHash.launch(row.brief_id)}>Открыть анкету</a> : null}
+          </p>
+        ) : null}
         {startable && !campaign.can_start ? (
           <p className="adm-warn">
             <strong>Включить показы пока нельзя.</strong>{" "}
@@ -131,7 +155,7 @@ export function CampaignScreen({ id }: { id: number }) {
               Включить показы
             </button>
           ) : null}
-          {running ? (
+          {running || maybeRunning ? (
             <button
               className="btn btn--danger"
               type="button"
@@ -178,8 +202,19 @@ export function CampaignScreen({ id }: { id: number }) {
           busyLabel="Включаем…"
           onClose={() => setDialog(null)}
           onConfirm={async () => {
-            await adminSend("POST", `/campaigns/${id}/start`);
+            try {
+              await adminSend("POST", `/campaigns/${id}/start`);
+            } catch (error) {
+              // Ядро могло записать другое состояние: экран должен показать его.
+              refresh();
+              if (!isUncertain(error)) throw error;
+              setDialog(null);
+              setMaybeRunning(true);
+              setMessage({ text: errorText(error), ok: false });
+              return;
+            }
             setDialog(null);
+            setMaybeRunning(false);
             setMessage({
               text: "Показы включены. Сначала рекламу проверит VK, затем она начнёт показываться.",
               ok: true,
@@ -201,8 +236,15 @@ export function CampaignScreen({ id }: { id: number }) {
           danger
           onClose={() => setDialog(null)}
           onConfirm={async () => {
-            const result = await adminSend<CampaignStopOut>("POST", `/campaigns/${id}/stop`);
+            let result: CampaignStopOut;
+            try {
+              result = await adminSend<CampaignStopOut>("POST", `/campaigns/${id}/stop`);
+            } catch (error) {
+              refresh();
+              throw error;
+            }
             setDialog(null);
+            setMaybeRunning(false);
             setMessage({ text: result.message, ok: true });
             refresh();
           }}

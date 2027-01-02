@@ -32,7 +32,8 @@ type NextStep = { text: string; action?: { label: string; href: string; tab?: Cl
 function nextStep(client: ClientDetail, campaigns: CampaignRow[]): NextStep {
   const { id, briefs, connection } = client;
   const running = campaigns.find((item) => RUNNING_STATUSES.has(item.status));
-  const prepared = campaigns.find((item) => item.status === "prepared");
+  const prepared = campaigns.find((item) => item.status === "prepared" && item.in_vk);
+  const draft = campaigns.find((item) => item.status === "prepared" && !item.in_vk);
   const stopped = campaigns.find((item) => item.status === "stopped");
   const open = (label: string) => ({
     label,
@@ -72,6 +73,12 @@ function nextStep(client: ClientDetail, campaigns: CampaignRow[]): NextStep {
       ? { text: "Рекламный кабинет создать не получилось.", action: open("Посмотреть причину") }
       : { text: "Рекламный кабинет создаётся, пока ждём." };
   }
+  if (connection.request?.status === "draft") {
+    return {
+      text: "Просьбу о ключах нужно отправить в чат kotbot самим.",
+      action: open("Открыть текст"),
+    };
+  }
   if (connection.state === "waiting_keys") {
     return { text: "Ждём ключи от рекламного кабинета.", action: open("Открыть подключение") };
   }
@@ -85,6 +92,12 @@ function nextStep(client: ClientDetail, campaigns: CampaignRow[]): NextStep {
     return {
       text: "Реклама остановлена.",
       action: { label: "Открыть кампанию", href: routeHash.campaign(stopped.id) },
+    };
+  }
+  if (draft) {
+    return {
+      text: "Кампания подготовлена, но в VK не создана.",
+      action: { label: "Открыть кампанию", href: routeHash.campaign(draft.id) },
     };
   }
   const lastBrief = Math.max(...briefs.map((brief) => brief.id));

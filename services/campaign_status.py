@@ -30,6 +30,11 @@ CAMPAIGN_STATUSES = frozenset({PREPARED, LAUNCHED, MODERATION, STOPPED, FAILED})
 RUNNING_STATUSES = frozenset({LAUNCHED, MODERATION})
 
 
+def in_vk(campaign: Campaign) -> bool:
+    """Есть ли кампания в VK. Запись заглушки (`integrations/stub.py`) включить нельзя."""
+    return bool(campaign.external_id) and not str(campaign.external_id).startswith("stub-campaign-")
+
+
 async def transition(
     session: AsyncSession, campaign: Campaign, new_status: str, *, notify_client: bool = True
 ) -> bool:

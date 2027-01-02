@@ -12,7 +12,7 @@ import pytest
 import services.ad_accounts as ad_accounts
 import services.key_requests as kr
 import services.kotbot_cabinets as kc
-from config.settings import Settings
+from config.settings import Settings, get_settings
 from core.api.v1 import key_requests as endpoint
 from cryptography.fernet import Fernet
 from db.key_requests import exclusive, get_kotbot_chat
@@ -1004,7 +1004,11 @@ def test_quote_of_an_unknown_message_is_not_a_guess(world: _World) -> None:
 
 
 @pytest.mark.parametrize("way", ["cancel", "method", "archive"])
-def test_recreated_request_does_not_repeat_the_message(world: _World, way: str) -> None:
+def test_recreated_request_does_not_repeat_the_message(
+    world: _World, way: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(get_settings(), "kotbot_auto_enabled", True)
+
     async def scenario(maker: Maker) -> None:
         await _create(maker)
         world.later(hours=2)

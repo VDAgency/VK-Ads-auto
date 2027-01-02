@@ -44,7 +44,8 @@ export function Dialog({
     const opener = document.activeElement as HTMLElement | null;
     document.body.style.overflow = "hidden";
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape") onCloseRef.current();
+      // Поверх окна может стоять вход в панель: Esc тогда не для нас.
+      if (event.key === "Escape" && !cardRef.current?.closest("[inert]")) onCloseRef.current();
     };
     document.addEventListener("keydown", onKeyDown);
     // Сразу в поле, если оно есть; иначе — на крестик.

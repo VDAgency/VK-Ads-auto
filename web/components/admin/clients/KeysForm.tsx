@@ -21,24 +21,30 @@ export function KeysForm({
   const [keyId, setKeyId] = useState("");
   const [secret, setSecret] = useState("");
   /** Кабинет общий: закрепить его за клиентом может только осознанное «да». */
-  const [sharedReason, setSharedReason] = useState<string | null>(null);
+  const [refused, setRefused] = useState<{ id: string; secret: string; reason: string } | null>(
+    null,
+  );
   const { busy, message, setMessage, run } = useAction();
+
+  // «Закрепить» относится только к той паре, на которую ядро ответило «общий».
+  const pair = { id: keyId.trim(), secret: secret.trim() };
+  const shared = refused?.id === pair.id && refused.secret === pair.secret ? refused : null;
 
   function send(takeShared: boolean) {
     void run(async () => {
       try {
         const connection = await adminSend<Connection>("POST", `/clients/${clientId}/keys`, {
-          client_id: keyId.trim(),
-          client_secret: secret.trim(),
+          client_id: pair.id,
+          client_secret: pair.secret,
           take_shared: takeShared,
         });
         setKeyId("");
         setSecret("");
-        setSharedReason(null);
+        setRefused(null);
         onConnected(connection);
       } catch (error) {
         if (errorCode(error) === "needs_operator" && !takeShared) {
-          setSharedReason(errorText(error));
+          setRefused({ ...pair, reason: errorText(error) });
           return;
         }
         throw error;
@@ -52,7 +58,7 @@ export function KeysForm({
       setMessage({ text: "Вставьте оба ключа.", ok: false });
       return;
     }
-    setSharedReason(null);
+    setRefused(null);
     send(false);
   }
 
@@ -77,10 +83,10 @@ export function KeysForm({
       </div>
       <PasswordField label="Client Secret" value={secret} onChange={setSecret} autoComplete="off" />
       <Notice message={message} />
-      {sharedReason ? (
+      {shared ? (
         <div className="adm-warn" role="alert">
           <p>
-            <strong>Этот рекламный кабинет у нас общий.</strong> {sharedReason}
+            <strong>Этот рекламный кабинет у нас общий.</strong> {shared.reason}
           </p>
           <p>
             Если это рекламный кабинет клиента <strong>{clientName}</strong>, закрепите его. Другим
@@ -95,12 +101,7 @@ export function KeysForm({
             >
               {busy ? "Закрепляем…" : "Закрепить за клиентом"}
             </button>
-            <button
-              className="btn"
-              type="button"
-              disabled={busy}
-              onClick={() => setSharedReason(null)}
-            >
+            <button className="btn" type="button" disabled={busy} onClick={() => setRefused(null)}>
               Отмена
             </button>
           </div>
