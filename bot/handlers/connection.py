@@ -61,7 +61,7 @@ def _client_id(callback: CallbackQuery) -> int:
 
 
 def _render(name: str, view: dict[str, Any]) -> str:
-    """Состояние подключения словами. Почему способ недоступен, сказано на экране способов."""
+    """Состояние подключения словами."""
     lines = [
         f"🔌 <b>Подключение кабинета: {h(name)}</b>",
         "",
@@ -103,11 +103,24 @@ def _hint(view: dict[str, Any]) -> str:
     if state == "waiting_keys" and view["request"]:
         remind = "напомнить, " if _can_remind(view["request"]) else ""
         return f"Ждём ответа kotbot. Можно {remind}сменить способ или ввести ключи самой."
+    closed = _closed_reason(view)
+    if closed is not None:
+        return f"Этот способ сейчас недоступен: {h(closed)}. Смените способ или введите ключи сами."
     if method == "client_keys":
         return "Отправьте клиенту инструкцию или введите ключи сами, если они у вас есть."
     if method == "kotbot":
         return "Нажмите «Создать рекламный кабинет»: бот сам создаст его и попросит ключи."
     return "Введите ключи сами или смените способ."
+
+
+def _closed_reason(view: dict[str, Any]) -> str | None:
+    """Почему выбранный способ сейчас не работает. Начатый запрос это не отменяет."""
+    if view["request"] is not None:
+        return None
+    for item in view["methods"]:
+        if item["method"] == view["method"] and not item["available"]:
+            return str(item["reason"] or "причина не указана")
+    return None
 
 
 def _rows(client_id: int, view: dict[str, Any]) -> Rows:
@@ -118,7 +131,10 @@ def _rows(client_id: int, view: dict[str, Any]) -> Rows:
     elif view["method"] == "kotbot":
         status = request["status"] if request else None
         if status is None:
-            rows.append([button("🤖 Создать рекламный кабинет", f"conn:kotbot:{client_id}:create")])
+            if _closed_reason(view) is None:
+                rows.append(
+                    [button("🤖 Создать рекламный кабинет", f"conn:kotbot:{client_id}:create")]
+                )
         elif status == "review":
             rows.append([button("❓ Проверить ключи", f"go:key:{request['id']}")])
         elif status == "sent":

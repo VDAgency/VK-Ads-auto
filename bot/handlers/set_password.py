@@ -22,7 +22,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from config.settings import get_settings
 
-from bot import api_client, screen
+from bot import api_client, core_client, screen
 from bot.access import OperatorOnly
 from bot.api_client import CoreUnavailable, WeakPassword
 from bot.states import SetPassword
@@ -81,16 +81,28 @@ async def got_password(message: Message, state: FSMContext) -> None:
 
     # ID — в hash: он не уходит на сервер и не попадает в журналы запросов.
     url = f"{get_settings().public_base_url}/admin.html#user_id={user.id}"
+    email = await _panel_email(user.id)
+    rows = [[InlineKeyboardButton(text="🌐 Открыть панель управления", url=url)]]
+    if email is None:
+        rows.append([InlineKeyboardButton(text="📧 Указать почту", callback_data="go:panel_email")])
     await screen.show(
         message,
         "✅ Пароль сохранён.\n\n"
-        "Чтобы входить по почте и паролю, укажите ещё почту. Без неё откройте панель кнопкой "
-        "ниже и введите только пароль.",
-        InlineKeyboardMarkup(
-            inline_keyboard=[
-                [InlineKeyboardButton(text="🌐 Открыть панель управления", url=url)],
-                [InlineKeyboardButton(text="📧 Указать почту", callback_data="go:panel_email")],
-            ]
+        + (
+            f"Входите в панель по почте {email} и этому паролю."
+            if email
+            else "Чтобы входить по почте и паролю, укажите ещё почту. Без неё откройте панель "
+            "кнопкой ниже и введите только пароль."
         ),
+        InlineKeyboardMarkup(inline_keyboard=rows),
         back="nav:settings",
     )
+
+
+async def _panel_email(operator_id: int) -> str | None:
+    """Почта для входа. Не узнали: предложим указать, это ничего не сломает."""
+    try:
+        me = await core_client.request("GET", "/admin/me", operator_id=operator_id)
+    except (CoreUnavailable, core_client.CoreRefused):
+        return None
+    return me["email"] or None

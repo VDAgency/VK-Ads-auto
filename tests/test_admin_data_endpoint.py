@@ -116,6 +116,7 @@ def test_overview_counts() -> None:
     data = asyncio.run(_with_admin(scenario))
     assert data["clients"] == 1
     assert data["campaigns"] == 1
+    assert data["recent"] == 1  # анкета с сайта, без приглашения
     assert data["vk_enabled"] is False
 
 

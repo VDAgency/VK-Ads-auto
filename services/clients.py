@@ -11,7 +11,6 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from pathlib import Path
 
 from db.clients import (
     delete_client_rows,
@@ -37,6 +36,7 @@ from db.repositories import (
     get_client,
     list_client_briefs,
 )
+from integrations.vk_creative_formats import remove_media
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -435,7 +435,7 @@ async def _delete_community_tokens(session: AsyncSession, account_id: int, clien
 def _remove_files(paths: Sequence[str]) -> None:
     for path in paths:
         try:
-            Path(path).unlink(missing_ok=True)
+            remove_media(path)
         except OSError:
             # Строк уже нет, поэтому путь остаётся только в журнале.
             logger.exception("client file was not removed: %s", path)

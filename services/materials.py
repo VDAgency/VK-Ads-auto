@@ -36,6 +36,7 @@ from db.materials import (
 )
 from db.models import Brief, BriefInvite, Client, ClientMaterial
 from db.repositories import get_client
+from integrations.vk_creative_formats import remove_media
 from PIL import Image
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -402,7 +403,7 @@ def _move(part: Path, target: Path) -> None:
 
 def _remove_file(path: str | Path) -> None:
     try:
-        Path(path).unlink(missing_ok=True)
+        remove_media(path)
     except OSError:
         logger.exception("material file was not removed: %s", path)
 

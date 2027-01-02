@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from bot.access import OperatorOnly
@@ -23,6 +23,17 @@ from bot.states import SetPassword
 
 _OPERATOR_ID = 555
 PASSWORD = "a-very-strong-password-0000"
+
+
+@pytest.fixture(autouse=True)
+def panel_email(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    me: dict[str, Any] = {"email": None}
+
+    async def request(*_: Any, **__: Any) -> dict[str, Any]:
+        return me
+
+    monkeypatch.setattr("bot.core_client.request", request)
+    return me
 
 
 class _FakeState:
@@ -206,3 +217,16 @@ def test_no_user_is_handled_without_crashing(monkeypatch: pytest.MonkeyPatch) ->
     message, state = _FakeMessage(PASSWORD, user_id=None), _FakeState()
     asyncio.run(set_password.got_password(message, state))
     assert called is False
+
+
+def test_known_email_is_not_asked_again(
+    monkeypatch: pytest.MonkeyPatch, panel_email: dict[str, Any]
+) -> None:
+    async def fake_set(_operator_id: int, _password: str) -> None: ...
+
+    monkeypatch.setattr("bot.api_client.set_operator_password", fake_set)
+    panel_email["email"] = "me@example.com"
+    message: Any = _FakeMessage(PASSWORD)
+    asyncio.run(set_password.got_password(message, cast(Any, _FakeState())))
+
+    assert "me@example.com" in message.answers[-1] and "укажите" not in message.answers[-1]

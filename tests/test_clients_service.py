@@ -493,6 +493,11 @@ def test_archive_wipes_keys_and_restore_returns_client(tmp_path: Path) -> None:
 
 
 def test_delete_leaves_no_rows_and_no_files(tmp_path: Path) -> None:
+    # Копии под размеры VK, которые оставляет запуск рекламы.
+    (tmp_path / "_vk").mkdir()
+    for name in ("creative1_256x256.png", "creative2_256x256.png", "material2_1x1.mp4"):
+        (tmp_path / "_vk" / name).write_bytes(b"copy")
+
     async def scenario() -> None:
         async with database() as maker, maker() as session:
             await _two_clients(session, tmp_path)
@@ -534,4 +539,5 @@ def test_delete_leaves_no_rows_and_no_files(tmp_path: Path) -> None:
             assert kept is not None and (kept.title, kept.client_id) == ("102", None)
 
     asyncio.run(scenario())
-    assert sorted(path.name for path in tmp_path.iterdir()) == ["creative1.jpg", "material1.jpg"]
+    left = sorted(path.name for path in tmp_path.rglob("*") if path.is_file())
+    assert left == ["creative1.jpg", "creative1_256x256.png", "material1.jpg"]

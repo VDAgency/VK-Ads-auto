@@ -54,7 +54,9 @@ def _change(percent: float | None) -> str:
     """«+12%» к прошлому такому же периоду; сравнить не с чем, значит пусто."""
     if percent is None:
         return ""
-    return f" ({percent:+.0f}%)".replace("-", "−")
+    # Половина вверх, как в панели и личном кабинете: `round` дал бы 54 из 54,5.
+    whole = int(abs(percent) + 0.5)
+    return f" ({'−' if percent < 0 and whole else '+'}{whole}%)"
 
 
 def _number(value: float) -> str:

@@ -40,6 +40,7 @@ from integrations.adapter import (
     PlatformAdapter,
 )
 from integrations.vk_creative_formats import (
+    COPIES_DIR,
     fit_to_slot,
     is_video,
     pattern_for_creative,
@@ -623,7 +624,7 @@ class VkApiAdapter(PlatformAdapter):
         пришлёт, а часть шаблонов принимает только его. Иконка при этом остаётся
         картинкой — она обязательна во всех шаблонах и всегда статична.
         """
-        work_dir = Path(creative_ref).parent / "_vk"
+        work_dir = Path(creative_ref).parent / COPIES_DIR
         if slot.startswith("video_") and not is_video(creative_ref):
             video = await image_to_video(creative_ref, ratio or "1:1", work_dir)
             return await self.upload_creative(cabinet_id, str(video))

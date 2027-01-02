@@ -222,6 +222,16 @@ async def list_campaigns(session: AsyncSession, account_id: int) -> list[Campaig
     return list((await session.execute(stmt)).scalars().all())
 
 
+async def count_briefs_since(session: AsyncSession, account_id: int, since: datetime) -> int:
+    """Сколько анкет пришло с этого момента, по ссылке или без неё."""
+    stmt = (
+        select(func.count())
+        .select_from(Brief)
+        .where(Brief.account_id == account_id, Brief.created_at >= since)
+    )
+    return int((await session.execute(stmt)).scalar_one())
+
+
 async def count_campaigns(session: AsyncSession, account_id: int) -> int:
     """Число кампаний тенанта — для дашборда админки."""
     stmt = select(func.count()).select_from(Campaign).where(Campaign.account_id == account_id)
